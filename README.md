@@ -18,6 +18,7 @@
 | --- | --- |
 | [docs/product-design.md](docs/product-design.md) | **产品目标、已确认用户决定与 V1 范围** |
 | [docs/architecture.md](docs/architecture.md) | 技术边界、候选模块划分、内部服务信任模型 |
+| [docs/architecture/ask-sse-v1.md](docs/architecture/ask-sse-v1.md) | **Ask + SSE v1 契约**：端点、事件协议、续传/取消、账号隔离与配额（不代表已实现） |
 | [docs/engineering/p0-mcp-poc.md](docs/engineering/p0-mcp-poc.md) | **只读 Pi SDK → Guanlan MCP** 的最小 POC 及验收清单 |
 | [docs/engineering/agt-027-live-runtime.md](docs/engineering/agt-027-live-runtime.md) | **真实模型 Agent Runtime**：配置、命令、AGT-028 接口契约与安全边界 |
 | [docs/engineering/agt-027-live-evidence.md](docs/engineering/agt-027-live-evidence.md) | AGT-027 真实模型/真实工具的脱敏调用证据 |
