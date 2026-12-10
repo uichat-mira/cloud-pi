@@ -331,7 +331,7 @@ async function readEventsFile(dir) {
   const file = safeJoin(dir, ASK_ARTIFACT.EVENTS);
   let raw;
   try {
-    raw = await readFile(file, "utf8");
+    raw = await readFile(file, "utf8"); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
   } catch (error) {
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
       return { events: [], size: 0, needsRepair: false, clean: null };
@@ -530,7 +530,7 @@ export function createAskStore({
     const dir = runDir(accountId, runId);
     let raw;
     try {
-      raw = await readFile(safeJoin(dir, ASK_ARTIFACT.RUN), "utf8");
+      raw = await readFile(safeJoin(dir, ASK_ARTIFACT.RUN), "utf8"); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
     } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
         throw new AskStoreError(ASK_ERROR.NOT_FOUND, `ask run not found: ${runId}`);
@@ -598,7 +598,7 @@ export function createAskStore({
     const seq = state.lastSeq + 1;
     const stored = { seq, type, at, data: { ...payload, seq } };
 
-    await appendFile(eventsFile(state.accountId, state.runId), serializeEvent(stored), "utf8");
+    await appendFile(eventsFile(state.accountId, state.runId), serializeEvent(stored), "utf8"); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
     state.lastSeq = seq;
     state.lastFileSeq = seq;
     state.eventBytes += byteLength(serializeEvent(stored));
@@ -719,7 +719,7 @@ export function createAskStore({
       const dir = runDir(accountId, runId);
       let exists = false;
       try {
-        await stat(safeJoin(dir, ASK_ARTIFACT.RUN));
+        await stat(safeJoin(dir, ASK_ARTIFACT.RUN)); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
         exists = true;
       } catch (error) {
         if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
@@ -727,9 +727,9 @@ export function createAskStore({
       if (exists) {
         throw new AskStoreError(ASK_ERROR.CONFLICT, `ask run already exists: ${runId}`);
       }
-      await mkdir(dir, { recursive: true });
+      await mkdir(dir, { recursive: true }); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
       // A run.json-less directory (interrupted create) must not inherit events.
-      await rm(safeJoin(dir, ASK_ARTIFACT.EVENTS), { force: true });
+      await rm(safeJoin(dir, ASK_ARTIFACT.EVENTS), { force: true }); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
 
       const createdAt = nowIso();
       const record = buildRunRecord({ accountId, runId, createdAt });
