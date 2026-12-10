@@ -103,11 +103,18 @@ function parseState(raw) {
   return { day: parsed.day, accounts, orgs };
 }
 
+/** Deterministic code-unit ordering for opaque account/org keys. */
+function compareKeys(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 function serializeState(state) {
   const accounts = {};
-  for (const id of [...state.accounts.keys()].sort()) accounts[id] = state.accounts.get(id);
+  for (const id of [...state.accounts.keys()].sort(compareKeys)) accounts[id] = state.accounts.get(id);
   const orgs = {};
-  for (const id of [...state.orgs.keys()].sort()) orgs[id] = state.orgs.get(id);
+  for (const id of [...state.orgs.keys()].sort(compareKeys)) orgs[id] = state.orgs.get(id);
   return `${JSON.stringify({ version: 1, day: state.day, accounts, orgs }, null, 2)}\n`;
 }
 
