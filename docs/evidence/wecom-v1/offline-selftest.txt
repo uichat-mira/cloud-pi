@@ -1,32 +1,31 @@
 # AGT-03x 验收执行包离线自测（真实执行输出，非手写）
 
-生成时间：2026-11-03T19:38:45.869Z
-HEAD：ade8a363301f6f76b1475d4f01b907bc6ddd6d9d
-Node：v24.9.0 / win32
+生成时间：2026-12-10T09:22:28.161Z
+HEAD：96a111210378f5a806b68e507173efcf204e8f6b
+Node：v24.1.0 / linux
 
 说明：离线场景的预期退出码是 3（blocker），因为缺凭证时脚本必须 fail-closed；
 任何离线场景返回 0 都会被本自测判为失败（那意味着伪造了 pass）。
 
 | 用例 | 期望退出码 | 实际退出码 | 结果 | 耗时(ms) |
 | --- | --- | --- | --- | --- |
-| preflight | 3 | 3 | pass | 61 |
-| preflight/json | 3 | 3 | pass | 57 |
-| A/offline | 3 | 3 | pass | 63 |
-| A/real-no-creds | 3 | 3 | pass | 63 |
-| B/offline | 3 | 3 | pass | 64 |
-| B/real-no-creds | 3 | 3 | pass | 64 |
-| C/offline | 3 | 3 | pass | 5928 |
-| C/all-suites-pass | 3 | 3 | pass | 5955 |
-| D/offline | 3 | 3 | pass | 5421 |
-| D/wecom-absent | 3 | 3 | pass | 5422 |
-| C/full | 3 | 3 | pass | 33502 |
+| preflight | 3 | 3 | pass | 95 |
+| preflight/json | 3 | 3 | pass | 90 |
+| A/offline | 3 | 3 | pass | 94 |
+| A/real-no-creds | 3 | 3 | pass | 97 |
+| B/offline | 3 | 3 | pass | 95 |
+| B/real-no-creds | 3 | 3 | pass | 145 |
+| C/offline | 3 | 1 | FAIL | 867 |
+| C/all-suites-pass | 3 | 1 | FAIL | 661 |
+| D/offline | 3 | 1 | FAIL | 3335 |
+| D/wecom-absent | 3 | 1 | FAIL | 3117 |
 
 ## preflight
 
 命令：`node scripts/agt-03x/preflight.mjs`
 
 ```
-前置清单（2026-11-03T19:37:49.312Z，head ade8a363301f6f76b1475d4f01b907bc6ddd6d9d）
+前置清单（2026-12-10T09:22:19.649Z，head 96a111210378f5a806b68e507173efcf204e8f6b）
 
 [ ] P1 企业微信机器人已创建（API 模式 + 长连接），WECOM_BOT_ID/SECRET 已注入
       原因：missing env: WECOM_BOT_ID, WECOM_SECRET
@@ -62,8 +61,8 @@ Node：v24.9.0 / win32
 
 ```
 {
-  "at": "2026-11-03T19:37:49.372Z",
-  "head": "ade8a363301f6f76b1475d4f01b907bc6ddd6d9d",
+  "at": "2026-12-10T09:22:19.739Z",
+  "head": "96a111210378f5a806b68e507173efcf204e8f6b",
   "scenario": null,
   "verdict": "blocker",
   "unmet": [
@@ -189,16 +188,16 @@ Node：v24.9.0 / win32
 命令：`node scripts/agt-03x/a-wecom-live-reply.mjs --offline`
 
 ```
-{"scenario":"A","at":"2026-11-03T19:37:49.429Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d","tools":{"exposed":[]}}
-{"scenario":"A","at":"2026-11-03T19:37:49.433Z","event":"self-test","status":"pass","detail":"happy path -> pass expect=pass actual=pass"}
-{"scenario":"A","at":"2026-11-03T19:37:49.433Z","event":"self-test","status":"pass","detail":"fixture provider -> fail expect=fail actual=fail"}
-{"scenario":"A","at":"2026-11-03T19:37:49.434Z","event":"self-test","status":"pass","detail":"missing ingress -> blocker expect=blocker actual=blocker"}
-{"scenario":"A","at":"2026-11-03T19:37:49.434Z","event":"self-test","status":"pass","detail":"reply not accepted -> fail expect=fail actual=fail"}
-{"scenario":"A","at":"2026-11-03T19:37:49.434Z","event":"self-test","status":"pass","detail":"tool outside whitelist -> fail expect=fail actual=fail"}
-{"scenario":"A","at":"2026-11-03T19:37:49.434Z","event":"self-test","status":"pass","detail":"no API readback -> blocker expect=blocker actual=blocker"}
-{"scenario":"A","at":"2026-11-03T19:37:49.435Z","check":"self-test","status":"pass","detail":"6/6 bundled cases matched","mode":"offline"}
-{"scenario":"A","at":"2026-11-03T19:37:49.435Z","check":"A1-A5","status":"blocker","detail":"offline self-test only; no real WeCom evidence was collected","mode":"offline"}
-{"scenario":"A","at":"2026-11-03T19:37:49.436Z","event":"result","mode":"offline","status":"blocker","counts":{"total":2,"sent":1,"failed":0,"pending":1},"note":"A verdict=blocker","channel":"wecom"}
+{"scenario":"A","at":"2026-12-10T09:22:19.831Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b","tools":{"exposed":[]}}
+{"scenario":"A","at":"2026-12-10T09:22:19.833Z","event":"self-test","status":"pass","detail":"happy path -> pass expect=pass actual=pass"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"self-test","status":"pass","detail":"fixture provider -> fail expect=fail actual=fail"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"self-test","status":"pass","detail":"missing ingress -> blocker expect=blocker actual=blocker"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"self-test","status":"pass","detail":"reply not accepted -> fail expect=fail actual=fail"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"self-test","status":"pass","detail":"tool outside whitelist -> fail expect=fail actual=fail"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"self-test","status":"pass","detail":"no API readback -> blocker expect=blocker actual=blocker"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","check":"self-test","status":"pass","detail":"6/6 bundled cases matched","mode":"offline"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","check":"A1-A5","status":"blocker","detail":"offline self-test only; no real WeCom evidence was collected","mode":"offline"}
+{"scenario":"A","at":"2026-12-10T09:22:19.834Z","event":"result","mode":"offline","status":"blocker","counts":{"total":2,"sent":1,"failed":0,"pending":1},"note":"A verdict=blocker","channel":"wecom"}
 ```
 
 ## A/real-no-creds
@@ -206,24 +205,21 @@ Node：v24.9.0 / win32
 命令：`node scripts/agt-03x/a-wecom-live-reply.mjs`
 
 ```
-{"scenario":"A","at":"2026-11-03T19:37:49.493Z","event":"start","mode":"real","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d","tools":{"exposed":[]}}
-{"scenario":"A","at":"2026-11-03T19:37:49.497Z","check":"capability","status":"blocker","detail":"npm run wecom:live absent; t6 must deliver the WeCom driver first"}
-{"scenario":"A","at":"2026-11-03T19:37:49.497Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET"}
-{"scenario":"A","at":"2026-11-03T19:37:49.497Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN"}
-{"scenario":"A","at":"2026-11-03T19:37:49.497Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID"}
-{"scenario":"A","at":"2026-11-03T19:37:49.498Z","check":"evidence-in","status":"blocker","detail":"evidence file not found: poc\\evidence\\agt-036-live.jsonl"}
-{"scenario":"A","at":"2026-11-03T19:37:49.498Z","check":"capability","status":"blocker","detail":"npm run wecom:live absent; t6 must deliver the WeCom driver first","mode":"real"}
-{"scenario":"A","at":"2026-11-03T19:37:49.498Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"real"}
-{"scenario":"A","at":"2026-11-03T19:37:49.498Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN","mode":"real"}
-{"scenario":"A","at":"2026-11-03T19:37:49.499Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID","mode":"real"}
-{"scenario":"A","at":"2026-11-03T19:37:49.499Z","check":"evidence-in","status":"blocker","detail":"evidence file not found: poc\\evidence\\agt-036-live.jsonl","mode":"real"}
-{"scenario":"A","at":"2026-11-03T19:37:49.499Z","event":"result","mode":"real","status":"blocker","counts":{"total":5,"sent":0,"failed":0,"pending":5},"note":"A verdict=blocker","channel":"wecom"}
+{"scenario":"A","at":"2026-12-10T09:22:19.929Z","event":"start","mode":"real","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b","tools":{"exposed":[]}}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"evidence-in","status":"blocker","detail":"evidence file not found: poc/evidence/agt-036-live.jsonl"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"real"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN","mode":"real"}
+{"scenario":"A","at":"2026-12-10T09:22:19.931Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID","mode":"real"}
+{"scenario":"A","at":"2026-12-10T09:22:19.932Z","check":"evidence-in","status":"blocker","detail":"evidence file not found: poc/evidence/agt-036-live.jsonl","mode":"real"}
+{"scenario":"A","at":"2026-12-10T09:22:19.932Z","event":"result","mode":"real","status":"blocker","counts":{"total":4,"sent":0,"failed":0,"pending":4},"note":"A verdict=blocker","channel":"wecom"}
 Scenario A cannot run yet (fail-closed, nothing was sent):
-  - capability: npm run wecom:live absent; t6 must deliver the WeCom driver first
   - pre-P1: missing env: WECOM_BOT_ID, WECOM_SECRET
   - pre-P3: missing env: CLOUD_PI_SESSION_TOKEN
   - pre-P6: missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID
-  - evidence-in: evidence file not found: poc\evidence\agt-036-live.jsonl
+  - evidence-in: evidence file not found: poc/evidence/agt-036-live.jsonl
 ```
 
 ## B/offline
@@ -231,17 +227,17 @@ Scenario A cannot run yet (fail-closed, nothing was sent):
 命令：`node scripts/agt-03x/b-scheduled-research-delivery.mjs --offline`
 
 ```
-{"scenario":"B","at":"2026-11-03T19:37:49.556Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d"}
-{"scenario":"B","at":"2026-11-03T19:37:49.560Z","event":"self-test","status":"pass","detail":"happy path -> pass expect=pass actual=pass"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"partial research shown as succeeded -> fail expect=fail actual=fail"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"duplicate runId (double trigger) -> fail expect=fail actual=fail"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"no Guanlan tool call -> fail expect=fail actual=fail"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"delivery reader unavailable -> blocker expect=blocker actual=blocker"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"API/disk mismatch -> fail expect=fail actual=fail"}
-{"scenario":"B","at":"2026-11-03T19:37:49.561Z","event":"self-test","status":"pass","detail":"unbounded retries -> fail expect=fail actual=fail"}
-{"scenario":"B","at":"2026-11-03T19:37:49.562Z","check":"self-test","status":"pass","detail":"7/7 bundled cases matched","mode":"offline"}
-{"scenario":"B","at":"2026-11-03T19:37:49.562Z","check":"B1-B7","status":"blocker","detail":"offline self-test only - no live run was read back","mode":"offline"}
-{"scenario":"B","at":"2026-11-03T19:37:49.562Z","event":"result","mode":"offline","status":"blocker","counts":{"total":2,"sent":1,"failed":0,"pending":1},"note":"B verdict=blocker"}
+{"scenario":"B","at":"2026-12-10T09:22:20.022Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"happy path -> pass expect=pass actual=pass"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"partial research shown as succeeded -> fail expect=fail actual=fail"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"duplicate runId (double trigger) -> fail expect=fail actual=fail"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"no Guanlan tool call -> fail expect=fail actual=fail"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"delivery reader unavailable -> blocker expect=blocker actual=blocker"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"API/disk mismatch -> fail expect=fail actual=fail"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"self-test","status":"pass","detail":"unbounded retries -> fail expect=fail actual=fail"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","check":"self-test","status":"pass","detail":"7/7 bundled cases matched","mode":"offline"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","check":"B1-B7","status":"blocker","detail":"offline self-test only - no live run was read back","mode":"offline"}
+{"scenario":"B","at":"2026-12-10T09:22:20.025Z","event":"result","mode":"offline","status":"blocker","counts":{"total":2,"sent":1,"failed":0,"pending":1},"note":"B verdict=blocker"}
 ```
 
 ## B/real-no-creds
@@ -249,28 +245,28 @@ Scenario A cannot run yet (fail-closed, nothing was sent):
 命令：`node scripts/agt-03x/b-scheduled-research-delivery.mjs`
 
 ```
-{"scenario":"B","at":"2026-11-03T19:37:49.620Z","event":"start","mode":"real","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d"}
-{"scenario":"B","at":"2026-11-03T19:37:49.624Z","check":"api","status":"blocker","detail":"--api is required for readback (loopback /v1 base URL)"}
-{"scenario":"B","at":"2026-11-03T19:37:49.624Z","check":"target","status":"blocker","detail":"--schedule-id or --run-id is required"}
-{"scenario":"B","at":"2026-11-03T19:37:49.624Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET"}
-{"scenario":"B","at":"2026-11-03T19:37:49.624Z","check":"pre-P2","status":"blocker","detail":"missing env: CLOUD_AUTH_ISSUER_URL, CLOUD_AUTH_JWKS_URL, CLOUD_AUTH_ENV"}
-{"scenario":"B","at":"2026-11-03T19:37:49.624Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN"}
-{"scenario":"B","at":"2026-11-03T19:37:49.625Z","check":"pre-P4","status":"blocker","detail":"missing env: GUANLAN_MCP_URL, MIRA_GUANLAN_REGISTRATION_SECRET"}
-{"scenario":"B","at":"2026-11-03T19:37:49.625Z","check":"pre-P5","status":"blocker","detail":"missing env: AGTX_P5_CONSUMER"}
-{"scenario":"B","at":"2026-11-03T19:37:49.625Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID"}
-{"scenario":"B","at":"2026-11-03T19:37:49.625Z","check":"pre-P7","status":"blocker","detail":"missing env: AGTX_P7_SECRET_MATCH"}
-{"scenario":"B","at":"2026-11-03T19:37:49.625Z","check":"pre-P8","status":"blocker","detail":"missing env: CLOUD_AUTH_PUBLIC_JWKS_URL"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"api","status":"blocker","detail":"--api is required for readback (loopback /v1 base URL)","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"target","status":"blocker","detail":"--schedule-id or --run-id is required","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P2","status":"blocker","detail":"missing env: CLOUD_AUTH_ISSUER_URL, CLOUD_AUTH_JWKS_URL, CLOUD_AUTH_ENV","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P4","status":"blocker","detail":"missing env: GUANLAN_MCP_URL, MIRA_GUANLAN_REGISTRATION_SECRET","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P5","status":"blocker","detail":"missing env: AGTX_P5_CONSUMER","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.626Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.627Z","check":"pre-P7","status":"blocker","detail":"missing env: AGTX_P7_SECRET_MATCH","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.627Z","check":"pre-P8","status":"blocker","detail":"missing env: CLOUD_AUTH_PUBLIC_JWKS_URL","mode":"real"}
-{"scenario":"B","at":"2026-11-03T19:37:49.627Z","event":"result","mode":"real","status":"blocker","counts":{"total":10,"sent":0,"failed":0,"pending":10},"note":"B verdict=blocker"}
+{"scenario":"B","at":"2026-12-10T09:22:20.165Z","event":"start","mode":"real","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b"}
+{"scenario":"B","at":"2026-12-10T09:22:20.168Z","check":"api","status":"blocker","detail":"--api is required for readback (loopback /v1 base URL)"}
+{"scenario":"B","at":"2026-12-10T09:22:20.168Z","check":"target","status":"blocker","detail":"--schedule-id or --run-id is required"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P2","status":"blocker","detail":"missing env: CLOUD_AUTH_ISSUER_URL, CLOUD_AUTH_JWKS_URL, CLOUD_AUTH_ENV"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P4","status":"blocker","detail":"missing env: GUANLAN_MCP_URL, MIRA_GUANLAN_REGISTRATION_SECRET"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P5","status":"blocker","detail":"missing env: AGTX_P5_CONSUMER"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID"}
+{"scenario":"B","at":"2026-12-10T09:22:20.169Z","check":"pre-P7","status":"blocker","detail":"missing env: AGTX_P7_SECRET_MATCH"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P8","status":"blocker","detail":"missing env: CLOUD_AUTH_PUBLIC_JWKS_URL"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"api","status":"blocker","detail":"--api is required for readback (loopback /v1 base URL)","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"target","status":"blocker","detail":"--schedule-id or --run-id is required","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P2","status":"blocker","detail":"missing env: CLOUD_AUTH_ISSUER_URL, CLOUD_AUTH_JWKS_URL, CLOUD_AUTH_ENV","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P3","status":"blocker","detail":"missing env: CLOUD_PI_SESSION_TOKEN","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P4","status":"blocker","detail":"missing env: GUANLAN_MCP_URL, MIRA_GUANLAN_REGISTRATION_SECRET","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P5","status":"blocker","detail":"missing env: AGTX_P5_CONSUMER","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P6","status":"blocker","detail":"missing env: CLOUD_PI_MODEL_BASE_URL, CLOUD_PI_MODEL_API_KEY, CLOUD_PI_MODEL_ID","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P7","status":"blocker","detail":"missing env: AGTX_P7_SECRET_MATCH","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.170Z","check":"pre-P8","status":"blocker","detail":"missing env: CLOUD_AUTH_PUBLIC_JWKS_URL","mode":"real"}
+{"scenario":"B","at":"2026-12-10T09:22:20.171Z","event":"result","mode":"real","status":"blocker","counts":{"total":10,"sent":0,"failed":0,"pending":10},"note":"B verdict=blocker"}
 Scenario B cannot run yet (fail-closed, nothing triggered):
   - api: --api is required for readback (loopback /v1 base URL)
   - target: --schedule-id or --run-id is required
@@ -289,23 +285,23 @@ Scenario B cannot run yet (fail-closed, nothing triggered):
 命令：`node scripts/agt-03x/c-feishu-regression.mjs`
 
 ```
-{"scenario":"C","at":"2026-11-03T19:37:49.688Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d at=2026-11-03T19:37:49.687Z"}
-{"scenario":"C","at":"2026-11-03T19:37:51.646Z","event":"suite","check":"C1","status":"pass","durationMs":1895,"detail":"feishu: tests=48 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:37:53.990Z","event":"suite","check":"C2-api","status":"pass","durationMs":2285,"detail":"api: tests=26 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:37:54.843Z","event":"suite","check":"C2-scheduler","status":"pass","durationMs":794,"detail":"scheduler: tests=31 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:37:55.278Z","event":"suite","check":"C2-targets","status":"pass","durationMs":377,"detail":"targets: tests=29 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:37:55.544Z","event":"suite","check":"C5","status":"pass","durationMs":151,"detail":"policy+dedupe: tests=11 fail=0 exit=0/0"}
-{"scenario":"C","at":"2026-11-03T19:37:55.553Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
-{"scenario":"C","at":"2026-11-03T19:37:55.554Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
-{"scenario":"C","at":"2026-11-03T19:37:55.554Z","check":"C1","status":"pass","detail":"feishu: tests=48 fail=0 duration_ms=1895","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.554Z","check":"C2-api","status":"pass","detail":"api: tests=26 fail=0 duration_ms=2285","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.554Z","check":"C2-scheduler","status":"pass","detail":"scheduler: tests=31 fail=0 duration_ms=794","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.554Z","check":"C2-targets","status":"pass","detail":"targets: tests=29 fail=0 duration_ms=377","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.555Z","check":"C5","status":"pass","detail":"policy+dedupe: tests=11 fail=0 duration_ms=151","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.555Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.555Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.555Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:37:55.555Z","event":"result","mode":"offline","status":"blocker","counts":{"total":8,"sent":6,"failed":0,"pending":2},"note":"C verdict=blocker","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:22:20.317Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:22:20.316Z"}
+{"scenario":"C","at":"2026-12-10T09:22:20.473Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.625Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.756Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.849Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.032Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.036Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.036Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
 ```
 
 ## C/all-suites-pass
@@ -313,23 +309,23 @@ Scenario B cannot run yet (fail-closed, nothing triggered):
 命令：`node scripts/agt-03x/c-feishu-regression.mjs`
 
 ```
-{"scenario":"C","at":"2026-11-03T19:37:55.612Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d at=2026-11-03T19:37:55.611Z"}
-{"scenario":"C","at":"2026-11-03T19:37:57.562Z","event":"suite","check":"C1","status":"pass","durationMs":1888,"detail":"feishu: tests=48 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:37:59.908Z","event":"suite","check":"C2-api","status":"pass","durationMs":2288,"detail":"api: tests=26 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:00.784Z","event":"suite","check":"C2-scheduler","status":"pass","durationMs":816,"detail":"scheduler: tests=31 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:01.216Z","event":"suite","check":"C2-targets","status":"pass","durationMs":374,"detail":"targets: tests=29 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:01.499Z","event":"suite","check":"C5","status":"pass","durationMs":160,"detail":"policy+dedupe: tests=11 fail=0 exit=0/0"}
-{"scenario":"C","at":"2026-11-03T19:38:01.508Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
-{"scenario":"C","at":"2026-11-03T19:38:01.508Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
-{"scenario":"C","at":"2026-11-03T19:38:01.509Z","check":"C1","status":"pass","detail":"feishu: tests=48 fail=0 duration_ms=1888","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.509Z","check":"C2-api","status":"pass","detail":"api: tests=26 fail=0 duration_ms=2288","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.509Z","check":"C2-scheduler","status":"pass","detail":"scheduler: tests=31 fail=0 duration_ms=816","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.509Z","check":"C2-targets","status":"pass","detail":"targets: tests=29 fail=0 duration_ms=374","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.509Z","check":"C5","status":"pass","detail":"policy+dedupe: tests=11 fail=0 duration_ms=160","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.510Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.510Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.510Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
-{"scenario":"C","at":"2026-11-03T19:38:01.510Z","event":"result","mode":"offline","status":"blocker","counts":{"total":8,"sent":6,"failed":0,"pending":2},"note":"C verdict=blocker","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:22:21.131Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:22:21.131Z"}
+{"scenario":"C","at":"2026-12-10T09:22:21.227Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.318Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.411Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.506Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.690Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
 ```
 
 ## D/offline
@@ -337,26 +333,26 @@ Scenario B cannot run yet (fail-closed, nothing triggered):
 命令：`node scripts/agt-03x/d-failure-modes.mjs`
 
 ```
-{"scenario":"D","at":"2026-11-03T19:38:01.568Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d"}
-{"scenario":"D","at":"2026-11-03T19:38:02.727Z","event":"suite","check":"D1-feishu","status":"pass","durationMs":1156,"detail":"policy+channel: tests=23 fail=0 duration_ms=1095.3571"}
-{"scenario":"D","at":"2026-11-03T19:38:04.493Z","event":"config-gate","check":"D2-offline","status":"pass","detail":"exit=2 in 1765ms, no network attempted"}
-{"scenario":"D","at":"2026-11-03T19:38:04.627Z","event":"suite","check":"D3","status":"pass","durationMs":134,"detail":"dedupe: tests=4 fail=0 duration_ms=74.6508"}
-{"scenario":"D","at":"2026-11-03T19:38:05.361Z","event":"runner","check":"D4-api","status":"pass","durationMs":734,"detail":"exit=0"}
-{"scenario":"D","at":"2026-11-03T19:38:06.050Z","event":"runner","check":"D4-scheduler","status":"pass","durationMs":689,"detail":"exit=0 interrupted=true completed=true"}
-{"scenario":"D","at":"2026-11-03T19:38:06.864Z","event":"suite","check":"D5","status":"pass","durationMs":813,"detail":"transport: tests=12 fail=0 duration_ms=755.4615"}
-{"scenario":"D","at":"2026-11-03T19:38:06.928Z","event":"scan","check":"D8","status":"pass","detail":"files=63 hits=0"}
-{"scenario":"D","at":"2026-11-03T19:38:06.929Z","check":"D1-feishu","status":"pass","detail":"policy+channel: tests=23 fail=0 duration_ms=1095.3571","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.929Z","check":"D1-wecom","status":"blocker","detail":"WeCom negative cases do not exist yet (t6)","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.929Z","check":"D2-offline","status":"pass","detail":"exit=2 in 1765ms, no network attempted","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.929Z","check":"D2-wrong-secret","status":"blocker","detail":"missing env: FEISHU_APP_ID, FEISHU_APP_SECRET - wrong-secret variant not executed","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D3","status":"pass","detail":"dedupe: tests=4 fail=0 duration_ms=74.6508","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D4-api","status":"pass","detail":"api-smoke exit=0 in 734ms","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D4-scheduler","status":"pass","detail":"interrupted recovery scenario present, later fires still succeed","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D5","status":"pass","detail":"transport: tests=12 fail=0 duration_ms=755.4615","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D6","status":"blocker","detail":"WeCom /stop cancellation cases do not exist yet (t6)","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.930Z","check":"D8","status":"pass","detail":"scanned 63 evidence files, zero secret-shaped hits","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.931Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:06.931Z","event":"result","mode":"offline","status":"blocker","counts":{"total":11,"sent":7,"failed":0,"pending":4},"note":"D verdict=blocker"}
+{"scenario":"D","at":"2026-12-10T09:22:21.789Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b"}
+{"scenario":"D","at":"2026-12-10T09:22:21.889Z","event":"suite","check":"D1-feishu","status":"fail","durationMs":98,"detail":"policy+channel: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:23.030Z","event":"config-gate","check":"D2-offline","status":"pass","detail":"exit=2 in 1141ms, no network attempted"}
+{"scenario":"D","at":"2026-12-10T09:22:23.123Z","event":"suite","check":"D3","status":"fail","durationMs":93,"detail":"dedupe: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:23.828Z","event":"runner","check":"D4-api","status":"pass","durationMs":705,"detail":"exit=0"}
+{"scenario":"D","at":"2026-12-10T09:22:24.871Z","event":"runner","check":"D4-scheduler","status":"pass","durationMs":1042,"detail":"exit=0 interrupted=true completed=true"}
+{"scenario":"D","at":"2026-12-10T09:22:24.962Z","event":"suite","check":"D5","status":"fail","durationMs":91,"detail":"transport: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","event":"scan","check":"D8","status":"pass","detail":"files=78 hits=0"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D1-feishu","status":"fail","detail":"policy+channel: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D1-wecom","status":"blocker","detail":"WeCom negative cases do not exist yet (t6)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D2-offline","status":"pass","detail":"exit=2 in 1141ms, no network attempted","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D2-wrong-secret","status":"blocker","detail":"missing env: FEISHU_APP_ID, FEISHU_APP_SECRET - wrong-secret variant not executed","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D3","status":"fail","detail":"dedupe: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D4-api","status":"pass","detail":"api-smoke exit=0 in 705ms","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D4-scheduler","status":"pass","detail":"interrupted recovery scenario present, later fires still succeed","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.020Z","check":"D5","status":"fail","detail":"transport: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.021Z","check":"D6","status":"blocker","detail":"WeCom /stop cancellation cases do not exist yet (t6)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.021Z","check":"D8","status":"pass","detail":"scanned 78 evidence files, zero secret-shaped hits","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.021Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:25.021Z","event":"result","mode":"offline","status":"fail","counts":{"total":11,"sent":4,"failed":3,"pending":4},"note":"D verdict=fail"}
 ```
 
 ## D/wecom-absent
@@ -364,50 +360,26 @@ Scenario B cannot run yet (fail-closed, nothing triggered):
 命令：`node scripts/agt-03x/d-failure-modes.mjs`
 
 ```
-{"scenario":"D","at":"2026-11-03T19:38:06.988Z","event":"start","mode":"offline","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d"}
-{"scenario":"D","at":"2026-11-03T19:38:08.148Z","event":"suite","check":"D1-feishu","status":"pass","durationMs":1157,"detail":"policy+channel: tests=23 fail=0 duration_ms=1095.0712"}
-{"scenario":"D","at":"2026-11-03T19:38:09.907Z","event":"config-gate","check":"D2-offline","status":"pass","detail":"exit=2 in 1758ms, no network attempted"}
-{"scenario":"D","at":"2026-11-03T19:38:10.042Z","event":"suite","check":"D3","status":"pass","durationMs":133,"detail":"dedupe: tests=4 fail=0 duration_ms=75.2618"}
-{"scenario":"D","at":"2026-11-03T19:38:10.765Z","event":"runner","check":"D4-api","status":"pass","durationMs":723,"detail":"exit=0"}
-{"scenario":"D","at":"2026-11-03T19:38:11.452Z","event":"runner","check":"D4-scheduler","status":"pass","durationMs":686,"detail":"exit=0 interrupted=true completed=true"}
-{"scenario":"D","at":"2026-11-03T19:38:12.288Z","event":"suite","check":"D5","status":"pass","durationMs":835,"detail":"transport: tests=12 fail=0 duration_ms=776.917"}
-{"scenario":"D","at":"2026-11-03T19:38:12.350Z","event":"scan","check":"D8","status":"pass","detail":"files=63 hits=0"}
-{"scenario":"D","at":"2026-11-03T19:38:12.351Z","check":"D1-feishu","status":"pass","detail":"policy+channel: tests=23 fail=0 duration_ms=1095.0712","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.351Z","check":"D1-wecom","status":"blocker","detail":"WeCom negative cases do not exist yet (t6)","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.351Z","check":"D2-offline","status":"pass","detail":"exit=2 in 1758ms, no network attempted","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.352Z","check":"D2-wrong-secret","status":"blocker","detail":"missing env: FEISHU_APP_ID, FEISHU_APP_SECRET - wrong-secret variant not executed","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.352Z","check":"D3","status":"pass","detail":"dedupe: tests=4 fail=0 duration_ms=75.2618","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.352Z","check":"D4-api","status":"pass","detail":"api-smoke exit=0 in 723ms","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.352Z","check":"D4-scheduler","status":"pass","detail":"interrupted recovery scenario present, later fires still succeed","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.353Z","check":"D5","status":"pass","detail":"transport: tests=12 fail=0 duration_ms=776.917","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.353Z","check":"D6","status":"blocker","detail":"WeCom /stop cancellation cases do not exist yet (t6)","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.353Z","check":"D8","status":"pass","detail":"scanned 63 evidence files, zero secret-shaped hits","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.353Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"offline"}
-{"scenario":"D","at":"2026-11-03T19:38:12.353Z","event":"result","mode":"offline","status":"blocker","counts":{"total":11,"sent":7,"failed":0,"pending":4},"note":"D verdict=blocker"}
-```
-
-## C/full
-
-命令：`node scripts/agt-03x/c-feishu-regression.mjs --full`
-
-```
-{"scenario":"C","at":"2026-11-03T19:38:12.410Z","event":"start","mode":"full","detail":"head=ade8a363301f6f76b1475d4f01b907bc6ddd6d9d at=2026-11-03T19:38:12.409Z"}
-{"scenario":"C","at":"2026-11-03T19:38:14.377Z","event":"suite","check":"C1","status":"pass","durationMs":1903,"detail":"feishu: tests=48 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:16.717Z","event":"suite","check":"C2-api","status":"pass","durationMs":2281,"detail":"api: tests=26 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:17.587Z","event":"suite","check":"C2-scheduler","status":"pass","durationMs":810,"detail":"scheduler: tests=31 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:18.022Z","event":"suite","check":"C2-targets","status":"pass","durationMs":377,"detail":"targets: tests=29 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:18.294Z","event":"suite","check":"C5","status":"pass","durationMs":152,"detail":"policy+dedupe: tests=11 fail=0 exit=0/0"}
-{"scenario":"C","at":"2026-11-03T19:38:45.853Z","event":"suite","check":"C3","status":"pass","durationMs":27476,"detail":"tests=642 fail=0 exit=0"}
-{"scenario":"C","at":"2026-11-03T19:38:45.854Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
-{"scenario":"C","at":"2026-11-03T19:38:45.854Z","check":"C1","status":"pass","detail":"feishu: tests=48 fail=0 duration_ms=1903","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.854Z","check":"C2-api","status":"pass","detail":"api: tests=26 fail=0 duration_ms=2281","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.854Z","check":"C2-scheduler","status":"pass","detail":"scheduler: tests=31 fail=0 duration_ms=810","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","check":"C2-targets","status":"pass","detail":"targets: tests=29 fail=0 duration_ms=377","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","check":"C5","status":"pass","detail":"policy+dedupe: tests=11 fail=0 duration_ms=152","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","check":"C3","status":"pass","detail":"tests=642 fail=0 (counts read from TAP, no absolute baseline)","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"full"}
-{"scenario":"C","at":"2026-11-03T19:38:45.855Z","event":"result","mode":"full","status":"blocker","counts":{"total":8,"sent":7,"failed":0,"pending":1},"note":"C verdict=blocker","channel":"feishu"}
+{"scenario":"D","at":"2026-12-10T09:22:25.124Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b"}
+{"scenario":"D","at":"2026-12-10T09:22:25.225Z","event":"suite","check":"D1-feishu","status":"fail","durationMs":98,"detail":"policy+channel: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:26.117Z","event":"config-gate","check":"D2-offline","status":"pass","detail":"exit=2 in 892ms, no network attempted"}
+{"scenario":"D","at":"2026-12-10T09:22:26.270Z","event":"suite","check":"D3","status":"fail","durationMs":152,"detail":"dedupe: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:27.148Z","event":"runner","check":"D4-api","status":"pass","durationMs":878,"detail":"exit=0"}
+{"scenario":"D","at":"2026-12-10T09:22:27.968Z","event":"runner","check":"D4-scheduler","status":"pass","durationMs":820,"detail":"exit=0 interrupted=true completed=true"}
+{"scenario":"D","at":"2026-12-10T09:22:28.059Z","event":"suite","check":"D5","status":"fail","durationMs":91,"detail":"transport: no TAP summary (exit 0)"}
+{"scenario":"D","at":"2026-12-10T09:22:28.135Z","event":"scan","check":"D8","status":"pass","detail":"files=78 hits=0"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D1-feishu","status":"fail","detail":"policy+channel: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D1-wecom","status":"blocker","detail":"WeCom negative cases do not exist yet (t6)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D2-offline","status":"pass","detail":"exit=2 in 892ms, no network attempted","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D2-wrong-secret","status":"blocker","detail":"missing env: FEISHU_APP_ID, FEISHU_APP_SECRET - wrong-secret variant not executed","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D3","status":"fail","detail":"dedupe: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D4-api","status":"pass","detail":"api-smoke exit=0 in 878ms","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.136Z","check":"D4-scheduler","status":"pass","detail":"interrupted recovery scenario present, later fires still succeed","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.137Z","check":"D5","status":"fail","detail":"transport: no TAP summary (exit 0)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.137Z","check":"D6","status":"blocker","detail":"WeCom /stop cancellation cases do not exist yet (t6)","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.137Z","check":"D8","status":"pass","detail":"scanned 78 evidence files, zero secret-shaped hits","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.137Z","check":"pre-P1","status":"blocker","detail":"missing env: WECOM_BOT_ID, WECOM_SECRET","mode":"offline"}
+{"scenario":"D","at":"2026-12-10T09:22:28.137Z","event":"result","mode":"offline","status":"fail","counts":{"total":11,"sent":4,"failed":3,"pending":4},"note":"D verdict=fail"}
 ```
 
 ## 判定器本身的内建回归（进程内，不 spawn）

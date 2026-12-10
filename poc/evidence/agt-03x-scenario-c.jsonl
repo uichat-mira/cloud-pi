@@ -848,3 +848,105 @@
 {"scenario":"C","at":"2026-11-03T19:04:27.355Z","check":"C3","status":"pass","detail":"tests=555 fail=2 (3 known TAP lines)","mode":"full"}
 {"scenario":"C","at":"2026-11-03T19:04:27.355Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"full"}
 {"scenario":"C","at":"2026-11-03T19:04:27.355Z","event":"result","mode":"full","status":"blocker","counts":{"total":8,"sent":7,"failed":0,"pending":1},"note":"C verdict=blocker","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:17:57.697Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:17:57.697Z"}
+{"scenario":"C","at":"2026-12-10T09:17:57.791Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:57.882Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:57.971Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.062Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.246Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.250Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:17:58.250Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.251Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:17:58.345Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:17:58.345Z"}
+{"scenario":"C","at":"2026-12-10T09:17:58.439Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.530Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.620Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.712Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.893Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:17:58.898Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:17:58.898Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:17:58.899Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:20:09.447Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:20:09.447Z"}
+{"scenario":"C","at":"2026-12-10T09:20:09.543Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:09.637Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:09.730Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:09.822Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.008Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.013Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:20:10.134Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:20:10.134Z"}
+{"scenario":"C","at":"2026-12-10T09:20:10.290Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.442Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.591Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.729Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.915Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:20:10.920Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:20:10.920Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:20:10.921Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:20:10.922Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:22:20.317Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:22:20.316Z"}
+{"scenario":"C","at":"2026-12-10T09:22:20.473Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.625Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.756Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:20.849Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.032Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.036Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.036Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.037Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
+{"scenario":"C","at":"2026-12-10T09:22:21.131Z","event":"start","mode":"offline","detail":"head=96a111210378f5a806b68e507173efcf204e8f6b at=2026-12-10T09:22:21.131Z"}
+{"scenario":"C","at":"2026-12-10T09:22:21.227Z","event":"suite","check":"C1","status":"fail","durationMs":0,"detail":"feishu: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.318Z","event":"suite","check":"C2-api","status":"fail","durationMs":0,"detail":"api: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.411Z","event":"suite","check":"C2-scheduler","status":"fail","durationMs":0,"detail":"scheduler: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.506Z","event":"suite","check":"C2-targets","status":"fail","durationMs":0,"detail":"targets: tests=0 fail=0 exit=0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.690Z","event":"suite","check":"C5","status":"fail","durationMs":0,"detail":"policy+dedupe: tests=0 fail=0 exit=0/0"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","event":"skip","check":"C3","status":"blocker","detail":"--full not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","event":"skip","check":"C4","status":"blocker","detail":"--live not requested"}
+{"scenario":"C","at":"2026-12-10T09:22:21.697Z","check":"C1","status":"fail","detail":"feishu: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-api","status":"fail","detail":"api: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-scheduler","status":"fail","detail":"scheduler: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C2-targets","status":"fail","detail":"targets: no TAP summary for 1 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C5","status":"fail","detail":"policy+dedupe: no TAP summary for 2 file(s); suite did not run","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C6","status":"pass","detail":"createAgentSession confined to src/runtime.mjs, src/research/port.mjs","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C3","status":"blocker","detail":"not executed (pass --full; ~30s, needs the Guanlan fixture)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","check":"C4","status":"blocker","detail":"not executed (pass --live with Feishu credentials and send one message)","mode":"offline"}
+{"scenario":"C","at":"2026-12-10T09:22:21.698Z","event":"result","mode":"offline","status":"fail","counts":{"total":8,"sent":1,"failed":5,"pending":2},"note":"C verdict=fail","channel":"feishu"}
