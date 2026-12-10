@@ -10,6 +10,7 @@
  * projections from `views.mjs`, so the HTTP layer cannot return an internal
  * record (paths, transcript, environment) verbatim.
  */
+import { isValidAccountId } from "../ask/store.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 import { toDeliveryView, toReportView, toRunView, toScheduleView, toTriggerView } from "./views.mjs";
@@ -20,8 +21,33 @@ export const DELIVERY_UNAVAILABLE_MESSAGE =
 export const ASK_UNAVAILABLE_MESSAGE =
   "ask service is not configured; wire the AGT-102 event store and AGT-027 runtime";
 
+/** Internal identity header injected by the authenticated owner gateway. */
+export const ASK_ACCOUNT_HEADER = "x-cloud-account-id";
+
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Resolve the account for one Ask request. Only the gateway's internal header
+ * is consulted; any other identity-like header is ignored. In the production
+ * composition root a missing header is rejected before the service can see it.
+ */
+function resolveAskAccount(headers, { required }) {
+  const raw = headers?.[ASK_ACCOUNT_HEADER];
+  const value = typeof raw === "string" ? raw : undefined;
+  if (value === undefined || value === "") {
+    if (required) {
+      throw new ApiError(API_ERROR.INVALID_REQUEST, `${ASK_ACCOUNT_HEADER} header is required`);
+    }
+    return undefined;
+  }
+  // Duplicate headers are joined with ", " by Node; that and any whitespace
+  // cannot be part of a single account path segment.
+  if (!isValidAccountId(value) || /[\s,]/.test(value)) {
+    throw new ApiError(API_ERROR.INVALID_REQUEST, `${ASK_ACCOUNT_HEADER} header is not a valid account id`);
+  }
+  return value;
 }
 
 function parseSinceHeader(value) {
@@ -73,7 +99,14 @@ function parseRunLimit(raw) {
  * @param {object} [options.logger]
  */
 export function createApiController({
-  scheduler, getRunDelivery, runsDir, env = process.env, now = () => new Date(), logger = {}, ask = null,
+  scheduler,
+  getRunDelivery,
+  runsDir,
+  env = process.env,
+  now = () => new Date(),
+  logger = {},
+  ask = null,
+  requireAskAccountHeader = true,
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
     throw new TypeError("createApiController requires a scheduler instance");
@@ -286,21 +319,25 @@ export function createApiController({
       return { delivery: toDeliveryView(delivery, { runId, researchStatus: run.status }) };
     },
 
-    async createAsk(body) {
-      return await requireAsk().create(body);
+    async createAsk(body, { headers = {} } = {}) {
+      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      return await requireAsk().create(body, { accountId });
     },
 
-    async getAsk(runId) {
-      return await requireAsk().get(runId);
+    async getAsk(runId, { headers = {} } = {}) {
+      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      return await requireAsk().get(runId, { accountId });
     },
 
     async openAskEvents(runId, { method = "GET", headers = {}, body } = {}) {
+      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
       const since = resolveSince({ method, headers, body });
-      return await requireAsk().openEvents(runId, { since });
+      return await requireAsk().openEvents(runId, { since, accountId });
     },
 
-    async cancelAsk(runId) {
-      return await requireAsk().cancel(runId);
+    async cancelAsk(runId, { headers = {} } = {}) {
+      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      return await requireAsk().cancel(runId, { accountId });
     },
 
     logger,

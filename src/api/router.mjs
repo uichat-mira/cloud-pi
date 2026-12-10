@@ -100,13 +100,13 @@ const ROUTES = [
     method: "POST",
     pattern: ["v1", "ask"],
     successStatus: 202,
-    run: (c, { body }) => c.createAsk(body),
+    run: (c, { body, headers }) => c.createAsk(body, { headers }),
   },
   {
     name: "ask.get",
     method: "GET",
     pattern: ["v1", "ask", ":runId"],
-    run: (c, { params }) => c.getAsk(params.runId),
+    run: (c, { params, headers }) => c.getAsk(params.runId, { headers }),
   },
   {
     name: "ask.events.get",
@@ -127,7 +127,7 @@ const ROUTES = [
     method: "POST",
     pattern: ["v1", "ask", ":runId", "cancel"],
     successStatus: 202,
-    run: (c, { params }) => c.cancelAsk(params.runId),
+    run: (c, { params, headers }) => c.cancelAsk(params.runId, { headers }),
   },
 ];
 
