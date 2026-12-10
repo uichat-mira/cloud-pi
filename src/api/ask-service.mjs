@@ -1,0 +1,591 @@
+/**
+ * Ask run orchestration and HTTP-facing validation (AGT-103).
+ *
+ * The transport layer is deliberately split from persistence:
+ *
+ * - B2 (`#55`) owns `run.json` / `events.jsonl`, sequence assignment and the
+ *   run state machine. This module only calls the injected `store` interface.
+ * - B1 (`src/runtime.mjs`) produces `text_delta` observer events; this module
+ *   appends them as `delta` events.
+ * - Live fan-out for in-process SSE clients is a transient listener set here,
+ *   not an event store. Reconnects replay from `store.readEvents`.
+ *
+ * Because B2 may not be merged yet, a contract-compliant fake store and fake
+ * runtime are enough to exercise every acceptance criterion. The production
+ * composition root is expected to pass the real B2 store and B1 runtime.
+ *
+ * Store interface (all methods required unless noted):
+ *
+ *   createAskRun({ accountId, prompt, maxOutputTokens, clientRequestId, createdAt })
+ *   appendEvent(accountId, runId, { type, data }) -> event with `seq`
+ *   finalizeAskRun(accountId, runId, patch) -> updated run
+ *   readAskRun(accountId, runId) -> run | null   (null for another account)
+ *   readEvents(accountId, runId, since) -> events (inclusive or exclusive)
+ *   markDetached(accountId, runId, at|null)      (optional observation)
+ */
+
+import { createHash } from "node:crypto";
+import { createAskStream, isTerminalAskEvent } from "./ask-stream.mjs";
+import { API_ERROR, ApiError } from "./contracts.mjs";
+
+export const ASK_LIMITS = Object.freeze({
+  maxPromptChars: 32_768,
+  maxPromptBytes: 128 * 1024,
+  defaultMaxOutputTokens: 4_096,
+  maxOutputTokens: 4_096,
+  maxClientRequestIdChars: 128,
+  defaultDetachGraceMs: 30_000,
+  defaultHeartbeatMs: 15_000,
+  defaultIdempotencyWindowMs: 10 * 60_000,
+});
+
+/** `^r-YYYYMMDDThhmmss-[a-z0-9]{6}$` from the frozen Ask contract. */
+export const ASK_RUN_ID_PATTERN = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
+
+const TERMINAL_STATUS = new Set(["done", "error", "cancelled"]);
+const STORE_METHODS = ["createAskRun", "appendEvent", "finalizeAskRun", "readAskRun", "readEvents"];
+
+export function isValidAskRunId(runId) {
+  return typeof runId === "string" && ASK_RUN_ID_PATTERN.test(runId);
+}
+
+function isObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function invalid(message) {
+  return new ApiError(API_ERROR.INVALID_REQUEST, message);
+}
+
+function notFound() {
+  return new ApiError(API_ERROR.NOT_FOUND, "ask run not found");
+}
+
+function unavailable(message) {
+  return new ApiError(API_ERROR.BUSY, message);
+}
+
+function eventUrl(runId) {
+  return `/v1/ask/${runId}/events`;
+}
+
+function accountIdHash(accountId) {
+  return `sha256:${createHash("sha256").update(String(accountId)).digest("hex")}`;
+}
+
+function numberOr(value, fallback = 0) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function projectUsage(usage) {
+  if (!isObject(usage)) return null;
+  const input = typeof usage.inputTokens === "number" ? usage.inputTokens : numberOr(usage.input, 0);
+  const output = typeof usage.outputTokens === "number" ? usage.outputTokens : numberOr(usage.output, 0);
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    usageSource: usage.usageSource === "estimated" ? "estimated" : "provider",
+  };
+}
+
+function toAskView(run) {
+  if (!isObject(run)) return null;
+  return {
+    runId: run.runId,
+    status: run.status,
+    answer: typeof run.answer === "string" ? run.answer : "",
+    finishReason: typeof run.finishReason === "string" ? run.finishReason : null,
+    usage: projectUsage(run.usage),
+    createdAt: typeof run.createdAt === "string" ? run.createdAt : null,
+    startedAt: typeof run.startedAt === "string" ? run.startedAt : null,
+    endedAt: typeof run.endedAt === "string" ? run.endedAt : null,
+    lastEventSeq: Number.isSafeInteger(run.lastEventSeq) ? run.lastEventSeq : 0,
+    ...(typeof run.cancelledBy === "string" ? { cancelledBy: run.cancelledBy } : {}),
+  };
+}
+
+function validateCreateBody(body) {
+  if (!isObject(body)) throw invalid("request body must be a JSON object");
+
+  const prompt = body.prompt;
+  if (typeof prompt !== "string" || prompt.trim().length === 0) {
+    throw invalid("prompt is required");
+  }
+  if (prompt.length > ASK_LIMITS.maxPromptChars) {
+    throw invalid(`prompt must not exceed ${ASK_LIMITS.maxPromptChars} characters`);
+  }
+  if (Buffer.byteLength(prompt, "utf8") > ASK_LIMITS.maxPromptBytes) {
+    throw invalid(`prompt must not exceed ${ASK_LIMITS.maxPromptBytes} UTF-8 bytes`);
+  }
+
+  const maxOutputTokens = body.maxOutputTokens === undefined
+    ? ASK_LIMITS.defaultMaxOutputTokens
+    : body.maxOutputTokens;
+  if (
+    !Number.isInteger(maxOutputTokens) ||
+    maxOutputTokens < 1 ||
+    maxOutputTokens > ASK_LIMITS.maxOutputTokens
+  ) {
+    throw invalid(`maxOutputTokens must be an integer between 1 and ${ASK_LIMITS.maxOutputTokens}`);
+  }
+
+  let clientRequestId;
+  if (body.clientRequestId !== undefined) {
+    if (
+      typeof body.clientRequestId !== "string" ||
+      body.clientRequestId.length === 0 ||
+      body.clientRequestId.length > ASK_LIMITS.maxClientRequestIdChars
+    ) {
+      throw invalid(`clientRequestId must be a non-empty string up to ${ASK_LIMITS.maxClientRequestIdChars} characters`);
+    }
+    clientRequestId = body.clientRequestId;
+  }
+
+  return { prompt, maxOutputTokens, clientRequestId };
+}
+
+/**
+ * Create the ask service.
+ *
+ * @param {object} options
+ * @param {object} options.store B2 event log / run state machine
+ * @param {object} [options.runtime] B1 runtime (`run(prompt, { signal, onEvent })`)
+ * @param {string} [options.accountId] authenticated account for this API instance
+ * @param {() => Date} [options.now]
+ * @param {number} [options.detachGraceMs]
+ * @param {number} [options.heartbeatMs]
+ * @param {number} [options.idempotencyWindowMs]
+ * @param {object} [options.logger]
+ */
+export function createAskService({
+  store,
+  runtime = null,
+  accountId = "local-owner",
+  now = () => new Date(),
+  detachGraceMs = ASK_LIMITS.defaultDetachGraceMs,
+  heartbeatMs = ASK_LIMITS.defaultHeartbeatMs,
+  idempotencyWindowMs = ASK_LIMITS.defaultIdempotencyWindowMs,
+  logger = {},
+} = {}) {
+  for (const method of STORE_METHODS) {
+    if (typeof store?.[method] !== "function") {
+      throw new TypeError(`createAskService requires store.${method}`);
+    }
+  }
+  if (typeof accountId !== "string" || accountId.trim().length === 0) {
+    throw new TypeError("createAskService requires a non-empty accountId");
+  }
+  if (!Number.isFinite(detachGraceMs) || detachGraceMs < 0) {
+    throw new TypeError("detachGraceMs must be a non-negative number");
+  }
+  if (!Number.isFinite(heartbeatMs) || heartbeatMs < 0) {
+    throw new TypeError("heartbeatMs must be a non-negative number");
+  }
+  if (!Number.isFinite(idempotencyWindowMs) || idempotencyWindowMs < 0) {
+    throw new TypeError("idempotencyWindowMs must be a non-negative number");
+  }
+
+  const clock = typeof now === "function" ? now : () => new Date(now);
+  const runKey = (runId) => `${accountId}\u0000${runId}`;
+
+  // The B2 run fields do not include `clientRequestId`, so the bounded retry
+  // window lives here: same account + id for 10 minutes returns the same run.
+  // Replace this map when AGT-102 grows a durable idempotency key.
+  const idempotency = new Map();
+  const pendingCreates = new Map();
+  const appendChains = new Map();
+  const terminalOps = new Map();
+  const activeRuns = new Map();
+  const listeners = new Map();
+  const subscriberCounts = new Map();
+  const detachTimers = new Map();
+
+  function prune(nowMs) {
+    for (const [key, entry] of idempotency) {
+      if (nowMs - entry.at > idempotencyWindowMs) idempotency.delete(key);
+    }
+    for (const [key, entry] of terminalOps) {
+      if (nowMs - entry.at > idempotencyWindowMs) terminalOps.delete(key);
+    }
+  }
+
+  function addListener(key, listener) {
+    let set = listeners.get(key);
+    if (!set) {
+      set = new Set();
+      listeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0 && listeners.get(key) === set) listeners.delete(key);
+    };
+  }
+
+  function publish(key, event) {
+    const set = listeners.get(key);
+    if (!set) return;
+    for (const listener of [...set]) {
+      try {
+        listener(event);
+      } catch {
+        // A broken SSE client must not affect the run or other clients.
+      }
+    }
+  }
+
+  function append(runId, input) {
+    const key = runKey(runId);
+    const previous = appendChains.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      const stored = await store.appendEvent(accountId, runId, {
+        type: input.type,
+        data: { ...(input.data ?? {}) },
+      });
+      const seq = stored?.seq ?? stored;
+      if (!Number.isSafeInteger(seq) || seq < 1) {
+        throw new Error("ask store appendEvent must return a numeric seq");
+      }
+      const event = {
+        seq,
+        type: stored?.type ?? input.type,
+        data:
+          stored?.data && typeof stored.data === "object"
+            ? { ...stored.data }
+            : { ...(input.data ?? {}) },
+      };
+      publish(key, event);
+      return event;
+    });
+    appendChains.set(key, next);
+    void next
+      .finally(() => {
+        if (appendChains.get(key) === next) appendChains.delete(key);
+      })
+      .catch(() => {});
+    return next;
+  }
+
+  function clearDetach(key) {
+    const pending = detachTimers.get(key);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    detachTimers.delete(key);
+  }
+
+  function markDetached(runId, attached) {
+    try {
+      const result = store.markDetached?.(accountId, runId, attached ? null : clock().toISOString());
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      // Detach metadata is diagnostic only.
+    }
+  }
+
+  function terminate(runId, { event, status, finishReason, answer, usage, cancelledBy }) {
+    const key = runKey(runId);
+    const existing = terminalOps.get(key);
+    if (existing) return existing.promise;
+
+    const entry = { at: clock().getTime(), promise: null };
+    entry.promise = (async () => {
+      clearDetach(key);
+      if (event) await append(runId, event);
+      const patch = {
+        status,
+        finishReason: finishReason ?? (status === "done" ? "stop" : status),
+        endedAt: clock().toISOString(),
+        ...(answer !== undefined ? { answer } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+        ...(cancelledBy ? { cancelledBy } : {}),
+      };
+      await store.finalizeAskRun(accountId, runId, patch);
+      return await store.readAskRun(accountId, runId);
+    })();
+    entry.promise.catch(() => {
+      if (terminalOps.get(key) === entry) terminalOps.delete(key);
+    });
+    terminalOps.set(key, entry);
+    return entry.promise;
+  }
+
+  function scheduleDetach(key, runId) {
+    if (detachTimers.has(key) || terminalOps.has(key)) return;
+    markDetached(runId, false);
+    const timer = setTimeout(() => {
+      detachTimers.delete(key);
+      if ((subscriberCounts.get(key) ?? 0) > 0 || terminalOps.has(key)) return;
+      const controller = activeRuns.get(key);
+      void terminate(runId, {
+        status: "cancelled",
+        finishReason: "cancelled",
+        cancelledBy: "disconnect",
+        event: {
+          type: "error",
+          data: { code: "CANCELLED", message: "client disconnected beyond grace", retryable: false },
+        },
+      })
+        .then(() => {
+          controller?.abort();
+        })
+        .catch((error) => {
+          logger.warn?.(`ask: detach cancellation failed (${error?.name ?? "Error"})`);
+        });
+    }, detachGraceMs);
+    timer.unref?.();
+    detachTimers.set(key, { timer, runId });
+  }
+
+  function addSubscriber(key, runId) {
+    clearDetach(key);
+    subscriberCounts.set(key, (subscriberCounts.get(key) ?? 0) + 1);
+    markDetached(runId, true);
+  }
+
+  function releaseSubscriber(key, runId, { terminal }) {
+    const count = (subscriberCounts.get(key) ?? 1) - 1;
+    if (count > 0) {
+      subscriberCounts.set(key, count);
+      return;
+    }
+    subscriberCounts.delete(key);
+    if (!terminal && !terminalOps.has(key)) scheduleDetach(key, runId);
+  }
+
+  async function readRun(runId) {
+    return await store.readAskRun(accountId, runId);
+  }
+
+  async function createNew(input, nowDate, nowMs, idempotencyKey) {
+    if (!runtime || typeof runtime.run !== "function") {
+      throw unavailable("ask runtime is not configured");
+    }
+    const run = await store.createAskRun({
+      accountId,
+      prompt: input.prompt,
+      maxOutputTokens: input.maxOutputTokens,
+      clientRequestId: input.clientRequestId,
+      createdAt: nowDate.toISOString(),
+    });
+    if (!isValidAskRunId(run?.runId)) {
+      throw new Error("ask store returned an invalid runId");
+    }
+    if (idempotencyKey) idempotency.set(idempotencyKey, { runId: run.runId, at: nowMs });
+
+    const startedAt = clock().toISOString();
+    await append(run.runId, {
+      type: "meta",
+      data: {
+        v: 1,
+        runId: run.runId,
+        accountIdHash: accountIdHash(accountId),
+        model: runtime.model?.modelId ?? null,
+        maxOutputTokens: input.maxOutputTokens,
+        startedAt,
+      },
+    });
+
+    startExecution(run.runId, input.prompt);
+    const current = (await readRun(run.runId)) ?? run;
+    return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
+  }
+
+  async function create(body) {
+    const input = validateCreateBody(body);
+    const nowDate = clock();
+    const nowMs = nowDate.getTime();
+    prune(nowMs);
+
+    if (input.clientRequestId) {
+      const key = `${accountId}\u0000${input.clientRequestId}`;
+      const cached = idempotency.get(key);
+      if (cached && nowMs - cached.at <= idempotencyWindowMs) {
+        const run = await readRun(cached.runId);
+        if (run) return { ...toAskView(run), eventsUrl: eventUrl(run.runId), reused: true };
+        idempotency.delete(key);
+      }
+      const pending = pendingCreates.get(key);
+      if (pending) return await pending;
+      const promise = createNew(input, nowDate, nowMs, key);
+      pendingCreates.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        pendingCreates.delete(key);
+      }
+    }
+
+    return await createNew(input, nowDate, nowMs, null);
+  }
+
+  function startExecution(runId, prompt) {
+    const key = runKey(runId);
+    const controller = new AbortController();
+    activeRuns.set(key, controller);
+    setImmediate(() => {
+      if (terminalOps.has(key)) {
+        activeRuns.delete(key);
+        return;
+      }
+      void execute(runId, prompt, controller).catch((error) => {
+        logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
+      });
+    });
+  }
+
+  async function execute(runId, prompt, controller) {
+    const key = runKey(runId);
+    if (terminalOps.has(key)) {
+      activeRuns.delete(key);
+      return;
+    }
+    let record;
+    try {
+      record = await runtime.run(prompt, {
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (terminalOps.has(key)) return;
+          if (event?.type !== "text_delta") return;
+          if (typeof event.delta !== "string" || event.delta.length === 0) return;
+          void append(runId, { type: "delta", data: { text: event.delta } }).catch(() => {});
+        },
+      });
+    } catch {
+      if (!terminalOps.has(key)) {
+        await terminate(runId, {
+          status: "error",
+          finishReason: "error",
+          answer: "",
+          event: { type: "error", data: { code: "UPSTREAM_FAILED", message: "ask run failed", retryable: true } },
+        });
+      }
+      activeRuns.delete(key);
+      return;
+    }
+
+    activeRuns.delete(key);
+    if (terminalOps.has(key)) return;
+    const result = isObject(record) ? record : { status: "failed" };
+
+    if (controller.signal.aborted || result.status === "cancelled") {
+      await terminate(runId, {
+        status: "cancelled",
+        finishReason: "cancelled",
+        answer: typeof result.text === "string" ? result.text : "",
+        cancelledBy: "client",
+        event: { type: "error", data: { code: "CANCELLED", message: "run was cancelled", retryable: false } },
+      });
+      return;
+    }
+
+    if (result.status === "succeeded") {
+      const usage = projectUsage(result.usage) ?? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" };
+      const finishReason = result.stopReason === "length" ? "length" : "stop";
+      await terminate(runId, {
+        status: "done",
+        finishReason,
+        answer: typeof result.text === "string" ? result.text : "",
+        usage,
+        event: {
+          type: "done",
+          data: {
+            finishReason,
+            usage,
+            ...(Number.isFinite(result.durationMs) ? { durationMs: result.durationMs } : {}),
+          },
+        },
+      });
+      return;
+    }
+
+    const timedOut = result.status === "timeout";
+    await terminate(runId, {
+      status: "error",
+      finishReason: "error",
+      answer: typeof result.text === "string" ? result.text : "",
+      event: {
+        type: "error",
+        data: {
+          code: timedOut ? "TIMEOUT" : "UPSTREAM_FAILED",
+          message: timedOut ? "ask run timed out" : "ask run failed",
+          retryable: true,
+        },
+      },
+    });
+  }
+
+  async function get(runId) {
+    if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
+    const run = await readRun(runId);
+    if (!run) throw notFound();
+    return toAskView(run);
+  }
+
+  async function openEvents(runId, { since = 0 } = {}) {
+    if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
+    const run = await readRun(runId);
+    if (!run) throw notFound();
+    if (!Number.isSafeInteger(since) || since < 0) throw invalid("since must be a non-negative integer");
+
+    const lastSeq = Number.isSafeInteger(run.lastEventSeq) ? run.lastEventSeq : 0;
+    const startSince = Math.min(since, lastSeq);
+    const key = runKey(runId);
+    const initiallyTerminal = TERMINAL_STATUS.has(run.status);
+
+    addSubscriber(key, runId);
+    let stream;
+    try {
+      stream = await createAskStream({
+        readEvents: async (from) => {
+          const events = await store.readEvents(accountId, runId, from);
+          return Array.isArray(events) ? events : [];
+        },
+        subscribe: (listener) => addListener(key, listener),
+        since: startSince,
+        heartbeatMs,
+        endAfterReplay: initiallyTerminal,
+        onTerminal: () => clearDetach(key),
+        onClose: ({ terminal }) => releaseSubscriber(key, runId, { terminal: terminal || initiallyTerminal }),
+        logger,
+      });
+    } catch (error) {
+      releaseSubscriber(key, runId, { terminal: true });
+      throw error;
+    }
+    return stream;
+  }
+
+  async function cancel(runId) {
+    if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
+    const key = runKey(runId);
+    const run = await readRun(runId);
+    if (!run) throw notFound();
+    clearDetach(key);
+
+    if (TERMINAL_STATUS.has(run.status)) return toAskView(run);
+
+    const final = await terminate(runId, {
+      status: "cancelled",
+      finishReason: "cancelled",
+      answer: typeof run.answer === "string" ? run.answer : "",
+      cancelledBy: "client",
+      event: { type: "error", data: { code: "CANCELLED", message: "run was cancelled", retryable: false } },
+    });
+    activeRuns.get(key)?.abort();
+    return final ? toAskView(final) : { runId, status: "cancelled" };
+  }
+
+  return {
+    async create(body) {
+      return await create(body);
+    },
+    get,
+    openEvents,
+    cancel,
+    /** Exposed for tests/diagnostics; never used by the HTTP layer directly. */
+    get accountId() {
+      return accountId;
+    },
+    isTerminalEvent: isTerminalAskEvent,
+  };
+}

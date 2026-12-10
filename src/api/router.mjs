@@ -95,6 +95,40 @@ const ROUTES = [
     pattern: ["v1", "runs", ":runId", "delivery"],
     run: (c, { params }) => c.getRunDelivery(params.runId),
   },
+  {
+    name: "ask.create",
+    method: "POST",
+    pattern: ["v1", "ask"],
+    successStatus: 202,
+    run: (c, { body }) => c.createAsk(body),
+  },
+  {
+    name: "ask.get",
+    method: "GET",
+    pattern: ["v1", "ask", ":runId"],
+    run: (c, { params }) => c.getAsk(params.runId),
+  },
+  {
+    name: "ask.events.get",
+    method: "GET",
+    pattern: ["v1", "ask", ":runId", "events"],
+    stream: true,
+    run: (c, { params, headers }) => c.openAskEvents(params.runId, { method: "GET", headers }),
+  },
+  {
+    name: "ask.events.post",
+    method: "POST",
+    pattern: ["v1", "ask", ":runId", "events"],
+    stream: true,
+    run: (c, { params, headers, body }) => c.openAskEvents(params.runId, { method: "POST", headers, body }),
+  },
+  {
+    name: "ask.cancel",
+    method: "POST",
+    pattern: ["v1", "ask", ":runId", "cancel"],
+    successStatus: 202,
+    run: (c, { params }) => c.cancelAsk(params.runId),
+  },
 ];
 
 function decodeSegments(pathname) {
@@ -183,9 +217,9 @@ export function mapApiError(error) {
  */
 export function createApiRouter({ controller }) {
   /**
-   * @param {{ method: string, pathname: string, query?: Record<string,string>, body?: unknown }} request
+   * @param {{ method: string, pathname: string, query?: Record<string,string>, body?: unknown, headers?: Record<string,string|string[]|undefined> }} request
    */
-  async function dispatch({ method, pathname, query = {}, body }) {
+  async function dispatch({ method, pathname, query = {}, body, headers = {} }) {
     let routeName = "unmatched";
     try {
       const segments = decodeSegments(pathname);
@@ -205,16 +239,28 @@ export function createApiRouter({ controller }) {
 
       routeName = matched.route.name;
       assertQueryAllowed(matched.route, query);
-      const data = await matched.route.run(controller, { params: matched.params, query, body });
-      const headers = { ...(matched.route.headers ?? {}) };
+      const data = await matched.route.run(controller, {
+        params: matched.params,
+        query,
+        body,
+        headers,
+      });
+      if (matched.route.stream) {
+        return {
+          status: matched.route.successStatus ?? 200,
+          route: routeName,
+          stream: data,
+        };
+      }
+      const headersOut = { ...(matched.route.headers ?? {}) };
       if (matched.route.successStatus === 201 && data?.schedule?.scheduleId) {
-        headers.location = `/v1/schedules/${data.schedule.scheduleId}`;
+        headersOut.location = `/v1/schedules/${data.schedule.scheduleId}`;
       }
       return {
         status: matched.route.successStatus ?? 200,
         route: routeName,
         body: { ok: true, data },
-        headers,
+        headers: headersOut,
       };
     } catch (error) {
       const apiError = mapApiError(error);

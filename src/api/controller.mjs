@@ -17,8 +17,39 @@ import { toDeliveryView, toReportView, toRunView, toScheduleView, toTriggerView 
 export const DELIVERY_UNAVAILABLE_MESSAGE =
   "delivery status reader is not configured; use the AGT-033 delivering scheduler composition root";
 
+export const ASK_UNAVAILABLE_MESSAGE =
+  "ask service is not configured; wire the AGT-102 event store and AGT-027 runtime";
+
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseSinceHeader(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+    throw new ApiError(API_ERROR.INVALID_REQUEST, "Last-Event-ID must be a non-negative integer");
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new ApiError(API_ERROR.INVALID_REQUEST, "Last-Event-ID is too large");
+  }
+  return parsed;
+}
+
+function resolveSince({ method, headers, body }) {
+  if (method === "POST" && body !== undefined) {
+    if (!isObject(body)) {
+      throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
+    }
+    if (body.since !== undefined) {
+      if (!Number.isSafeInteger(body.since) || body.since < 0) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "since must be a non-negative integer");
+      }
+      return body.since;
+    }
+  }
+  return parseSinceHeader(headers?.["last-event-id"]) ?? 0;
 }
 
 function parseRunLimit(raw) {
@@ -42,13 +73,18 @@ function parseRunLimit(raw) {
  * @param {object} [options.logger]
  */
 export function createApiController({
-  scheduler, getRunDelivery, runsDir, env = process.env, now = () => new Date(), logger = {},
+  scheduler, getRunDelivery, runsDir, env = process.env, now = () => new Date(), logger = {}, ask = null,
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
     throw new TypeError("createApiController requires a scheduler instance");
   }
   const clock = typeof now === "function" ? now : () => new Date(now);
   const researchReadOptions = { rootDir: runsDir, env };
+
+  function requireAsk() {
+    if (!ask) throw new ApiError(API_ERROR.BUSY, ASK_UNAVAILABLE_MESSAGE);
+    return ask;
+  }
 
   return {
     health() {
@@ -248,6 +284,23 @@ export function createApiController({
       const { run } = await readResearchRun(runId, researchReadOptions);
       const delivery = await getRunDelivery(runId);
       return { delivery: toDeliveryView(delivery, { runId, researchStatus: run.status }) };
+    },
+
+    async createAsk(body) {
+      return await requireAsk().create(body);
+    },
+
+    async getAsk(runId) {
+      return await requireAsk().get(runId);
+    },
+
+    async openAskEvents(runId, { method = "GET", headers = {}, body } = {}) {
+      const since = resolveSince({ method, headers, body });
+      return await requireAsk().openEvents(runId, { since });
+    },
+
+    async cancelAsk(runId) {
+      return await requireAsk().cancel(runId);
     },
 
     logger,
