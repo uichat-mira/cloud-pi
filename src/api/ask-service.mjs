@@ -26,6 +26,7 @@
 
 import { createHash } from "node:crypto";
 import { ASK_QUOTA_ERROR, AskQuotaError, createAskQuota } from "../ask/quota.mjs";
+import { generateAskRunId } from "../ask/store.mjs";
 import { createAskStream, isTerminalAskEvent } from "./ask-stream.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 
@@ -172,10 +173,14 @@ function validateCreateBody(body) {
 /**
  * Create the ask service.
  *
+ * Every request-scoped method accepts `{ accountId }`. The constructor
+ * `accountId` is only the direct in-process default (tests/diagnostics); the
+ * HTTP layer always supplies the verified account on each call.
+ *
  * @param {object} options
  * @param {object} options.store B2 event log / run state machine
  * @param {object} [options.runtime] B1 runtime (`run(prompt, { signal, onEvent })`)
- * @param {string} [options.accountId] authenticated account for this API instance
+ * @param {string} [options.accountId] direct-call default account
  * @param {() => Date} [options.now]
  * @param {number} [options.detachGraceMs]
  * @param {number} [options.heartbeatMs]
@@ -213,7 +218,9 @@ export function createAskService({
   }
 
   const clock = typeof now === "function" ? now : () => new Date(now);
-  const runKey = (runId) => `${accountId}\u0000${runId}`;
+  const defaultAccountId = accountId;
+  const accountFor = (requestAccountId) => requestAccountId ?? defaultAccountId;
+  const runKey = (ownerAccountId, runId) => `${ownerAccountId}\u0000${runId}`;
 
   // Ask always has the contract quota. The default instance is in-memory; the
   // composition root injects a durable one (with `stateDir`) so the daily token
@@ -271,11 +278,11 @@ export function createAskService({
     }
   }
 
-  function append(runId, input) {
-    const key = runKey(runId);
+  function append(ownerAccountId, runId, input) {
+    const key = runKey(ownerAccountId, runId);
     const previous = appendChains.get(key) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
-      const stored = await store.appendEvent(accountId, runId, {
+      const stored = await store.appendEvent(ownerAccountId, runId, {
         type: input.type,
         data: { ...(input.data ?? {}) },
       });
@@ -310,9 +317,9 @@ export function createAskService({
     detachTimers.delete(key);
   }
 
-  function markDetached(runId, attached) {
+  function markDetached(ownerAccountId, runId, attached) {
     try {
-      const result = store.markDetached?.(accountId, runId, attached ? null : clock().toISOString());
+      const result = store.markDetached?.(ownerAccountId, runId, attached ? null : clock().toISOString());
       if (result && typeof result.catch === "function") result.catch(() => {});
     } catch {
       // Detach metadata is diagnostic only.
@@ -324,13 +331,13 @@ export function createAskService({
    * released. A detached run is still `running`, so its slot stays held until
    * the detach grace timer terminates it.
    */
-  async function settleQuota(key, usage) {
+  async function settleQuota(ownerAccountId, key, usage) {
     const grant = quotaGrants.get(key);
     if (!grant) return;
     quotaGrants.delete(key);
     const tokens = totalUsageTokens(usage);
     try {
-      if (activeQuota && tokens > 0) await activeQuota.recordUsage({ accountId, tokens });
+      if (activeQuota && tokens > 0) await activeQuota.recordUsage({ accountId: ownerAccountId, tokens });
     } catch (error) {
       logger.warn?.(`ask: quota usage record failed (${error?.name ?? "Error"})`);
     } finally {
@@ -338,15 +345,15 @@ export function createAskService({
     }
   }
 
-  function terminate(runId, { event, status, finishReason, answer, usage, cancelledBy }) {
-    const key = runKey(runId);
+  function terminate(ownerAccountId, runId, { event, status, finishReason, answer, usage, cancelledBy }) {
+    const key = runKey(ownerAccountId, runId);
     const existing = terminalOps.get(key);
     if (existing) return existing.promise;
 
     const entry = { at: clock().getTime(), promise: null };
     entry.promise = (async () => {
       clearDetach(key);
-      if (event) await append(runId, event);
+      if (event) await append(ownerAccountId, runId, event);
       const patch = {
         status,
         finishReason: finishReason ?? (status === "done" ? "stop" : status),
@@ -355,9 +362,9 @@ export function createAskService({
         ...(usage !== undefined ? { usage } : {}),
         ...(cancelledBy ? { cancelledBy } : {}),
       };
-      await store.finalizeAskRun(accountId, runId, patch);
-      await settleQuota(key, patch.usage);
-      return await store.readAskRun(accountId, runId);
+      await store.finalizeAskRun(ownerAccountId, runId, patch);
+      await settleQuota(ownerAccountId, key, patch.usage);
+      return await store.readAskRun(ownerAccountId, runId);
     })();
     entry.promise.catch(() => {
       if (terminalOps.get(key) === entry) terminalOps.delete(key);
@@ -366,14 +373,14 @@ export function createAskService({
     return entry.promise;
   }
 
-  function scheduleDetach(key, runId) {
+  function scheduleDetach(ownerAccountId, key, runId) {
     if (detachTimers.has(key) || terminalOps.has(key)) return;
-    markDetached(runId, false);
+    markDetached(ownerAccountId, runId, false);
     const timer = setTimeout(() => {
       detachTimers.delete(key);
       if ((subscriberCounts.get(key) ?? 0) > 0 || terminalOps.has(key)) return;
       const controller = activeRuns.get(key);
-      void terminate(runId, {
+      void terminate(ownerAccountId, runId, {
         status: "cancelled",
         finishReason: "cancelled",
         cancelledBy: "disconnect",
@@ -393,27 +400,34 @@ export function createAskService({
     detachTimers.set(key, { timer, runId });
   }
 
-  function addSubscriber(key, runId) {
+  function addSubscriber(ownerAccountId, key, runId) {
     clearDetach(key);
     subscriberCounts.set(key, (subscriberCounts.get(key) ?? 0) + 1);
-    markDetached(runId, true);
+    markDetached(ownerAccountId, runId, true);
   }
 
-  function releaseSubscriber(key, runId, { terminal }) {
+  function releaseSubscriber(ownerAccountId, key, runId, { terminal }) {
     const count = (subscriberCounts.get(key) ?? 1) - 1;
     if (count > 0) {
       subscriberCounts.set(key, count);
       return;
     }
     subscriberCounts.delete(key);
-    if (!terminal && !terminalOps.has(key)) scheduleDetach(key, runId);
+    if (!terminal && !terminalOps.has(key)) scheduleDetach(ownerAccountId, key, runId);
   }
 
-  async function readRun(runId) {
-    return await store.readAskRun(accountId, runId);
+  async function readRun(ownerAccountId, runId) {
+    try {
+      return await store.readAskRun(ownerAccountId, runId);
+    } catch (error) {
+      // The production store signals a missing/foreign run by throwing; the
+      // HTTP contract is a plain 404, not a 500.
+      if (error?.code === "not_found") return null;
+      throw error;
+    }
   }
 
-  async function createNew(input, nowDate, nowMs, idempotencyKey) {
+  async function createNew(ownerAccountId, input, nowDate, nowMs, idempotencyKey) {
     if (!runtime || typeof runtime.run !== "function") {
       throw unavailable("ask runtime is not configured");
     }
@@ -424,7 +438,7 @@ export function createAskService({
     let grant = null;
     if (activeQuota) {
       try {
-        grant = await activeQuota.acquire({ accountId });
+        grant = await activeQuota.acquire({ accountId: ownerAccountId });
       } catch (error) {
         throw quotaToApiError(error);
       }
@@ -433,7 +447,8 @@ export function createAskService({
     let run;
     try {
       run = await store.createAskRun({
-        accountId,
+        accountId: ownerAccountId,
+        runId: generateAskRunId({ now: nowDate }),
         prompt: input.prompt,
         maxOutputTokens: input.maxOutputTokens,
         clientRequestId: input.clientRequestId,
@@ -445,12 +460,12 @@ export function createAskService({
       if (idempotencyKey) idempotency.set(idempotencyKey, { runId: run.runId, at: nowMs });
 
       const startedAt = clock().toISOString();
-      await append(run.runId, {
+      await append(ownerAccountId, run.runId, {
         type: "meta",
         data: {
           v: 1,
           runId: run.runId,
-          accountIdHash: accountIdHash(accountId),
+          accountIdHash: accountIdHash(ownerAccountId),
           model: runtime.model?.modelId ?? null,
           maxOutputTokens: input.maxOutputTokens,
           startedAt,
@@ -460,30 +475,31 @@ export function createAskService({
       grant?.release();
       throw error;
     }
-    if (grant) quotaGrants.set(runKey(run.runId), grant);
+    if (grant) quotaGrants.set(runKey(ownerAccountId, run.runId), grant);
 
-    startExecution(run.runId, input.prompt);
-    const current = (await readRun(run.runId)) ?? run;
+    startExecution(ownerAccountId, run.runId, input.prompt);
+    const current = (await readRun(ownerAccountId, run.runId)) ?? run;
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
 
-  async function create(body) {
+  async function create(body, { accountId: requestAccountId } = {}) {
+    const ownerAccountId = accountFor(requestAccountId);
     const input = validateCreateBody(body);
     const nowDate = clock();
     const nowMs = nowDate.getTime();
     prune(nowMs);
 
     if (input.clientRequestId) {
-      const key = `${accountId}\u0000${input.clientRequestId}`;
+      const key = `${ownerAccountId}\u0000${input.clientRequestId}`;
       const cached = idempotency.get(key);
       if (cached && nowMs - cached.at <= idempotencyWindowMs) {
-        const run = await readRun(cached.runId);
+        const run = await readRun(ownerAccountId, cached.runId);
         if (run) return { ...toAskView(run), eventsUrl: eventUrl(run.runId), reused: true };
         idempotency.delete(key);
       }
       const pending = pendingCreates.get(key);
       if (pending) return await pending;
-      const promise = createNew(input, nowDate, nowMs, key);
+      const promise = createNew(ownerAccountId, input, nowDate, nowMs, key);
       pendingCreates.set(key, promise);
       try {
         return await promise;
@@ -492,11 +508,11 @@ export function createAskService({
       }
     }
 
-    return await createNew(input, nowDate, nowMs, null);
+    return await createNew(ownerAccountId, input, nowDate, nowMs, null);
   }
 
-  function startExecution(runId, prompt) {
-    const key = runKey(runId);
+  function startExecution(ownerAccountId, runId, prompt) {
+    const key = runKey(ownerAccountId, runId);
     const controller = new AbortController();
     activeRuns.set(key, controller);
     setImmediate(() => {
@@ -504,14 +520,14 @@ export function createAskService({
         activeRuns.delete(key);
         return;
       }
-      void execute(runId, prompt, controller).catch((error) => {
+      void execute(ownerAccountId, runId, prompt, controller).catch((error) => {
         logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
       });
     });
   }
 
-  async function execute(runId, prompt, controller) {
-    const key = runKey(runId);
+  async function execute(ownerAccountId, runId, prompt, controller) {
+    const key = runKey(ownerAccountId, runId);
     if (terminalOps.has(key)) {
       activeRuns.delete(key);
       return;
@@ -524,12 +540,12 @@ export function createAskService({
           if (terminalOps.has(key)) return;
           if (event?.type !== "text_delta") return;
           if (typeof event.delta !== "string" || event.delta.length === 0) return;
-          void append(runId, { type: "delta", data: { text: event.delta } }).catch(() => {});
+          void append(ownerAccountId, runId, { type: "delta", data: { text: event.delta } }).catch(() => {});
         },
       });
     } catch {
       if (!terminalOps.has(key)) {
-        await terminate(runId, {
+        await terminate(ownerAccountId, runId, {
           status: "error",
           finishReason: "error",
           answer: "",
@@ -545,7 +561,7 @@ export function createAskService({
     const result = isObject(record) ? record : { status: "failed" };
 
     if (controller.signal.aborted || result.status === "cancelled") {
-      await terminate(runId, {
+      await terminate(ownerAccountId, runId, {
         status: "cancelled",
         finishReason: "cancelled",
         answer: typeof result.text === "string" ? result.text : "",
@@ -558,7 +574,7 @@ export function createAskService({
     if (result.status === "succeeded") {
       const usage = projectUsage(result.usage) ?? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" };
       const finishReason = result.stopReason === "length" ? "length" : "stop";
-      await terminate(runId, {
+      await terminate(ownerAccountId, runId, {
         status: "done",
         finishReason,
         answer: typeof result.text === "string" ? result.text : "",
@@ -576,7 +592,7 @@ export function createAskService({
     }
 
     const timedOut = result.status === "timeout";
-    await terminate(runId, {
+    await terminate(ownerAccountId, runId, {
       status: "error",
       finishReason: "error",
       answer: typeof result.text === "string" ? result.text : "",
@@ -591,30 +607,32 @@ export function createAskService({
     });
   }
 
-  async function get(runId) {
+  async function get(runId, { accountId: requestAccountId } = {}) {
+    const ownerAccountId = accountFor(requestAccountId);
     if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
-    const run = await readRun(runId);
+    const run = await readRun(ownerAccountId, runId);
     if (!run) throw notFound();
     return toAskView(run);
   }
 
-  async function openEvents(runId, { since = 0 } = {}) {
+  async function openEvents(runId, { since = 0, accountId: requestAccountId } = {}) {
+    const ownerAccountId = accountFor(requestAccountId);
     if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
-    const run = await readRun(runId);
+    const run = await readRun(ownerAccountId, runId);
     if (!run) throw notFound();
     if (!Number.isSafeInteger(since) || since < 0) throw invalid("since must be a non-negative integer");
 
     const lastSeq = Number.isSafeInteger(run.lastEventSeq) ? run.lastEventSeq : 0;
     const startSince = Math.min(since, lastSeq);
-    const key = runKey(runId);
+    const key = runKey(ownerAccountId, runId);
     const initiallyTerminal = TERMINAL_STATUS.has(run.status);
 
-    addSubscriber(key, runId);
+    addSubscriber(ownerAccountId, key, runId);
     let stream;
     try {
       stream = await createAskStream({
         readEvents: async (from) => {
-          const events = await store.readEvents(accountId, runId, from);
+          const events = await store.readEvents(ownerAccountId, runId, from);
           return Array.isArray(events) ? events : [];
         },
         subscribe: (listener) => addListener(key, listener),
@@ -622,26 +640,28 @@ export function createAskService({
         heartbeatMs,
         endAfterReplay: initiallyTerminal,
         onTerminal: () => clearDetach(key),
-        onClose: ({ terminal }) => releaseSubscriber(key, runId, { terminal: terminal || initiallyTerminal }),
+        onClose: ({ terminal }) =>
+          releaseSubscriber(ownerAccountId, key, runId, { terminal: terminal || initiallyTerminal }),
         logger,
       });
     } catch (error) {
-      releaseSubscriber(key, runId, { terminal: true });
+      releaseSubscriber(ownerAccountId, key, runId, { terminal: true });
       throw error;
     }
     return stream;
   }
 
-  async function cancel(runId) {
+  async function cancel(runId, { accountId: requestAccountId } = {}) {
+    const ownerAccountId = accountFor(requestAccountId);
     if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
-    const key = runKey(runId);
-    const run = await readRun(runId);
+    const key = runKey(ownerAccountId, runId);
+    const run = await readRun(ownerAccountId, runId);
     if (!run) throw notFound();
     clearDetach(key);
 
     if (TERMINAL_STATUS.has(run.status)) return toAskView(run);
 
-    const final = await terminate(runId, {
+    const final = await terminate(ownerAccountId, runId, {
       status: "cancelled",
       finishReason: "cancelled",
       answer: typeof run.answer === "string" ? run.answer : "",
@@ -653,8 +673,8 @@ export function createAskService({
   }
 
   return {
-    async create(body) {
-      return await create(body);
+    async create(body, options) {
+      return await create(body, options);
     },
     get,
     openEvents,

@@ -22,6 +22,9 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createManagementApi } from "./api/server.mjs";
 import { DEFAULT_API_HOST, DEFAULT_API_PORT } from "./api/contracts.mjs";
+import { createAskQuota } from "./ask/quota.mjs";
+import { createAskRuntimeAdapter } from "./ask/runtime.mjs";
+import { createAskStore } from "./ask/store.mjs";
 import { createDeliveringScheduler } from "./delivery/scheduler.mjs";
 import { createWecomDeliverySender } from "./delivery/wecom-sender.mjs";
 import { DELIVERY_ERROR, DeliveryError } from "./delivery/contracts.mjs";
@@ -184,6 +187,9 @@ export const defaultAppDeps = {
   createDeliveringScheduler,
   createManagementApi,
   createChatRunRecorder,
+  createAskStore,
+  createAskQuota,
+  createAskRuntime: createAskRuntimeAdapter,
   async loadResearchDeps({ runsDir, env, log }) {
     const [{ loadAgentRuntimePort }, searchModule, readModule, { generateRunId }] = await Promise.all([
       import("./research/port.mjs"),
@@ -409,6 +415,13 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       });
       setPhase("delivery");
 
+      // 4b. Ask seams. The event store and quota live under the shared state
+      // dir; the runtime is the same Agent Runtime port constructed above, only
+      // adapted to the single-turn Ask interface. No second provider client.
+      const askStore = collaborators.createAskStore({ stateDir: appConfig.stateDir, env, now });
+      const askQuota = collaborators.createAskQuota({ stateDir: appConfig.stateDir, env, now });
+      const askRuntime = collaborators.createAskRuntime({ runtimePort: researchDeps.runtimePort });
+
       // 5. loopback management API.
       setPhase("api");
       api = collaborators.createManagementApi({
@@ -419,6 +432,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         port: appConfig.api.port,
         logger: { info: () => {}, warn: () => {} },
         shutdownTimeoutMs: appConfig.shutdownTimeoutMs,
+        askStore,
+        askRuntime,
+        askQuota,
       });
       await api.start();
 

@@ -79,7 +79,8 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {object} [options.askService] prebuilt Ask service (tests/composition)
  * @param {object} [options.askStore] AGT-102 event log / state machine
  * @param {object} [options.askRuntime] AGT-027 runtime used to execute asks
- * @param {string} [options.askAccountId] authenticated account for this API instance
+ * @param {string} [options.askAccountId] direct-call default account (test seam)
+ * @param {boolean} [options.askRequireAccountHeader] require `x-cloud-account-id`
  * @param {number} [options.askDetachGraceMs]
  * @param {number} [options.askHeartbeatMs]
  * @param {number} [options.askIdempotencyWindowMs]
@@ -112,6 +113,13 @@ export function createManagementApi(options = {}) {
           logger,
         })
       : null);
+  // The production composition root passes no `askAccountId`, so every Ask
+  // request must carry the gateway's verified account header. The explicit
+  // account is retained only as a direct-call/test seam.
+  const requireAskAccountHeader =
+    typeof options.askRequireAccountHeader === "boolean"
+      ? options.askRequireAccountHeader
+      : options.askAccountId === undefined;
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
     getRunDelivery: typeof delivering?.getRunDelivery === "function"
@@ -122,6 +130,7 @@ export function createManagementApi(options = {}) {
     now: options.now,
     logger,
     ask,
+    requireAskAccountHeader,
   });
   const router = createApiRouter({ controller });
 
