@@ -136,6 +136,23 @@ function emit(listener, event) {
   }
 }
 
+/**
+ * Forward only the incremental text of an assistant message.
+ *
+ * `AgentSession.subscribe()` emits `message_update` whose `assistantMessageEvent`
+ * is the pi-ai `AssistantMessageEvent` (`@earendil-works/pi-ai` `types.d.ts`,
+ * `text_delta`). We keep the observer event to `{ type, delta }` on purpose: the
+ * full `message`/`partial` carries the whole assistant message and tool calls,
+ * and callers only need the incremental text. The delta itself is model output,
+ * so it is user data and must never be logged.
+ */
+function forwardTextDelta(event, listener) {
+  const update = event?.assistantMessageEvent;
+  if (event?.type !== "message_update" || update?.type !== "text_delta") return;
+  if (typeof update.delta !== "string") return;
+  emit(listener, { type: "text_delta", delta: update.delta });
+}
+
 function normalizePatterns(value, name) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || entry.length === 0)) {
@@ -203,7 +220,8 @@ export async function createAgentRuntime(options = {}) {
      * @param {object} [runOptions]
      * @param {AbortSignal} [runOptions.signal] caller cancellation
      * @param {number} [runOptions.timeoutMs] overrides `CLOUD_PI_RUN_TIMEOUT_MS`
-     * @param {Function} [runOptions.onEvent] observes tool names/status only, never content
+     * @param {Function} [runOptions.onEvent] observes run/tool events plus incremental
+     *   assistant text as `{ type: "text_delta", delta }`; never the full message
      * @returns {Promise<object>} classified run record
      */
     async run(prompt, runOptions = {}) {
@@ -234,6 +252,7 @@ export async function createAgentRuntime(options = {}) {
       });
 
       let session;
+      let unsubscribeSessionEvents;
       const requestStop = (reason) => {
         if (reason === "timeout") timedOut = true;
         else cancelled = true;
@@ -328,6 +347,9 @@ export async function createAgentRuntime(options = {}) {
             session = setupResult.session;
             let promptError;
             let idleTimedOut = false;
+            unsubscribeSessionEvents = session.subscribe((event) =>
+              forwardTextDelta(event, runOptions.onEvent),
+            );
 
             if (stopRequested) {
               record = buildRunRecord({
@@ -388,6 +410,7 @@ export async function createAgentRuntime(options = {}) {
         record = buildFailureRecord({ runId, config, startedAt, timeoutMs, error, secrets });
       } finally {
         cleanup();
+        unsubscribeSessionEvents?.();
         if (session) await raceTimeout(closeSession(session), ABORT_SETTLE_MS);
       }
 
