@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { API_ERROR, API_LIMITS, ApiError, DEFAULT_API_HOST, DEFAULT_API_PORT, apiErrorRecord } from "./contracts.mjs";
 import { createApiController } from "./controller.mjs";
+import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
 import { formatListenAddress, normalizeApiHost, normalizeApiPort } from "./policy.mjs";
 import { createApiRouter } from "./router.mjs";
 
@@ -75,6 +76,13 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {object} [options.logger] `{ info?, warn? }`, observation only
  * @param {number} [options.shutdownTimeoutMs]
  * @param {() => Date} [options.now]
+ * @param {object} [options.askService] prebuilt Ask service (tests/composition)
+ * @param {object} [options.askStore] AGT-102 event log / state machine
+ * @param {object} [options.askRuntime] AGT-027 runtime used to execute asks
+ * @param {string} [options.askAccountId] authenticated account for this API instance
+ * @param {number} [options.askDetachGraceMs]
+ * @param {number} [options.askHeartbeatMs]
+ * @param {number} [options.askIdempotencyWindowMs]
  */
 export function createManagementApi(options = {}) {
   const host = normalizeApiHost(options.host ?? DEFAULT_API_HOST);
@@ -88,6 +96,20 @@ export function createManagementApi(options = {}) {
   if (delivering && options.scheduler && options.scheduler !== delivering.scheduler) {
     throw new TypeError("scheduler must match deliveringScheduler.scheduler");
   }
+  const ask =
+    options.askService ??
+    (options.askStore
+      ? createAskService({
+          store: options.askStore,
+          runtime: options.askRuntime ?? null,
+          accountId: options.askAccountId,
+          now: options.now,
+          detachGraceMs: options.askDetachGraceMs,
+          heartbeatMs: options.askHeartbeatMs,
+          idempotencyWindowMs: options.askIdempotencyWindowMs,
+          logger,
+        })
+      : null);
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
     getRunDelivery: typeof delivering?.getRunDelivery === "function"
@@ -97,6 +119,7 @@ export function createManagementApi(options = {}) {
     env: options.env,
     now: options.now,
     logger,
+    ask,
   });
   const router = createApiRouter({ controller });
 
@@ -114,6 +137,14 @@ export function createManagementApi(options = {}) {
     inFlight.add(entry);
     let status = 500;
     let route = "unmatched";
+    let streaming = false;
+    let logged = false;
+
+    const logRequest = () => {
+      if (logged) return;
+      logged = true;
+      logger.info?.(`api: ${req.method ?? "?"} ${route} -> ${status} (${Date.now() - startedAt}ms) request ${requestId}`);
+    };
 
     const write = (result) => {
       status = result.status;
@@ -131,6 +162,63 @@ export function createManagementApi(options = {}) {
       res.end(payload);
     };
 
+    const writeEventStream = (result) => {
+      const stream = result.stream;
+      status = result.status;
+      route = result.route ?? route;
+      if (res.writableEnded || res.destroyed) {
+        // The client may have disconnected while replay was being read; release
+        // the subscriber so the detach grace timer can run.
+        try {
+          stream.close?.();
+        } catch {
+          // Already gone.
+        }
+        streaming = false;
+        inFlight.delete(entry);
+        logRequest();
+        return;
+      }
+
+      // SSE: no content-length, no compression, headers flushed before the
+      // first frame so `curl -N` sees progress instead of one final burst.
+      res.writeHead(result.status, {
+        ...stream.headers,
+        "x-request-id": requestId,
+      });
+      res.flushHeaders();
+
+      const finish = () => {
+        if (!streaming) return;
+        streaming = false;
+        try {
+          stream.close?.();
+        } catch {
+          // Closing an already-finished stream is harmless.
+        }
+        inFlight.delete(entry);
+        logRequest();
+      };
+
+      const sink = {
+        write(chunk) {
+          if (!res.writableEnded && !res.destroyed) res.write(chunk);
+        },
+        end() {
+          if (!res.writableEnded && !res.destroyed) res.end();
+        },
+      };
+
+      res.once("close", finish);
+      try {
+        stream.start(sink);
+      } catch (error) {
+        logger.warn?.(`api: ask stream failed (${error?.name ?? "Error"})`);
+        finish();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      }
+    };
+
     try {
       if (closing) {
         write({
@@ -144,13 +232,25 @@ export function createManagementApi(options = {}) {
 
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const query = Object.fromEntries(url.searchParams.entries());
-      const body = req.method === "POST" || req.method === "PATCH" ? await readJsonBody(req, API_LIMITS.maxBodyBytes) : undefined;
+      // An Ask prompt may be up to 128KB; the JSON envelope needs a little
+      // headroom. Every other control route keeps the small management limit.
+      const askCreatePath = url.pathname === "/v1/ask" || url.pathname === "/v1/ask/";
+      const maxBodyBytes = askCreatePath
+        ? ASK_LIMITS.maxPromptBytes + 8 * 1024
+        : API_LIMITS.maxBodyBytes;
+      const body = req.method === "POST" || req.method === "PATCH" ? await readJsonBody(req, maxBodyBytes) : undefined;
       const result = await router.dispatch({
         method: req.method,
         pathname: url.pathname,
         query,
         body,
+        headers: req.headers,
       });
+      if (result.stream) {
+        streaming = true;
+        writeEventStream(result);
+        return;
+      }
       write(result);
     } catch (error) {
       const apiError =
@@ -166,8 +266,10 @@ export function createManagementApi(options = {}) {
         headers: apiError.headers,
       });
     } finally {
-      inFlight.delete(entry);
-      logger.info?.(`api: ${req.method ?? "?"} ${route} -> ${status} (${Date.now() - startedAt}ms) request ${requestId}`);
+      if (!streaming) {
+        inFlight.delete(entry);
+        logRequest();
+      }
     }
   }
 
