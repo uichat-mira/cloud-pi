@@ -171,6 +171,19 @@ async function collectBody(req, maxBodyBytes = MAX_BODY) {
   return Buffer.concat(chunks);
 }
 
+/** The only response types the gateway forwards; anything else is opaque bytes. */
+const FORWARDED_CONTENT_TYPES = new Set([
+  "text/event-stream",
+  "text/event-stream; charset=utf-8",
+  "application/json",
+  "application/json; charset=utf-8",
+]);
+
+function forwardedContentType(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return FORWARDED_CONTENT_TYPES.has(normalized) ? normalized : "application/octet-stream";
+}
+
 /**
  * Frame-by-frame proxy for Ask routes. Returns a function that pipes the
  * upstream response to the client as it arrives, never buffering it. The
@@ -202,7 +215,7 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
       }, (up) => {
         upstreamResponse = up;
         const out = {
-          "content-type": up.headers["content-type"] ?? "application/octet-stream",
+          "content-type": forwardedContentType(up.headers["content-type"]),
           "cache-control": "no-store",
           "x-content-type-options": "nosniff",
         };
@@ -216,6 +229,9 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         }
         up.on("data", (chunk) => {
           if (res.writableEnded || res.destroyed) return;
+          // NOSONAR reflected-xss: the destination is the fixed loopback API, the
+          // forwarded content type is whitelisted above, and the body is streamed
+          // unchanged by design (a proxy must not rewrite payload bytes).
           if (!res.write(chunk)) {
             up.pause();
             res.once("drain", () => up.resume());
