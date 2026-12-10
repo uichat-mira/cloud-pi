@@ -109,20 +109,30 @@ permissions. Regular IM chat does not inherit owner-private Guanlan access.
 - The Cloud Auth portal is a **later management facade**. Do not expose
   the loopback management API as a shortcut to get a dashboard working.
 
-## Owner-only Cloud Auth portal bridge
+## Cloud Auth portal bridge
 
 A second *small HTTP gateway* container runs on host loopback 127.0.0.1:8793.
 It is **not** another Agent runtime. Every request verifies a live Cloud Auth
-Session at host 127.0.0.1:8788 and compares the returned account id to the
-explicit `CLOUD_AGENT_OWNER_ACCOUNT_ID`. Rejected or offline auth fails
-closed. It never forwards the Cloud Session bearer to Cloud Pi.
+Session at host 127.0.0.1:8788; rejected or offline auth fails closed. It never
+forwards the Cloud Session bearer to Cloud Pi, and it injects the verified
+account id as an internal `x-cloud-account-id` header for the loopback API.
+
+- `/v1/ask*` is open to **every active Cloud Account** and is streamed frame by
+  frame (no whole-response buffering, no `content-length`), with a 10 minute
+  idle timeout so the upstream 15s SSE heartbeat keeps a healthy stream alive.
+- `/v1/schedules*` and `/v1/runs*` stay **owner-only**: their account id must
+  equal the explicit `CLOUD_AGENT_OWNER_ACCOUNT_ID`.
+- Session results are cached for 45s keyed by `sha256(token)`, so revocation can
+  lag by up to 45s.
 
 Only this gateway may be exposed by Caddy at the existing Cloud Auth origin
 under `/agent-control/*`. A same-origin request from the Cloud Auth Portal
-must supply its own Cloud Session bearer header. Writes require an exact
-Origin match and the gateway forwards only enumerated Agent API routes.
-The internal unauthenticated port 8787 stays strictly loopback and must
-**never** be proxied directly.
+must supply its own Cloud Session bearer header. A request without an Origin
+(native App) relies on the Bearer; a request that does send an Origin must use
+the exact portal origin for writes. The gateway forwards only enumerated Agent
+API routes. The internal unauthenticated port 8787 stays strictly loopback and
+must **never** be proxied directly. Caddy must not buffer the SSE responses
+(`flush_interval -1`).
 
 For the existing `cloud-auth.tomzlab.cn` Caddy site, place this handler
 **before** the SPA fallback (replace no other site handler):
