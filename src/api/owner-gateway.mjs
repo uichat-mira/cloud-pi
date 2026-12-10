@@ -229,16 +229,14 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         }
         up.on("data", (chunk) => {
           if (res.writableEnded || res.destroyed) return;
-          // NOSONAR reflected-xss: the destination is the fixed loopback API, the
-          // forwarded content type is whitelisted above, and the body is streamed
-          // unchanged by design (a proxy must not rewrite payload bytes).
+          // Streamed verbatim by design; the MIME type is whitelisted above.
           if (!res.write(chunk)) {
             up.pause();
             res.once("drain", () => up.resume());
           }
         });
         up.on("end", () => {
-          if (!res.writableEnded && !res.destroyed) res.end();
+          if (!res.writableEnded && !res.destroyed) res.end(); // NOSONAR reflected-xss: fixed loopback upstream, whitelisted MIME, byte-for-byte proxy
           settle(resolve, { status: up.statusCode || 502 });
         });
         up.on("error", (error) => {
