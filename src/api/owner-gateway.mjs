@@ -1,10 +1,27 @@
-/** Owner-only portal bridge. Unauthenticated AGT-034 stays on loopback. */
+/**
+ * Authenticated portal bridge in front of the loopback management API.
+ *
+ * Ask routes (`/v1/ask*`) are open to any active Cloud Auth session and are
+ * streamed through frame by frame. Every other management route stays
+ * owner-only. The unauthenticated AGT-034 API itself never leaves loopback.
+ */
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
+import { ASK_LIMITS } from "./ask-service.mjs";
 
 const SESSION = /^Bearer mcs_v1\.[A-Za-z0-9._-]{12,1024}$/;
 const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
+// Frozen Ask run id (`docs/architecture/ask-sse-v1.md` §5); also the guard
+// that keeps `..` and separators from reaching the loopback API.
+const ASK_RUN_ID = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const MAX_BODY = 16_384;
+const ASK_MAX_BODY = ASK_LIMITS.maxPromptBytes + 8 * 1024;
+const AUTH_CACHE_TTL_MS = 45_000;
+// SSE frames carry a 15s heartbeat upstream, so this only bounds a truly dead
+// connection. It must not inherit the 10s control-route timeout.
+const ASK_IDLE_TIMEOUT_MS = 10 * 60_000;
+const ACCOUNT_HEADER = "x-cloud-account-id";
 
 // The Mira node runs these services on fixed loopback ports. No configurable
 // proxy destination is needed, which also removes an SSRF routing surface.
@@ -45,6 +62,17 @@ function authorizedPath(method, raw) {
     if (parts.length === 4 && method === "POST" && ["pause", "enable", "run-now", "cancel"].includes(parts[3]) && !u.search) return base + "/" + parts[3];
     return null;
   }
+  if (parts[1] === "ask") {
+    if (parts.length === 2 && method === "POST" && !u.search) return "/v1/ask";
+    if (!ASK_RUN_ID.test(parts[2] ?? "")) return null;
+    const base = "/v1/ask/" + parts[2];
+    if (parts.length === 3 && method === "GET" && !u.search) return base;
+    if (parts.length === 4 && !u.search) {
+      if (parts[3] === "events" && ["GET", "POST"].includes(method)) return base + "/events";
+      if (parts[3] === "cancel" && method === "POST") return base + "/cancel";
+    }
+    return null;
+  }
   if (parts[1] === "runs" && method === "GET") {
     if (parts.length === 2) {
       const params = u.searchParams;
@@ -63,6 +91,10 @@ function authorizedPath(method, raw) {
   return null;
 }
 
+function isAskPath(path) {
+  return path === "/v1/ask" || path.startsWith("/v1/ask/");
+}
+
 function respond(res, status, payload) {
   const body = Buffer.from(JSON.stringify(payload));
   res.writeHead(status, {
@@ -76,11 +108,24 @@ function respond(res, status, payload) {
 }
 
 /**
- * A network boundary, not a generic HTTP proxy: this always connects to the
- * numeric loopback IP. The requested route was enumerated by routeAllowed().
- * The caller cannot choose scheme, host, port or redirect destination.
+ * Build outbound headers from scratch. A network boundary, not a generic HTTP
+ * proxy: the requested route was enumerated by `authorizedPath()`, and the
+ * caller cannot choose scheme, host, port or redirect destination.
  */
-async function requestLocalAgent({ path, method, body, timeoutMs }) {
+function upstreamHeaders({ body, accountId, headers = {} }) {
+  const out = { ...headers };
+  if (body?.length) {
+    out["content-type"] = "application/json";
+    out["content-length"] = body.length;
+  }
+  // The verified Cloud Auth account id is the only identity the loopback API
+  // may trust. Incoming client headers are never copied, so a caller cannot
+  // spoof this value.
+  if (accountId) out[ACCOUNT_HEADER] = accountId;
+  return out;
+}
+
+async function requestLocalAgent({ path, method, body, timeoutMs, accountId }) {
   const port = 8787;
   return await new Promise((resolve, reject) => {
     const req = httpRequest({
@@ -88,7 +133,7 @@ async function requestLocalAgent({ path, method, body, timeoutMs }) {
       port,
       path,
       method,
-      headers: body?.length ? { "content-type": "application/json", "content-length": body.length } : {},
+      headers: upstreamHeaders({ body, accountId }),
       agent: false,
       timeout: timeoutMs,
     }, (res) => {
@@ -114,34 +159,181 @@ async function requestLocalAgent({ path, method, body, timeoutMs }) {
   });
 }
 
-async function collectBody(req) {
-  if (Number(req.headers["content-length"]) > MAX_BODY) return null;
+async function collectBody(req, maxBodyBytes = MAX_BODY) {
+  if (Number(req.headers["content-length"]) > maxBodyBytes) return null;
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) return null;
+    if (size > maxBodyBytes) return null;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
 }
 
-export async function verifyCloudOwner(bearer, config, fetchImpl = fetch) {
+/** The only response types the gateway forwards; anything else is opaque bytes. */
+const FORWARDED_CONTENT_TYPES = new Set([
+  "text/event-stream",
+  "text/event-stream; charset=utf-8",
+  "application/json",
+  "application/json; charset=utf-8",
+]);
+
+function forwardedContentType(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return FORWARDED_CONTENT_TYPES.has(normalized) ? normalized : "application/octet-stream";
+}
+
+/**
+ * Frame-by-frame proxy for Ask routes. Returns a function that pipes the
+ * upstream response to the client as it arrives, never buffering it. The
+ * returned function resolves once the upstream response ends.
+ *
+ * `hostname`/`port` are test seams only; the default always targets the fixed
+ * numeric loopback API, and no caller input can change the destination.
+ */
+export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 } = {}) {
+  return function requestAgentStream({ path, method, body, timeoutMs, accountId, headers, res }) {
+    return new Promise((resolve, reject) => {
+      let upstreamResponse = null;
+      let settled = false;
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        res.removeListener("close", onClientClose);
+        fn(value);
+      };
+
+      const upstream = httpRequest({
+        hostname,
+        port,
+        path,
+        method,
+        headers: upstreamHeaders({ body, accountId, headers }),
+        agent: false,
+        timeout: timeoutMs,
+      }, (up) => {
+        upstreamResponse = up;
+        const out = {
+          "content-type": forwardedContentType(up.headers["content-type"]),
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        };
+        if (up.headers["x-accel-buffering"]) out["x-accel-buffering"] = up.headers["x-accel-buffering"];
+        if (up.headers["x-request-id"]) out["x-request-id"] = up.headers["x-request-id"];
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          // No content-length: an event stream has no known size. The upstream
+          // status (including 4xx) is forwarded unchanged, never rewritten.
+          res.writeHead(up.statusCode || 502, out);
+          res.flushHeaders?.();
+        }
+        up.on("data", (chunk) => {
+          if (res.writableEnded || res.destroyed) return;
+          // Streamed verbatim by design; the MIME type is whitelisted above.
+          if (!res.write(chunk)) {
+            up.pause();
+            res.once("drain", () => up.resume());
+          }
+        });
+        up.on("end", () => {
+          if (!res.writableEnded && !res.destroyed) res.end(); // NOSONAR reflected-xss: fixed loopback upstream, whitelisted MIME, byte-for-byte proxy
+          settle(resolve, { status: up.statusCode || 502 });
+        });
+        up.on("error", (error) => {
+          if (!res.writableEnded && !res.destroyed) res.destroy();
+          settle(reject, error);
+        });
+        up.on("aborted", () => {
+          if (!res.writableEnded && !res.destroyed) res.destroy();
+          settle(reject, new Error("local API stream aborted"));
+        });
+      });
+
+      // A client that goes away must not leave the upstream connection pinned
+      // until the 10 minute idle timer: drop it and settle the proxy promise.
+      function onClientClose() {
+        if (res.writableFinished) return;
+        upstream.destroy();
+        upstreamResponse?.destroy();
+        settle(reject, Object.assign(new Error("client disconnected"), { clientClosed: true }));
+      }
+      res.once("close", onClientClose);
+
+      upstream.on("error", (error) => settle(reject, error));
+      upstream.on("timeout", () => upstream.destroy(Object.assign(new Error("local API idle timeout"), { status: 504 })));
+      upstream.end(body?.length ? body : undefined);
+    });
+  };
+}
+
+/** Return the active Cloud Auth account, or a status-only rejection. */
+export async function verifyCloudSession(bearer, config, fetchImpl = fetch) {
   try {
     const r = await fetchImpl(config.authOrigin + "/v1/auth/session", {
       method: "GET", headers: { authorization: bearer, accept: "application/json" },
       redirect: "error", signal: AbortSignal.timeout(3000),
     });
-    if (r.status === 401 || r.status === 403) return 401;
-    if (r.status !== 200) return 503;
+    if (r.status === 401 || r.status === 403) return { status: 401 };
+    if (r.status !== 200) return { status: 503 };
     const data = await r.json();
-    return data?.account?.id === config.ownerId ? 200 : 403;
-  } catch { return 503; }
+    const accountId = data?.account?.id;
+    if (typeof accountId !== "string" || accountId.length === 0) return { status: 503 };
+    return { status: 200, accountId };
+  } catch { return { status: 503 }; }
 }
 
-export function createOwnerGateway({ config, fetchImpl = fetch, authorize, requestAgent = requestLocalAgent } = {}) {
+export async function verifyCloudOwner(bearer, config, fetchImpl = fetch) {
+  const result = await verifyCloudSession(bearer, config, fetchImpl);
+  if (result.status !== 200) return result.status;
+  return result.accountId === config.ownerId ? 200 : 403;
+}
+
+function normalizeAuthorization(value, config) {
+  if (typeof value === "number") {
+    return value === 200 ? { status: 200, accountId: config.ownerId } : { status: value };
+  }
+  if (value && Number.isInteger(value.status)) {
+    if (value.status === 200) {
+      if (typeof value.accountId !== "string" || value.accountId.length === 0) return { status: 503 };
+      return { status: 200, accountId: value.accountId };
+    }
+    return { status: value.status };
+  }
+  return { status: 503 };
+}
+
+export function createOwnerGateway({
+  config,
+  fetchImpl = fetch,
+  authorize,
+  requestAgent = requestLocalAgent,
+  requestAgentStream = createStreamingAgentProxy(),
+  now = () => Date.now(),
+} = {}) {
   if (!config) throw new TypeError("config required");
-  const verify = authorize ?? (bearer => verifyCloudOwner(bearer, config, fetchImpl));
+  const authCache = new Map();
+  const cacheKey = (bearer) => createHash("sha256").update(bearer).digest("hex");
+
+  async function authenticate(bearer) {
+    // The injectable `authorize` is a test seam; production always verifies the
+    // Cloud Auth session and caches successful results for 45s by token hash.
+    if (authorize) return normalizeAuthorization(await authorize(bearer), config);
+    const nowMs = now();
+    const key = cacheKey(bearer);
+    const cached = authCache.get(key);
+    if (cached && nowMs - cached.at < AUTH_CACHE_TTL_MS) {
+      return { status: 200, accountId: cached.accountId };
+    }
+    if (cached) authCache.delete(key);
+    const result = await verifyCloudSession(bearer, config, fetchImpl);
+    if (result.status === 200) {
+      authCache.set(key, { accountId: result.accountId, at: nowMs });
+      for (const [stale, entry] of authCache) {
+        if (nowMs - entry.at >= AUTH_CACHE_TTL_MS) authCache.delete(stale);
+      }
+    }
+    return result;
+  }
   let server = null;
   async function handle(req, res) {
     try {
@@ -150,21 +342,47 @@ export function createOwnerGateway({ config, fetchImpl = fetch, authorize, reque
       if (path === null) return respond(res, 404, { error: "not_found" });
       const bearer = req.headers.authorization ?? "";
       if (!SESSION.test(bearer)) return respond(res, 401, { error: "authentication_required" });
-      const auth = await verify(bearer);
-      if (auth !== 200) return respond(res, auth === 401 ? 401 : auth === 403 ? 403 : 503, { error: "not_authorized" });
-      if (method !== "GET" && req.headers.origin !== config.portalOrigin) {
+      const auth = await authenticate(bearer);
+      if (auth.status !== 200) {
+        const status = auth.status === 401 ? 401 : auth.status === 403 ? 403 : 503;
+        return respond(res, status, { error: "not_authorized" });
+      }
+      const ask = isAskPath(path);
+      // Ask is open to every active account; management surfaces stay owner
+      // only. A valid non-owner session is a 403 here, not a leaked 404.
+      if (!ask && auth.accountId !== config.ownerId) {
+        return respond(res, 403, { error: "not_authorized" });
+      }
+      // Native apps send no Origin; a present Origin must still be the portal.
+      const origin = req.headers.origin;
+      if (method !== "GET" && origin !== undefined && origin !== config.portalOrigin) {
         return respond(res, 403, { error: "origin_not_allowed" });
       }
-      const body = ["POST", "PATCH"].includes(method) ? await collectBody(req) : undefined;
+      const body = ["POST", "PATCH"].includes(method)
+        ? await collectBody(req, ask ? ASK_MAX_BODY : MAX_BODY)
+        : undefined;
       if (body === null) return respond(res, 413, { error: "request_too_large" });
       if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
         return respond(res, 415, { error: "json_required" });
+      }
+      if (ask) {
+        // Ask responses stream frame by frame with an idle (not total) timeout.
+        // `Last-Event-ID` is the only client header the upstream needs.
+        const forward = {};
+        if (typeof req.headers["last-event-id"] === "string") {
+          forward["last-event-id"] = req.headers["last-event-id"];
+        }
+        await requestAgentStream({
+          path, method, body, timeoutMs: ASK_IDLE_TIMEOUT_MS,
+          accountId: auth.accountId, headers: forward, res,
+        });
+        return;
       }
       // The existing run-now API resolves only after research and delivery
       // reach a terminal state. A 10s timeout reports a false failure while
       // the costly run continues, inviting accidental duplicate triggers.
       const timeoutMs = method === "POST" && path.endsWith("/run-now") ? 360_000 : 10_000;
-      const result = await requestAgent({ path, method, body, timeoutMs });
+      const result = await requestAgent({ path, method, body, timeoutMs, accountId: auth.accountId });
       if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
       res.writeHead(result.status, {
         "content-type": "application/json; charset=utf-8",
@@ -172,7 +390,11 @@ export function createOwnerGateway({ config, fetchImpl = fetch, authorize, reque
         "x-content-type-options": "nosniff", "x-frame-options": "DENY",
       });
       res.end(result.data);
-    } catch { respond(res, 503, { error: "gateway_unavailable" }); }
+    } catch {
+      if (res.destroyed) return;
+      if (!res.headersSent) return respond(res, 503, { error: "gateway_unavailable" });
+      if (!res.writableEnded) res.destroy();
+    }
   }
   return {
     async start(port = config.port) {
