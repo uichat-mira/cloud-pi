@@ -26,7 +26,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import { atomicWriteFile } from "../fs/atomic.mjs";
 
 /** `r-<UTC yyyymmddThhmmss>-<6 lowercase alphanumeric>` (frozen Ask contract). */
@@ -190,6 +190,27 @@ function assertRunId(runId) {
 }
 
 /**
+ * Join path segments beneath `root` and refuse any result that escapes it.
+ *
+ * `assertAccountId` / `assertRunId` already reject separators and `..`, so this
+ * is a second, structural barrier: even if a future caller forgets to validate,
+ * a resolved path outside the ask root throws instead of reading or writing
+ * another account's files (or the host filesystem).
+ */
+function safeJoin(root, ...segments) {
+  const base = resolve(root);
+  const target = resolve(base, ...segments);
+  const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+  if (target !== base && !target.startsWith(prefix)) {
+    throw new AskStoreError(
+      ASK_ERROR.INVALID_RUN_ID,
+      `resolved ask path escapes the ask root: ${JSON.stringify(segments)}`,
+    );
+  }
+  return target;
+}
+
+/**
  * Validate a persisted `run.json`. Corrupt/forged records are refused instead
  * of being served to a caller.
  *
@@ -307,7 +328,7 @@ function serializeEvents(events) {
  * treated as a corrupt middle-of-file record.
  */
 async function readEventsFile(dir) {
-  const file = join(dir, ASK_ARTIFACT.EVENTS);
+  const file = safeJoin(dir, ASK_ARTIFACT.EVENTS);
   let raw;
   try {
     raw = await readFile(file, "utf8");
@@ -404,15 +425,15 @@ export function createAskStore({
   function runDir(accountId, runId) {
     assertAccountId(accountId);
     assertRunId(runId);
-    return join(rootDir, accountId, runId);
+    return safeJoin(rootDir, accountId, runId);
   }
 
   function runFile(accountId, runId) {
-    return join(runDir(accountId, runId), ASK_ARTIFACT.RUN);
+    return safeJoin(runDir(accountId, runId), ASK_ARTIFACT.RUN);
   }
 
   function eventsFile(accountId, runId) {
-    return join(runDir(accountId, runId), ASK_ARTIFACT.EVENTS);
+    return safeJoin(runDir(accountId, runId), ASK_ARTIFACT.EVENTS);
   }
 
   function stateKey(accountId, runId) {
@@ -509,7 +530,7 @@ export function createAskStore({
     const dir = runDir(accountId, runId);
     let raw;
     try {
-      raw = await readFile(join(dir, ASK_ARTIFACT.RUN), "utf8");
+      raw = await readFile(safeJoin(dir, ASK_ARTIFACT.RUN), "utf8");
     } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
         throw new AskStoreError(ASK_ERROR.NOT_FOUND, `ask run not found: ${runId}`);
@@ -527,7 +548,7 @@ export function createAskStore({
 
     const parsed = await readEventsFile(dir);
     if (parsed.needsRepair && parsed.clean !== null) {
-      await atomicWriteFile(join(dir, ASK_ARTIFACT.EVENTS), parsed.clean);
+      await atomicWriteFile(safeJoin(dir, ASK_ARTIFACT.EVENTS), parsed.clean);
     }
 
     const firstEventSeq = parsed.events[0]?.seq ?? null;
@@ -631,7 +652,7 @@ export function createAskStore({
       start > 0 ? parsed.events[start - 1].seq : state.prunedThroughSeq;
     let rewritten = parsed.needsRepair;
     if (removed > 0 || rewritten) {
-      await atomicWriteFile(join(state.dir, ASK_ARTIFACT.EVENTS), serializeEvents(kept));
+      await atomicWriteFile(safeJoin(state.dir, ASK_ARTIFACT.EVENTS), serializeEvents(kept));
       rewritten = false;
     }
     state.firstEventSeq = kept[0]?.seq ?? null;
@@ -668,7 +689,7 @@ export function createAskStore({
     await maybePrune(state);
     const parsed = await readEventsFile(state.dir);
     if (parsed.needsRepair && parsed.clean !== null) {
-      await atomicWriteFile(join(state.dir, ASK_ARTIFACT.EVENTS), parsed.clean);
+      await atomicWriteFile(safeJoin(state.dir, ASK_ARTIFACT.EVENTS), parsed.clean);
     }
 
     if (since > state.lastSeq) return [];
@@ -698,7 +719,7 @@ export function createAskStore({
       const dir = runDir(accountId, runId);
       let exists = false;
       try {
-        await stat(join(dir, ASK_ARTIFACT.RUN));
+        await stat(safeJoin(dir, ASK_ARTIFACT.RUN));
         exists = true;
       } catch (error) {
         if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
@@ -708,16 +729,16 @@ export function createAskStore({
       }
       await mkdir(dir, { recursive: true });
       // A run.json-less directory (interrupted create) must not inherit events.
-      await rm(join(dir, ASK_ARTIFACT.EVENTS), { force: true });
+      await rm(safeJoin(dir, ASK_ARTIFACT.EVENTS), { force: true });
 
       const createdAt = nowIso();
       const record = buildRunRecord({ accountId, runId, createdAt });
       assertAskRunShape(record, { expectAccountId: accountId, expectRunId: runId });
       await atomicWriteFile(
-        join(dir, ASK_ARTIFACT.RUN),
+        safeJoin(dir, ASK_ARTIFACT.RUN),
         `${JSON.stringify(record, null, 2)}\n`,
       );
-      await atomicWriteFile(join(dir, ASK_ARTIFACT.EVENTS), "");
+      await atomicWriteFile(safeJoin(dir, ASK_ARTIFACT.EVENTS), "");
 
       const state = {
         accountId,
@@ -948,7 +969,7 @@ export function createAskStore({
       if (!accountEntry.isDirectory() || !isValidAccountId(accountEntry.name)) continue;
       let runs;
       try {
-        runs = await readdir(join(rootDir, accountEntry.name), { withFileTypes: true });
+        runs = await readdir(safeJoin(rootDir, accountEntry.name), { withFileTypes: true });
       } catch {
         continue;
       }
@@ -982,7 +1003,7 @@ export function createAskStore({
       if (!accountEntry.isDirectory() || !isValidAccountId(accountEntry.name)) continue;
       let runs;
       try {
-        runs = await readdir(join(rootDir, accountEntry.name), { withFileTypes: true });
+        runs = await readdir(safeJoin(rootDir, accountEntry.name), { withFileTypes: true });
       } catch {
         continue;
       }
