@@ -31,7 +31,10 @@ const RUN = "r-20261210T124501-a1b2c3";
 
 async function tempState(t, options = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), "cloud-pi-ask-"));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  t.after(async () => {
+    await store.flush();
+    await rm(stateDir, { recursive: true, force: true });
+  });
   const store = createAskStore({ stateDir, eventFlushIntervalMs: 5, ...options });
   return { stateDir, store };
 }
