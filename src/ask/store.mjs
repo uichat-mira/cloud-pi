@@ -520,6 +520,21 @@ export function createAskStore({
     if (state.dirty) await writeRunSnapshot(state);
   }
 
+  /**
+   * Deterministically converge every cached run: cancel any pending throttle
+   * timer and write a still-dirty snapshot. Intended for shutdown and tests, not
+   * per-request use, so the snapshot throttle keeps its production benefit.
+   * Idempotent when nothing is pending. Waits behind in-flight run work so a
+   * timer that already fired cannot race the convergence.
+   */
+  async function flush() {
+    for (const state of [...states.values()]) {
+      await withRunLock(state.accountId, state.runId, async () => {
+        await flushSnapshot(state);
+      });
+    }
+  }
+
   async function loadState(accountId, runId) {
     assertAccountId(accountId);
     assertRunId(runId);
@@ -1074,5 +1089,6 @@ export function createAskStore({
     readEvents,
     pruneEvents,
     recoverInterruptedRuns,
+    flush,
   };
 }
