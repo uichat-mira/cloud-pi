@@ -298,7 +298,7 @@ export function openSse({ url, method = "GET", headers = {}, body, timeoutMs = 5
 
       const settle = () => {
         for (const waiter of [...waiters]) {
-          const index = frames.findIndex(waiter.predicate);
+          const index = frames.findIndex((frame) => waiter.predicate(frame));
           if (index !== -1) {
             waiters.splice(waiters.indexOf(waiter), 1);
             clearTimeout(waiter.timer);
@@ -335,7 +335,7 @@ export function openSse({ url, method = "GET", headers = {}, body, timeoutMs = 5
 
       const waiter = (predicate, ms) =>
         new Promise((resolveFrame, rejectFrame) => {
-          const existing = frames.find(predicate);
+          const existing = frames.find((frame) => predicate(frame));
           if (existing) {
             resolveFrame(existing);
             return;
