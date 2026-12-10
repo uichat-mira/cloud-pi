@@ -272,7 +272,10 @@ export function createApiRouter({ controller }) {
       return {
         status: apiError.status,
         route: routeName,
-        body: { ok: false, error: apiErrorRecord(apiError.code, apiError.message) },
+        body: {
+          ok: false,
+          error: { ...apiErrorRecord(apiError.code, apiError.message), ...(apiError.details ?? {}) },
+        },
         headers: apiError.headers,
       };
     }

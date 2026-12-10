@@ -83,6 +83,7 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {number} [options.askDetachGraceMs]
  * @param {number} [options.askHeartbeatMs]
  * @param {number} [options.askIdempotencyWindowMs]
+ * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
  */
 export function createManagementApi(options = {}) {
   const host = normalizeApiHost(options.host ?? DEFAULT_API_HOST);
@@ -107,6 +108,7 @@ export function createManagementApi(options = {}) {
           detachGraceMs: options.askDetachGraceMs,
           heartbeatMs: options.askHeartbeatMs,
           idempotencyWindowMs: options.askIdempotencyWindowMs,
+          quota: options.askQuota,
           logger,
         })
       : null);
