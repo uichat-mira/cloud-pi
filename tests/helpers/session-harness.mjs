@@ -163,6 +163,7 @@ function tempDirFor(prefix) {
  * @param {string} [options.systemPrompt]
  * @param {string} [options.cwd]
  * @param {string} [options.modelId]
+ * @param {object} [options.fauxOptions] extra `fauxProvider()` options (e.g. token sizing)
  */
 export async function createResearchSession({
   tools,
@@ -170,12 +171,14 @@ export async function createResearchSession({
   cwd,
   modelId = "research-scripted",
   extensionFactories = [],
+  fauxOptions = {},
 } = {}) {
   if (!Array.isArray(tools) || tools.length === 0) throw new Error("createResearchSession requires tools");
   const dir = cwd ?? tempDirFor("cloud-pi-t3-session-");
   const ownsDir = cwd === undefined;
 
   const faux = fauxProvider({
+    ...fauxOptions,
     provider: "research-faux",
     models: [{ id: modelId, name: "T3 scripted research model" }],
   });
@@ -237,6 +240,7 @@ export async function createResearchSession({
   const handle = {
     session,
     faux,
+    modelRuntime,
     capture,
     dir,
     /** Scripted turn: N assistant tool calls then one final assistant text. */
