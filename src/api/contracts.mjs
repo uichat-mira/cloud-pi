@@ -43,6 +43,8 @@ export const API_ERROR = Object.freeze({
   NOT_FOUND: "not_found",
   CONFLICT: "conflict",
   BUSY: "busy",
+  RATE_LIMITED: "rate_limited",
+  BUDGET_EXCEEDED: "budget_exceeded",
   INTERNAL_ERROR: "internal_error",
   METHOD_NOT_ALLOWED: "method_not_allowed",
   UNSUPPORTED_MEDIA_TYPE: "unsupported_media_type",
@@ -54,6 +56,8 @@ export const API_HTTP_STATUS = Object.freeze({
   [API_ERROR.NOT_FOUND]: 404,
   [API_ERROR.CONFLICT]: 409,
   [API_ERROR.BUSY]: 503,
+  [API_ERROR.RATE_LIMITED]: 429,
+  [API_ERROR.BUDGET_EXCEEDED]: 402,
   [API_ERROR.INTERNAL_ERROR]: 500,
   [API_ERROR.METHOD_NOT_ALLOWED]: 405,
   [API_ERROR.UNSUPPORTED_MEDIA_TYPE]: 415,
@@ -65,14 +69,15 @@ export class ApiError extends Error {
   /**
    * @param {string} code one of API_ERROR
    * @param {string} message caller-safe message (never a stack/path/secret)
-   * @param {{ cause?: unknown, headers?: Record<string,string> }} [options]
+   * @param {{ cause?: unknown, headers?: Record<string,string>, details?: Record<string,unknown> }} [options]
    */
-  constructor(code, message, { cause, headers } = {}) {
+  constructor(code, message, { cause, headers, details } = {}) {
     super(message, { cause });
     this.name = "ApiError";
     this.code = code;
     this.status = API_HTTP_STATUS[code] ?? 500;
     this.headers = headers ?? {};
+    this.details = details ?? {};
   }
 }
 

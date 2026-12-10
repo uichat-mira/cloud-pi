@@ -25,6 +25,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { ASK_QUOTA_ERROR, AskQuotaError, createAskQuota } from "../ask/quota.mjs";
 import { createAskStream, isTerminalAskEvent } from "./ask-stream.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 
@@ -86,6 +87,30 @@ function projectUsage(usage) {
     outputTokens: output,
     usageSource: usage.usageSource === "estimated" ? "estimated" : "provider",
   };
+}
+
+function totalUsageTokens(usage) {
+  if (!isObject(usage)) return 0;
+  const input = typeof usage.inputTokens === "number" ? usage.inputTokens : numberOr(usage.input, 0);
+  const output = typeof usage.outputTokens === "number" ? usage.outputTokens : numberOr(usage.output, 0);
+  return Math.max(0, input) + Math.max(0, output);
+}
+
+/**
+ * Translate a quota refusal into the HTTP contract. Rate and concurrency share
+ * `429` because both are "ask again later"; the budget is a distinct `402` and
+ * is never silently downgraded to a free call.
+ */
+function quotaToApiError(error) {
+  if (!(error instanceof AskQuotaError)) return error;
+  if (error.code === ASK_QUOTA_ERROR.BUDGET_EXCEEDED) {
+    return new ApiError(API_ERROR.BUDGET_EXCEEDED, error.message, { cause: error });
+  }
+  const details = Number.isFinite(error.retryAfterMs) ? { retryAfterMs: error.retryAfterMs } : {};
+  const headers = Number.isFinite(error.retryAfterMs)
+    ? { "retry-after": String(Math.ceil(error.retryAfterMs / 1_000)) }
+    : {};
+  return new ApiError(API_ERROR.RATE_LIMITED, error.message, { cause: error, details, headers });
 }
 
 function toAskView(run) {
@@ -155,6 +180,7 @@ function validateCreateBody(body) {
  * @param {number} [options.detachGraceMs]
  * @param {number} [options.heartbeatMs]
  * @param {number} [options.idempotencyWindowMs]
+ * @param {object|false} [options.quota] admission quota (AGT-105); `false` disables it
  * @param {object} [options.logger]
  */
 export function createAskService({
@@ -165,6 +191,7 @@ export function createAskService({
   detachGraceMs = ASK_LIMITS.defaultDetachGraceMs,
   heartbeatMs = ASK_LIMITS.defaultHeartbeatMs,
   idempotencyWindowMs = ASK_LIMITS.defaultIdempotencyWindowMs,
+  quota = undefined,
   logger = {},
 } = {}) {
   for (const method of STORE_METHODS) {
@@ -188,6 +215,15 @@ export function createAskService({
   const clock = typeof now === "function" ? now : () => new Date(now);
   const runKey = (runId) => `${accountId}\u0000${runId}`;
 
+  // Ask always has the contract quota. The default instance is in-memory; the
+  // composition root injects a durable one (with `stateDir`) so the daily token
+  // budget survives a restart. `quota: false` is only for isolated diagnostics.
+  const activeQuota =
+    quota === false
+      ? null
+      : quota ??
+        createAskQuota({ persist: false, now: clock });
+
   // The B2 run fields do not include `clientRequestId`, so the bounded retry
   // window lives here: same account + id for 10 minutes returns the same run.
   // Replace this map when AGT-102 grows a durable idempotency key.
@@ -199,6 +235,7 @@ export function createAskService({
   const listeners = new Map();
   const subscriberCounts = new Map();
   const detachTimers = new Map();
+  const quotaGrants = new Map();
 
   function prune(nowMs) {
     for (const [key, entry] of idempotency) {
@@ -282,6 +319,25 @@ export function createAskService({
     }
   }
 
+  /**
+   * A run's terminal state is the only point where its concurrency slot is
+   * released. A detached run is still `running`, so its slot stays held until
+   * the detach grace timer terminates it.
+   */
+  async function settleQuota(key, usage) {
+    const grant = quotaGrants.get(key);
+    if (!grant) return;
+    quotaGrants.delete(key);
+    const tokens = totalUsageTokens(usage);
+    try {
+      if (activeQuota && tokens > 0) await activeQuota.recordUsage({ accountId, tokens });
+    } catch (error) {
+      logger.warn?.(`ask: quota usage record failed (${error?.name ?? "Error"})`);
+    } finally {
+      grant.release();
+    }
+  }
+
   function terminate(runId, { event, status, finishReason, answer, usage, cancelledBy }) {
     const key = runKey(runId);
     const existing = terminalOps.get(key);
@@ -300,6 +356,7 @@ export function createAskService({
         ...(cancelledBy ? { cancelledBy } : {}),
       };
       await store.finalizeAskRun(accountId, runId, patch);
+      await settleQuota(key, patch.usage);
       return await store.readAskRun(accountId, runId);
     })();
     entry.promise.catch(() => {
@@ -360,30 +417,50 @@ export function createAskService({
     if (!runtime || typeof runtime.run !== "function") {
       throw unavailable("ask runtime is not configured");
     }
-    const run = await store.createAskRun({
-      accountId,
-      prompt: input.prompt,
-      maxOutputTokens: input.maxOutputTokens,
-      clientRequestId: input.clientRequestId,
-      createdAt: nowDate.toISOString(),
-    });
-    if (!isValidAskRunId(run?.runId)) {
-      throw new Error("ask store returned an invalid runId");
-    }
-    if (idempotencyKey) idempotency.set(idempotencyKey, { runId: run.runId, at: nowMs });
 
-    const startedAt = clock().toISOString();
-    await append(run.runId, {
-      type: "meta",
-      data: {
-        v: 1,
-        runId: run.runId,
-        accountIdHash: accountIdHash(accountId),
-        model: runtime.model?.modelId ?? null,
+    // Admission happens before the run exists: reserve the concurrency slot,
+    // then the rate window, then the daily budget. A refusal here creates no
+    // run and holds no slot.
+    let grant = null;
+    if (activeQuota) {
+      try {
+        grant = await activeQuota.acquire({ accountId });
+      } catch (error) {
+        throw quotaToApiError(error);
+      }
+    }
+
+    let run;
+    try {
+      run = await store.createAskRun({
+        accountId,
+        prompt: input.prompt,
         maxOutputTokens: input.maxOutputTokens,
-        startedAt,
-      },
-    });
+        clientRequestId: input.clientRequestId,
+        createdAt: nowDate.toISOString(),
+      });
+      if (!isValidAskRunId(run?.runId)) {
+        throw new Error("ask store returned an invalid runId");
+      }
+      if (idempotencyKey) idempotency.set(idempotencyKey, { runId: run.runId, at: nowMs });
+
+      const startedAt = clock().toISOString();
+      await append(run.runId, {
+        type: "meta",
+        data: {
+          v: 1,
+          runId: run.runId,
+          accountIdHash: accountIdHash(accountId),
+          model: runtime.model?.modelId ?? null,
+          maxOutputTokens: input.maxOutputTokens,
+          startedAt,
+        },
+      });
+    } catch (error) {
+      grant?.release();
+      throw error;
+    }
+    if (grant) quotaGrants.set(runKey(run.runId), grant);
 
     startExecution(run.runId, input.prompt);
     const current = (await readRun(run.runId)) ?? run;
