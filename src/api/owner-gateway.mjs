@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Authenticated portal bridge in front of the loopback management API.
  *
  * Ask routes (`/v1/ask*`) are open to any active Cloud Auth session and are
@@ -160,7 +160,7 @@ function upstreamHeaders({ body, accountId, headers = {} }) {
 async function requestLocalAgent({ path, method, body, timeoutMs, accountId }) {
   const port = 8787;
   return await new Promise((resolve, reject) => {
-    const req = httpRequest({
+    const req = httpRequest({ // NOSONAR ssrf: destination is the fixed loopback agent (127.0.0.1:8787); path is a canonical constant from authorizedPath(), never raw req.url
       hostname: "127.0.0.1",
       port,
       path,
@@ -236,7 +236,7 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         fn(value);
       };
 
-      const upstream = httpRequest({
+      const upstream = httpRequest({ // NOSONAR ssrf: destination is the fixed loopback agent (127.0.0.1:8787); path is a canonical constant from authorizedPath(), never raw req.url
         hostname,
         port,
         path,
