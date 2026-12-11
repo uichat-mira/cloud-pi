@@ -1,0 +1,485 @@
+/**
+ * AGT-116: Mira ID application OAuth V1 (authorization code + PKCE S256).
+ *
+ * The real loopback HTTP server, OAuth service, gateway and filesystem state
+ * are exercised. Only the Mira ID token / application-session / logout HTTP
+ * endpoints are injected; no real credential or network is used.
+ */
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createManagementApi } from "../src/api/index.mjs";
+import { createOwnerGateway, loadOwnerGatewayConfig } from "../src/api/owner-gateway.mjs";
+import {
+  MIRA_OAUTH_APPLICATION_SESSION_PATH,
+  MIRA_OAUTH_AUTHORIZE_PATH,
+  MIRA_OAUTH_ISSUER,
+  MIRA_OAUTH_LOGOUT_PATH,
+  MIRA_OAUTH_TOKEN_PATH,
+  OAUTH_SESSION_COOKIE,
+} from "../src/mira/oauth.mjs";
+
+const PUBLIC_ORIGIN = "https://pi.6260381.xyz";
+const AUTH_ORIGIN = "https://cloud-auth.tomzlab.cn";
+const CALLBACK = `${PUBLIC_ORIGIN}/oauth/callback`;
+const CLIENT_ID = "cloud-pi-6260381";
+const APP_ID = "cloud-pi-abcdef0123456789";
+const APP_SECRET = "0123456789abcdef0123456789abcdef";
+const ACCESS_TOKEN = "mas_v1.abcdefghijklmnopqrstuvwxyz0123456789";
+
+async function tempDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), "agt-116-"));
+  t.after(() => import("node:fs/promises").then(({ rm }) => rm(dir, { recursive: true, force: true })));
+  return dir;
+}
+
+function captureLogger() {
+  const lines = [];
+  return {
+    lines,
+    info(message) {
+      lines.push(String(message));
+    },
+    warn(message) {
+      lines.push(String(message));
+    },
+  };
+}
+
+function jsonResponse(data, status = 200) {
+  return {
+    status,
+    async json() {
+      return typeof data === "function" ? data() : data;
+    },
+  };
+}
+
+function createAuthFetch({ token, session } = {}) {
+  const calls = [];
+  async function fetchImpl(url, init = {}) {
+    const call = {
+      url,
+      method: init.method ?? "GET",
+      headers: init.headers ?? {},
+      body: typeof init.body === "string" ? init.body : undefined,
+    };
+    calls.push(call);
+    if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_TOKEN_PATH}`) {
+      return token instanceof Error ? Promise.reject(token) : jsonResponse(token);
+    }
+    if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_APPLICATION_SESSION_PATH}`) {
+      return session instanceof Error ? Promise.reject(session) : jsonResponse(session);
+    }
+    if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_LOGOUT_PATH}`) return { status: 204 };
+    return jsonResponse({ error: "not_found" }, 404);
+  }
+  return { calls, fetchImpl };
+}
+
+function tokenPayload(clock, overrides = {}) {
+  return {
+    access_token: ACCESS_TOKEN,
+    token_type: "Bearer",
+    expires_in: 3600,
+    expiresAt: new Date(clock() + 3_600_000).toISOString(),
+    issuer: MIRA_OAUTH_ISSUER,
+    subject: "account-tzt",
+    audience: CLIENT_ID,
+    appId: APP_ID,
+    ...overrides,
+  };
+}
+
+function sessionPayload(clock, overrides = {}) {
+  return {
+    issuer: MIRA_OAUTH_ISSUER,
+    subject: "account-tzt",
+    audience: CLIENT_ID,
+    appId: APP_ID,
+    expiresAt: new Date(clock() + 3_600_000).toISOString(),
+    ...overrides,
+  };
+}
+
+function createClock(iso) {
+  let value = Date.parse(iso);
+  return {
+    now: () => value,
+    advance(ms) {
+      value += ms;
+    },
+  };
+}
+
+async function startApi(t, { auth, clock = createClock("2026-12-11T04:00:00Z"), stateDir } = {}) {
+  const dir = stateDir ?? (await tempDir(t));
+  const logger = captureLogger();
+  const scheduler = { async listSchedules() { return []; } };
+  const api = createManagementApi({
+    scheduler,
+    stateDir: dir,
+    host: "127.0.0.1",
+    port: 0,
+    applicationIdentity: { appId: APP_ID, appSecret: APP_SECRET },
+    publicOrigin: PUBLIC_ORIGIN,
+    oauthAuthOrigin: AUTH_ORIGIN,
+    oauthFetch: auth.fetchImpl,
+    now: clock.now,
+    logger,
+    shutdownTimeoutMs: 200,
+  });
+  const address = await api.start();
+  t.after(() => api.stop());
+  return {
+    api,
+    clock,
+    dir,
+    logger,
+    base: address.url.replace(/\/v1$/, ""),
+    oauthDir: join(dir, "oauth"),
+  };
+}
+
+async function pendingState(oauthDir, state) {
+  return JSON.parse(await readFile(join(oauthDir, `pending-${state}.json`), "utf8"));
+}
+
+async function sessionFiles(oauthDir) {
+  return (await readdir(oauthDir)).filter((name) => name.startsWith("session-")).sort();
+}
+
+function cookieFrom(response) {
+  const header = response.headers.get("set-cookie") ?? "";
+  const match = new RegExp(`${OAUTH_SESSION_COOKIE}=([^;]+)`).exec(header);
+  return { header, sessionId: match?.[1] ?? null };
+}
+
+function startUrl(response) {
+  return new URL(response.headers.get("location"));
+}
+
+test("AGT-116 /oauth/start redirects with a complete S256 authorize request", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch();
+  const { base, oauthDir } = await startApi(t, { auth, clock });
+
+  const response = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  const location = startUrl(response);
+  assert.equal(location.origin, AUTH_ORIGIN);
+  assert.equal(location.pathname, MIRA_OAUTH_AUTHORIZE_PATH);
+  const params = location.searchParams;
+  assert.equal(params.get("response_type"), "code");
+  assert.equal(params.get("client_id"), CLIENT_ID);
+  assert.equal(params.get("redirect_uri"), CALLBACK);
+  assert.equal(params.get("code_challenge_method"), "S256");
+  assert.equal(params.get("state")?.length, 43);
+  assert.equal(params.get("code_challenge")?.length, 43);
+
+  const pending = await pendingState(oauthDir, params.get("state"));
+  assert.equal(pending.state, params.get("state"));
+  assert.equal(pending.redirectUri, CALLBACK);
+  assert.equal(pending.createdAt, clock.now());
+  assert.equal(
+    params.get("code_challenge"),
+    createHash("sha256").update(pending.verifier, "utf8").digest("base64url"),
+  );
+});
+
+test("AGT-116 two concurrent login starts keep independent state and verifiers", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch();
+  const { base, oauthDir } = await startApi(t, { auth, clock });
+
+  const [first, second] = await Promise.all([
+    fetch(`${base}/oauth/start`, { redirect: "manual" }),
+    fetch(`${base}/oauth/start`, { redirect: "manual" }),
+  ]);
+  const firstParams = startUrl(first).searchParams;
+  const secondParams = startUrl(second).searchParams;
+  assert.notEqual(firstParams.get("state"), secondParams.get("state"));
+  assert.notEqual(firstParams.get("code_challenge"), secondParams.get("code_challenge"));
+
+  const firstPending = await pendingState(oauthDir, firstParams.get("state"));
+  const secondPending = await pendingState(oauthDir, secondParams.get("state"));
+  assert.notEqual(firstPending.verifier, secondPending.verifier);
+  assert.equal(
+    firstParams.get("code_challenge"),
+    createHash("sha256").update(firstPending.verifier, "utf8").digest("base64url"),
+  );
+  assert.equal(
+    secondParams.get("code_challenge"),
+    createHash("sha256").update(secondPending.verifier, "utf8").digest("base64url"),
+  );
+  assert.equal(auth.calls.length, 0);
+});
+
+test("AGT-116 callback state must exist, be fresh and be single-use with zero token calls on failure", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
+  const { base } = await startApi(t, { auth, clock });
+
+  const missing = await fetch(`${base}/oauth/callback`, { redirect: "manual" });
+  assert.equal(missing.status, 400);
+  const unknown = await fetch(`${base}/oauth/callback?state=${"A".repeat(43)}&code=abc`, { redirect: "manual" });
+  assert.equal(unknown.status, 400);
+  assert.equal(auth.calls.filter((call) => call.url.endsWith(MIRA_OAUTH_TOKEN_PATH)).length, 0);
+
+  const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  const state = startUrl(start).searchParams.get("state");
+  clock.advance(10 * 60_000 + 1);
+  const expired = await fetch(`${base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+  assert.equal(expired.status, 400);
+  assert.equal(auth.calls.filter((call) => call.url.endsWith(MIRA_OAUTH_TOKEN_PATH)).length, 0);
+
+  clock.advance(-(10 * 60_000 + 1));
+  const freshStart = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  const freshState = startUrl(freshStart).searchParams.get("state");
+  const success = await fetch(`${base}/oauth/callback?state=${freshState}&code=abc`, { redirect: "manual" });
+  assert.equal(success.status, 302);
+  assert.equal(auth.calls.filter((call) => call.url.endsWith(MIRA_OAUTH_TOKEN_PATH)).length, 1);
+
+  const replay = await fetch(`${base}/oauth/callback?state=${freshState}&code=abc`, { redirect: "manual" });
+  assert.equal(replay.status, 400);
+  assert.equal(auth.calls.filter((call) => call.url.endsWith(MIRA_OAUTH_TOKEN_PATH)).length, 1);
+});
+
+test("AGT-116 token exchange body has exactly the five allowed fields and no secret", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
+  const { base, oauthDir } = await startApi(t, { auth, clock });
+
+  const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  const state = startUrl(start).searchParams.get("state");
+  const pending = await pendingState(oauthDir, state);
+  const response = await fetch(`${base}/oauth/callback?state=${state}&code=the-one-time-code`, { redirect: "manual" });
+  assert.equal(response.status, 302);
+
+  const exchange = auth.calls.find((call) => call.url.endsWith(MIRA_OAUTH_TOKEN_PATH));
+  assert.equal(exchange.method, "POST");
+  assert.match(exchange.headers["content-type"], /^application\/x-www-form-urlencoded/);
+  const fields = [...new URLSearchParams(exchange.body).entries()];
+  assert.deepEqual(fields.map(([key]) => key).sort(), [
+    "client_id",
+    "code",
+    "code_verifier",
+    "grant_type",
+    "redirect_uri",
+  ]);
+  const body = new URLSearchParams(exchange.body);
+  assert.equal(body.get("grant_type"), "authorization_code");
+  assert.equal(body.get("client_id"), CLIENT_ID);
+  assert.equal(body.get("redirect_uri"), CALLBACK);
+  assert.equal(body.get("code"), "the-one-time-code");
+  assert.equal(body.get("code_verifier"), pending.verifier);
+  assert.equal(exchange.body.includes("client_secret"), false);
+  assert.equal(exchange.body.includes("installation_id"), false);
+  assert.equal(exchange.body.includes("platform"), false);
+});
+
+test("AGT-116 mismatched or expired token claims are rejected and leave no session", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const invalid = [
+    { name: "issuer", token: tokenPayload(clock.now, { issuer: "mira:another" }) },
+    { name: "audience", token: tokenPayload(clock.now, { audience: "another-client" }) },
+    { name: "appId", token: tokenPayload(clock.now, { appId: "cloud-pi-other000000" }) },
+    { name: "expired", token: tokenPayload(clock.now, { expiresAt: new Date(clock.now() - 1_000).toISOString() }) },
+  ];
+
+  for (const entry of invalid) {
+    const auth = createAuthFetch({
+      token: entry.token,
+      session: sessionPayload(clock.now, {
+        issuer: entry.token.issuer,
+        audience: entry.token.audience,
+        appId: entry.token.appId,
+      }),
+    });
+    const { base, oauthDir } = await startApi(t, { auth, clock });
+    const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+    const state = startUrl(start).searchParams.get("state");
+    const response = await fetch(`${base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+    assert.equal(response.status, 400, entry.name);
+    assert.deepEqual(await sessionFiles(oauthDir), [], entry.name);
+    const entries = await readdir(oauthDir);
+    assert.equal(entries.some((name) => name.includes(state)), false, entry.name);
+  }
+});
+
+test("AGT-116 success sets a secure cookie, stores the token server-side and never exposes it", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
+  const { base, dir, logger, oauthDir } = await startApi(t, { auth, clock });
+
+  const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  const state = startUrl(start).searchParams.get("state");
+  const login = await fetch(`${base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.get("location"), "/");
+  const cookie = cookieFrom(login);
+  assert.ok(cookie.sessionId);
+  assert.match(cookie.header, /HttpOnly/);
+  assert.match(cookie.header, /Secure/);
+  assert.match(cookie.header, /SameSite=Lax/);
+  assert.match(cookie.header, /Path=\//);
+  assert.equal(cookie.header.includes(ACCESS_TOKEN), false);
+  assert.equal(await login.text(), "");
+
+  const files = await sessionFiles(oauthDir);
+  assert.equal(files.length, 1);
+  const stored = JSON.parse(await readFile(join(oauthDir, files[0]), "utf8"));
+  assert.equal(stored.accessToken, ACCESS_TOKEN);
+  assert.equal(stored.subject, "account-tzt");
+  assert.equal(stored.appId, APP_ID);
+  assert.ok(Date.parse(stored.expiresAt) <= clock.now() + 3_600_000);
+  assert.ok(Date.parse(stored.expiresAt) <= Date.parse(tokenPayload(clock.now).expiresAt));
+
+  const session = await fetch(`${base}/oauth/session`, {
+    headers: { cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}` },
+  });
+  assert.equal(session.status, 200);
+  const body = await session.json();
+  assert.deepEqual(Object.keys(body).sort(), ["appId", "expiresAt", "subject"]);
+  assert.equal(body.subject, "account-tzt");
+  assert.equal(body.appId, APP_ID);
+  assert.equal(JSON.stringify(body).includes(ACCESS_TOKEN), false);
+
+  const stateEntries = await readdir(oauthDir);
+  assert.equal(stateEntries.some((name) => name.startsWith(`pending-${state}`)), false);
+  const logs = logger.lines.join("\n");
+  assert.equal(logs.includes(ACCESS_TOKEN), false);
+  assert.equal(logs.includes("abc"), false);
+
+  const allText = JSON.stringify({ headers: [...session.headers], body });
+  assert.equal(allText.includes(ACCESS_TOKEN), false);
+  const identityFile = join(dir, "app-identity.json");
+  await assert.rejects(readFile(identityFile, "utf8"), /ENOENT/);
+});
+
+test("AGT-116 logout revokes the Mira ID session and clears local state and cookie", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
+  const { base, oauthDir } = await startApi(t, { auth, clock });
+
+  const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
+  const state = startUrl(start).searchParams.get("state");
+  const login = await fetch(`${base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+  const cookie = cookieFrom(login);
+  assert.equal((await sessionFiles(oauthDir)).length, 1);
+
+  const logout = await fetch(`${base}/oauth/logout`, {
+    method: "POST",
+    headers: {
+      cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}`,
+      origin: PUBLIC_ORIGIN,
+    },
+  });
+  assert.equal(logout.status, 204);
+  const cleared = cookieFrom(logout);
+  assert.match(cleared.header, /Max-Age=0/);
+  assert.deepEqual(await sessionFiles(oauthDir), []);
+
+  const revoke = auth.calls.find((call) => call.url.endsWith(MIRA_OAUTH_LOGOUT_PATH));
+  assert.equal(revoke.method, "POST");
+  assert.equal(revoke.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
+
+  const after = await fetch(`${base}/oauth/session`, {
+    headers: { cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}` },
+  });
+  assert.equal(after.status, 401);
+});
+
+test("AGT-116 gateway exposes OAuth publicly while keeping /v1 owner auth", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
+  const agent = await startApi(t, { auth, clock });
+  let authorizeCalls = 0;
+
+  const gateway = createOwnerGateway({
+    config: loadOwnerGatewayConfig({ CLOUD_AGENT_OWNER_ACCOUNT_ID: "owner-account-1" }),
+    authorize: async () => {
+      authorizeCalls += 1;
+      return { status: 401 };
+    },
+    requestAgent: async ({ path, method, body, headers }) => {
+      const response = await fetch(agent.base + path, {
+        method,
+        headers,
+        body: body?.length ? body : undefined,
+        redirect: "manual",
+      });
+      const data = Buffer.from(await response.arrayBuffer());
+      const out = {};
+      for (const [key, value] of response.headers) {
+        if (key !== "set-cookie") out[key] = value;
+      }
+      const setCookie = response.headers.getSetCookie?.() ?? [];
+      if (setCookie.length > 0) out["set-cookie"] = setCookie;
+      return { status: response.status, data, headers: out };
+    },
+  });
+  const gatewayBase = await gateway.start(0);
+  t.after(() => gateway.stop());
+
+  const start = await fetch(`${gatewayBase}/oauth/start`, { redirect: "manual" });
+  assert.equal(start.status, 302);
+  assert.equal(startUrl(start).origin, AUTH_ORIGIN);
+  assert.equal(authorizeCalls, 0);
+
+  const state = startUrl(start).searchParams.get("state");
+  const login = await fetch(`${gatewayBase}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.get("location"), "/");
+  const cookie = cookieFrom(login);
+  assert.ok(cookie.sessionId);
+
+  const session = await fetch(`${gatewayBase}/oauth/session`, {
+    headers: { cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}` },
+  });
+  assert.equal(session.status, 200);
+  assert.equal((await session.json()).subject, "account-tzt");
+
+  const logout = await fetch(`${gatewayBase}/oauth/logout`, {
+    method: "POST",
+    headers: {
+      cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}`,
+      origin: PUBLIC_ORIGIN,
+    },
+  });
+  assert.equal(logout.status, 204);
+
+  assert.equal((await fetch(`${gatewayBase}/v1/status`)).status, 401);
+  assert.equal(authorizeCalls, 0);
+  assert.equal((await fetch(`${gatewayBase}/oauth/callback`, { redirect: "manual" })).status, 400);
+  assert.equal((await fetch(`${gatewayBase}/oauth/callback?state=bad`, { redirect: "manual" })).status, 400);
+  assert.equal((await fetch(`${gatewayBase}/oauth/logout`, {
+    method: "POST",
+    headers: { origin: "https://evil.example" },
+  })).status, 403);
+});
+
+test("AGT-116 OAuth rate limit is independent from the application discovery budget", async (t) => {
+  const gateway = createOwnerGateway({
+    config: loadOwnerGatewayConfig({ CLOUD_AGENT_OWNER_ACCOUNT_ID: "owner-account-1" }),
+    authorize: async () => 200,
+    requestAgent: async ({ path }) => {
+      if (path === "/oauth/start") {
+        return { status: 302, data: Buffer.alloc(0), headers: { location: `${AUTH_ORIGIN}/authorize` } };
+      }
+      return { status: 200, data: Buffer.from("{}") };
+    },
+    oauthRateLimit: { perIp: 1, global: 10, windowMs: 60_000 },
+    publicRateLimit: { perIp: 10, global: 10, windowMs: 60_000 },
+    now: () => 1_000,
+  });
+  const base = await gateway.start(0);
+  t.after(() => gateway.stop());
+
+  assert.equal((await fetch(`${base}/oauth/start`, { redirect: "manual" })).status, 302);
+  assert.equal((await fetch(`${base}/oauth/start`, { redirect: "manual" })).status, 429);
+  assert.equal((await fetch(`${base}/.well-known/mira-application`)).status, 200);
+});
