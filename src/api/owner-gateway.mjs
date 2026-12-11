@@ -7,8 +7,16 @@
  */
 import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
+import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
+import {
+  APPLICATION_CLIENT_IP_HEADER,
+  APPLICATION_LIMITS,
+  MIRA_APPLICATION_MANIFEST_PATH,
+  MIRA_REGISTRATION_VERIFY_PATH,
+} from "../mira/application.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
+import { createWindowRateLimiter } from "./rate-limit.mjs";
 
 const SESSION = /^Bearer mcs_v1\.[A-Za-z0-9._-]{12,1024}$/;
 const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
@@ -29,6 +37,9 @@ const AUTH_ORIGIN = "http://127.0.0.1:8788";
 const AGENT_ORIGIN = "http://127.0.0.1:8787";
 const DEFAULT_PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const MCP_PATH = "/mcp";
+const PUBLIC_APPLICATION_GET_PATHS = new Set([MIRA_APPLICATION_MANIFEST_PATH]);
+const PUBLIC_APPLICATION_POST_PATHS = new Set([MIRA_REGISTRATION_VERIFY_PATH]);
+const DEFAULT_PUBLIC_RATE_LIMIT = Object.freeze({ perIp: 120, global: 600, windowMs: 60_000 });
 const RESOURCE_METADATA_PATHS = new Set([
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-protected-resource/mcp",
@@ -75,6 +86,12 @@ export function loadOwnerGatewayConfig(env = process.env) {
 function authorizedPath(method, raw) {
   if (/%2f|%5c|%2e|%25/i.test(raw)) return null;
   const u = new URL(raw, "http://127.0.0.1");
+  if (PUBLIC_APPLICATION_GET_PATHS.has(u.pathname)) {
+    return method === "GET" && !u.search ? u.pathname : null;
+  }
+  if (PUBLIC_APPLICATION_POST_PATHS.has(u.pathname)) {
+    return method === "POST" && !u.search ? u.pathname : null;
+  }
   if (u.pathname === MCP_PATH || u.pathname === `${MCP_PATH}/`) {
     return ["GET", "POST"].includes(method) && !u.search ? MCP_PATH : null;
   }
@@ -127,7 +144,14 @@ function isAskPath(path) {
   return path === "/v1/ask" || path.startsWith("/v1/ask/");
 }
 
-function respond(res, status, payload) {
+function clientAddress(req) {
+  const forwarded = req.headers["x-forwarded-for"];
+  const first = typeof forwarded === "string" ? forwarded.split(",")[0]?.trim() : "";
+  if (first && isIP(first)) return first;
+  return req.socket?.remoteAddress || "unknown";
+}
+
+function respond(res, status, payload, headers = {}) {
   const body = Buffer.from(JSON.stringify(payload));
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -135,6 +159,7 @@ function respond(res, status, payload) {
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
+    ...headers,
   });
   res.end(body);
 }
@@ -157,7 +182,7 @@ function upstreamHeaders({ body, accountId, headers = {} }) {
   return out;
 }
 
-async function requestLocalAgent({ path, method, body, timeoutMs, accountId }) {
+async function requestLocalAgent({ path, method, body, timeoutMs, accountId, headers }) {
   const port = 8787;
   return await new Promise((resolve, reject) => {
     const req = httpRequest({ // NOSONAR ssrf: destination is the fixed loopback agent (127.0.0.1:8787); path is a canonical constant from authorizedPath(), never raw req.url
@@ -165,7 +190,7 @@ async function requestLocalAgent({ path, method, body, timeoutMs, accountId }) {
       port,
       path,
       method,
-      headers: upstreamHeaders({ body, accountId }),
+      headers: upstreamHeaders({ body, accountId, headers }),
       agent: false,
       timeout: timeoutMs,
     }, (res) => {
@@ -342,10 +367,15 @@ export function createOwnerGateway({
   requestAgent = requestLocalAgent,
   requestAgentStream = createStreamingAgentProxy(),
   now = () => Date.now(),
+  publicRateLimit = DEFAULT_PUBLIC_RATE_LIMIT,
 } = {}) {
   if (!config) throw new TypeError("config required");
   const authCache = new Map();
   const cacheKey = (bearer) => createHash("sha256").update(bearer).digest("hex");
+  // The public application surface has its own admission budget, separate from
+  // owner/ask authentication. Both per-caller and process-wide windows apply.
+  const publicPerIp = createWindowRateLimiter({ limit: publicRateLimit.perIp, windowMs: publicRateLimit.windowMs, now });
+  const publicGlobal = createWindowRateLimiter({ limit: publicRateLimit.global, windowMs: publicRateLimit.windowMs, now });
 
   async function authenticate(bearer) {
     // The injectable `authorize` is a test seam; production always verifies the
@@ -373,6 +403,38 @@ export function createOwnerGateway({
       const method = req.method ?? "";
       const path = authorizedPath(method, req.url ?? "/");
       if (path === null) return respond(res, 404, { error: "not_found" });
+
+      if (PUBLIC_APPLICATION_GET_PATHS.has(path) || PUBLIC_APPLICATION_POST_PATHS.has(path)) {
+        const clientIp = clientAddress(req);
+        if (!publicPerIp.allow(clientIp) || !publicGlobal.allow("global")) {
+          return respond(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
+        }
+        let body;
+        if (PUBLIC_APPLICATION_POST_PATHS.has(path)) {
+          body = await collectBody(req, APPLICATION_LIMITS.maxBodyBytes);
+          if (body === null) return respond(res, 413, { error: "request_too_large" });
+          if (body.length === 0) return respond(res, 400, { error: "invalid_request" });
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+            return respond(res, 415, { error: "json_required" });
+          }
+        }
+        const result = await requestAgent({
+          path,
+          method,
+          body,
+          timeoutMs: 10_000,
+          headers: { [APPLICATION_CLIENT_IP_HEADER]: clientIp },
+        });
+        res.writeHead(result.status, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": result.data.length,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+        });
+        res.end(result.data);
+        return;
+      }
 
       if (RESOURCE_METADATA_PATHS.has(path)) {
         const result = await requestAgent({

@@ -18,6 +18,14 @@ import { createApiController } from "./controller.mjs";
 import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
 import { loadMcpConfig } from "../mcp/config.mjs";
 import { createMcpService } from "../mcp/server.mjs";
+import {
+  APPLICATION_CLIENT_IP_HEADER,
+  APPLICATION_LIMITS,
+  MIRA_APPLICATION_MANIFEST_PATH,
+  MIRA_REGISTRATION_VERIFY_PATH,
+  createMiraApplicationService,
+  loadOrCreateApplicationIdentity,
+} from "../mira/application.mjs";
 import { formatListenAddress, normalizeApiHost, normalizeApiPort } from "./policy.mjs";
 import { createApiRouter } from "./router.mjs";
 
@@ -88,6 +96,11 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {number} [options.askIdempotencyWindowMs]
  * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
  * @param {object} [options.mcp] prebuilt MCP service (tests/composition)
+ * @param {object} [options.application] prebuilt public application service
+ * @param {object} [options.applicationIdentity] loaded instance identity
+ * @param {string} [options.stateDir] identity root when no identity is injected
+ * @param {string} [options.publicOrigin] application origin for the manifest
+ * @param {() => number|Date} [options.applicationNow] rate-limit clock seam
  * @param {object} [options.mcpConfig] `loadMcpConfig()` result
  * @param {Function} [options.mcpAuthenticate] bearer verifier seam
  * @param {Function} [options.mcpFetch] Cloud Auth/JWKS fetch seam
@@ -147,6 +160,37 @@ export function createManagementApi(options = {}) {
       toolTimeoutMs: options.mcpToolTimeoutMs,
       logger,
     });
+  let application = options.application ?? null;
+  let applicationPromise = null;
+  const applicationClock = options.applicationNow ?? (() => {
+    const value = typeof options.now === "function" ? options.now() : Date.now();
+    const timestamp = value instanceof Date ? value.getTime() : Number(value);
+    return Number.isFinite(timestamp) ? timestamp : Date.now();
+  });
+  function getApplication() {
+    if (application) return Promise.resolve(application);
+    if (!applicationPromise) {
+      applicationPromise = (async () => {
+        const identity = options.applicationIdentity ??
+          await loadOrCreateApplicationIdentity({
+            stateDir: options.stateDir,
+            env: options.env ?? process.env,
+            logger,
+          });
+        application = createMiraApplicationService({
+          identity,
+          publicOrigin: options.publicOrigin,
+          now: applicationClock,
+          logger,
+        });
+        return application;
+      })().catch((error) => {
+        applicationPromise = null;
+        throw error;
+      });
+    }
+    return applicationPromise;
+  }
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
     getRunDelivery: typeof delivering?.getRunDelivery === "function"
@@ -280,6 +324,52 @@ export function createManagementApi(options = {}) {
 
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const query = Object.fromEntries(url.searchParams.entries());
+      const manifestPath = url.pathname === MIRA_APPLICATION_MANIFEST_PATH;
+      const verifyPath = url.pathname === MIRA_REGISTRATION_VERIFY_PATH;
+      if (manifestPath || verifyPath) {
+        let body;
+        try {
+          body = req.method === "POST" ? await readJsonBody(req, APPLICATION_LIMITS.maxBodyBytes) : undefined;
+        } catch (error) {
+          const apiError = error instanceof ApiError
+            ? error
+            : new ApiError(API_ERROR.INVALID_REQUEST, "invalid request body");
+          write({
+            status: apiError.status,
+            route: manifestPath ? "mira.application" : "mira.verify_registration",
+            body: { ok: false, error: apiErrorRecord(apiError.code, apiError.message) },
+            headers: apiError.headers,
+          });
+          return;
+        }
+        let service;
+        try {
+          service = await getApplication();
+        } catch {
+          write({
+            status: 503,
+            route: manifestPath ? "mira.application" : "mira.verify_registration",
+            body: { ok: false, error: { code: "application_identity_unavailable" } },
+          });
+          return;
+        }
+        const forwardedIp = req.headers[APPLICATION_CLIENT_IP_HEADER];
+        const clientIp = typeof forwardedIp === "string" && forwardedIp.trim().length > 0
+          ? forwardedIp.trim()
+          : req.socket?.remoteAddress ?? "unknown";
+        const result = await service.handleHttp({
+          method: req.method,
+          pathname: url.pathname,
+          headers: req.headers,
+          body,
+          clientIp,
+        });
+        write({
+          ...result,
+          route: manifestPath ? "mira.application" : "mira.verify_registration",
+        });
+        return;
+      }
       const mcpPath = url.pathname === "/mcp" || url.pathname === "/mcp/";
       const metadataPath =
         url.pathname === "/.well-known/oauth-protected-resource" ||

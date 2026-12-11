@@ -32,6 +32,7 @@ import { resolveRunsRoot } from "./research/run-store.mjs";
 import { createChatRunRecorder } from "./runs/chat-runs.mjs";
 import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
+import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
 
 /** Environment contract of the unified entry. Values are names only. */
 export const APP_ENV = Object.freeze({
@@ -368,6 +369,23 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     });
 
     try {
+      // 2b. public application identity. Generated once, then reused on every
+      // restart so the registered APP_ID cannot silently change.
+      const applicationIdentity = await loadOrCreateApplicationIdentity({
+        stateDir: appConfig.stateDir,
+        env,
+        logger: {
+          warn: (message) => log({ level: "warn", event: "cloud_agent_application_identity_warning", message }),
+        },
+      });
+      log({
+        level: "info",
+        event: "cloud_agent_application_identity",
+        appId: applicationIdentity.appId,
+        created: applicationIdentity.created,
+        permissionTightened: applicationIdentity.permissionTightened || undefined,
+      });
+
       // 3. scheduler + 4. delivery stage, in one existing composition root.
       setPhase("scheduler");
       const researchDeps = await collaborators.loadResearchDeps({
@@ -435,6 +453,8 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         askStore,
         askRuntime,
         askQuota,
+        stateDir: appConfig.stateDir,
+        applicationIdentity,
       });
       await api.start();
 

@@ -1,7 +1,7 @@
 # AGT-109 标准 MCP Server（2026-07-28）
 
 > 状态：**本地实现与离线测试已通过**；尚未在 `https://pi.6260381.xyz/mcp` 做真实公网部署验证。
-> 依赖 AGT-108 的公开应用 manifest；截至本次施工 AGT-108 仍未合入 `dev`，因此本文只固化两者共享的 toolRefs 单一真相源，不宣称公开 manifest 已上线。
+> 依赖 AGT-108 的公开应用 manifest；两者共享 `src/mcp/declaration.mjs` 的 toolRefs 单一真相源。公开 manifest 的实际公网可用性仍以部署后的证据为准。
 
 ## 1. 范围
 
@@ -95,6 +95,6 @@ node --test tests/agt-109-mcp-server.test.mjs
 
 ## 8. 未完成 / 风险
 
-- AGT-108 未合入，`.well-known/mira-application` 与 `app-identity.json` 的公开面不存在；本卡只提供 manifest 片段，不伪造实例身份。
+- AGT-108 提供 `.well-known/mira-application`、登记验证端点与 `app-identity.json` 实例身份；本卡只提供 manifest 片段，不伪造实例身份。
 - 真实 Cloud Auth JWKS 与服务凭据尚未跨仓联调；当前由离线 Ed25519 测试证明校验逻辑。
 - 生产部署、Caddy 路由与 `pi.6260381.xyz` DNS/证书不在本卡范围。
