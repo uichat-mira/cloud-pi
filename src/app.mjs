@@ -22,6 +22,7 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createManagementApi } from "./api/server.mjs";
 import { DEFAULT_API_HOST, DEFAULT_API_PORT } from "./api/contracts.mjs";
+import { loadOrCreateAppIdentity } from "./api/app-identity.mjs";
 import { createAskQuota } from "./ask/quota.mjs";
 import { createAskRuntimeAdapter } from "./ask/runtime.mjs";
 import { createAskStore } from "./ask/store.mjs";
@@ -186,6 +187,7 @@ export const defaultAppDeps = {
   createLock: createInstanceLock,
   createDeliveringScheduler,
   createManagementApi,
+  loadOrCreateAppIdentity,
   createChatRunRecorder,
   createAskStore,
   createAskQuota,
@@ -259,6 +261,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   let lock = null;
   let delivering = null;
   let api = null;
+  let appIdentity = null;
   let chatRuns = null;
   const channels = {};
   let feishuSender = null;
@@ -368,6 +371,15 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     });
 
     try {
+      // The public Mira ID application identity is generated once and reused
+      // from the persisted state directory on every later start.
+      appIdentity = await collaborators.loadOrCreateAppIdentity({
+        stateDir: appConfig.stateDir,
+        logger: {
+          warn: (message) => log({ level: "warn", event: "cloud_agent_app_identity", message: String(message) }),
+        },
+      });
+
       // 3. scheduler + 4. delivery stage, in one existing composition root.
       setPhase("scheduler");
       const researchDeps = await collaborators.loadResearchDeps({
@@ -435,6 +447,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         askStore,
         askRuntime,
         askQuota,
+        appIdentity,
       });
       await api.start();
 

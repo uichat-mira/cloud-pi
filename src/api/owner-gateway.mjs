@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
 import { ASK_LIMITS } from "./ask-service.mjs";
+import { APPLICATION_VERIFY_MAX_BODY } from "./application.mjs";
 
 const SESSION = /^Bearer mcs_v1\.[A-Za-z0-9._-]{12,1024}$/;
 const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
@@ -17,11 +18,29 @@ const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
 const ASK_RUN_ID = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const MAX_BODY = 16_384;
 const ASK_MAX_BODY = ASK_LIMITS.maxPromptBytes + 8 * 1024;
+// Public discovery/verification bodies are a tiny JSON credential object.
+const PUBLIC_MAX_BODY = APPLICATION_VERIFY_MAX_BODY;
+const PUBLIC_TIMEOUT_MS = 10_000;
 const AUTH_CACHE_TTL_MS = 45_000;
 // SSE frames carry a 15s heartbeat upstream, so this only bounds a truly dead
 // connection. It must not inherit the 10s control-route timeout.
 const ASK_IDLE_TIMEOUT_MS = 10 * 60_000;
 const ACCOUNT_HEADER = "x-cloud-account-id";
+
+// Explicit public surface. These are the only routes reachable without a Cloud
+// Auth bearer, and they are separate from the `/v1/*` control plane. `/mcp` is
+// advertised by the manifest but deliberately answers 501 until its own card.
+const PUBLIC_ROUTES = new Map([
+  ["GET /.well-known/mira-application", { path: "/.well-known/mira-application" }],
+  ["POST /mira/verify-registration", { path: "/mira/verify-registration" }],
+  ["POST /mcp", { path: "/mcp", unimplemented: true }],
+]);
+
+export const PUBLIC_RATE_LIMITS = Object.freeze({
+  perIpPerWindow: 10,
+  globalPerWindow: 60,
+  windowMs: 60_000,
+});
 
 // The Mira node runs these services on fixed loopback ports. No configurable
 // proxy destination is needed, which also removes an SSRF routing surface.
@@ -93,6 +112,43 @@ function authorizedPath(method, raw) {
 
 function isAskPath(path) {
   return path === "/v1/ask" || path.startsWith("/v1/ask/");
+}
+
+/** Resolve only the exact public routes; everything else is unauthorized. */
+function publicPath(method, raw) {
+  if (/%2f|%5c|%2e|%25/i.test(raw)) return null;
+  const u = new URL(raw, "http://127.0.0.1");
+  if (u.search) return null;
+  return PUBLIC_ROUTES.get(`${method} ${u.pathname}`) ?? null;
+}
+
+/**
+ * Fixed-window limiter for the public surface. It is intentionally independent
+ * from Cloud Auth and bounds both one noisy caller and the whole public face.
+ */
+function createPublicRateLimiter({ perIpPerWindow, globalPerWindow, windowMs, now }) {
+  for (const [name, value] of Object.entries({ perIpPerWindow, globalPerWindow, windowMs })) {
+    if (!Number.isInteger(value) || value < 1) throw new TypeError(`invalid public rate limit: ${name}`);
+  }
+  let windowStartedAt = now();
+  let globalCount = 0;
+  const perIpCounts = new Map();
+  return {
+    allow(ip) {
+      const nowMs = now();
+      if (nowMs - windowStartedAt >= windowMs) {
+        windowStartedAt = nowMs;
+        globalCount = 0;
+        perIpCounts.clear();
+      }
+      if (globalCount >= globalPerWindow) return false;
+      const count = perIpCounts.get(ip) ?? 0;
+      if (count >= perIpPerWindow) return false;
+      perIpCounts.set(ip, count + 1);
+      globalCount += 1;
+      return true;
+    },
+  };
 }
 
 function respond(res, status, payload) {
@@ -309,10 +365,17 @@ export function createOwnerGateway({
   requestAgent = requestLocalAgent,
   requestAgentStream = createStreamingAgentProxy(),
   now = () => Date.now(),
+  publicRateLimits = PUBLIC_RATE_LIMITS,
 } = {}) {
   if (!config) throw new TypeError("config required");
   const authCache = new Map();
   const cacheKey = (bearer) => createHash("sha256").update(bearer).digest("hex");
+  const publicLimiter = createPublicRateLimiter({
+    perIpPerWindow: publicRateLimits.perIpPerWindow,
+    globalPerWindow: publicRateLimits.globalPerWindow,
+    windowMs: publicRateLimits.windowMs,
+    now,
+  });
 
   async function authenticate(bearer) {
     // The injectable `authorize` is a test seam; production always verifies the
@@ -335,9 +398,37 @@ export function createOwnerGateway({
     return result;
   }
   let server = null;
+
+  async function handlePublic(req, res, method, route) {
+    const ip = req.socket?.remoteAddress ?? "unknown";
+    if (!publicLimiter.allow(ip)) return respond(res, 429, { error: "rate_limited" });
+    const body = method === "POST" ? await collectBody(req, PUBLIC_MAX_BODY) : undefined;
+    if (body === null) return respond(res, 413, { error: "request_too_large" });
+    if (route.unimplemented) {
+      return respond(res, 501, { error: "not_implemented" });
+    }
+    if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+      return respond(res, 415, { error: "json_required" });
+    }
+    // Only the fixed public path reaches the loopback API; caller input can
+    // never select a `/v1/*` management route here.
+    const result = await requestAgent({ path: route.path, method, body, timeoutMs: PUBLIC_TIMEOUT_MS });
+    if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
+    res.writeHead(result.status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": result.data.length,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+    });
+    res.end(result.data);
+  }
+
   async function handle(req, res) {
     try {
       const method = req.method ?? "";
+      const publicRoute = publicPath(method, req.url ?? "/");
+      if (publicRoute !== null) return await handlePublic(req, res, method, publicRoute);
       const path = authorizedPath(method, req.url ?? "/");
       if (path === null) return respond(res, 404, { error: "not_found" });
       const bearer = req.headers.authorization ?? "";

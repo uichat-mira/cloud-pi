@@ -12,6 +12,8 @@
  */
 import { isValidAccountId } from "../ask/store.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
+import { verifyAppCredentials } from "./app-identity.mjs";
+import { buildApplicationManifest } from "./application.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 import { toDeliveryView, toReportView, toRunView, toScheduleView, toTriggerView } from "./views.mjs";
 
@@ -20,6 +22,9 @@ export const DELIVERY_UNAVAILABLE_MESSAGE =
 
 export const ASK_UNAVAILABLE_MESSAGE =
   "ask service is not configured; wire the AGT-102 event store and AGT-027 runtime";
+
+export const APPLICATION_UNAVAILABLE_MESSAGE =
+  "application identity is not configured; start the unified runtime so app-identity.json is loaded";
 
 /** Internal identity header injected by the authenticated owner gateway. */
 export const ASK_ACCOUNT_HEADER = "x-cloud-account-id";
@@ -107,6 +112,7 @@ export function createApiController({
   logger = {},
   ask = null,
   requireAskAccountHeader = true,
+  appIdentity = null,
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
     throw new TypeError("createApiController requires a scheduler instance");
@@ -119,7 +125,34 @@ export function createApiController({
     return ask;
   }
 
+  function requireApplicationIdentity() {
+    if (!appIdentity) throw new ApiError(API_ERROR.BUSY, APPLICATION_UNAVAILABLE_MESSAGE);
+    return appIdentity;
+  }
+
   return {
+    getApplicationManifest() {
+      return buildApplicationManifest({ appId: requireApplicationIdentity().appId });
+    },
+
+    verifyRegistration(body) {
+      const identity = requireApplicationIdentity();
+      if (
+        !isObject(body) ||
+        typeof body.appId !== "string" ||
+        typeof body.appSecret !== "string" ||
+        body.appId.length === 0 ||
+        body.appSecret.length === 0
+      ) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "appId and appSecret are required");
+      }
+      // Never reveal whether the appId or the appSecret was the wrong half.
+      if (!verifyAppCredentials(identity, body)) {
+        throw new ApiError(API_ERROR.UNAUTHORIZED, "registration verification failed");
+      }
+      return { ok: true, appId: identity.appId };
+    },
+
     health() {
       return {
         status: "ok",

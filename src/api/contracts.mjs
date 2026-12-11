@@ -40,6 +40,7 @@ export const API_LIMITS = Object.freeze({
  */
 export const API_ERROR = Object.freeze({
   INVALID_REQUEST: "invalid_request",
+  UNAUTHORIZED: "unauthorized",
   NOT_FOUND: "not_found",
   CONFLICT: "conflict",
   BUSY: "busy",
@@ -53,6 +54,7 @@ export const API_ERROR = Object.freeze({
 
 export const API_HTTP_STATUS = Object.freeze({
   [API_ERROR.INVALID_REQUEST]: 400,
+  [API_ERROR.UNAUTHORIZED]: 401,
   [API_ERROR.NOT_FOUND]: 404,
   [API_ERROR.CONFLICT]: 409,
   [API_ERROR.BUSY]: 503,

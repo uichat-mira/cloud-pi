@@ -16,6 +16,23 @@ function notFound(message = "route not found") {
 }
 
 const ROUTES = [
+  {
+    // Public discovery document: the raw manifest, not the management envelope.
+    name: "application.manifest",
+    method: "GET",
+    pattern: [".well-known", "mira-application"],
+    raw: true,
+    run: (c) => c.getApplicationManifest(),
+  },
+  {
+    // Registration proof for Mira ID; also raw so success is exactly
+    // `{ ok: true, appId }`.
+    name: "application.verifyRegistration",
+    method: "POST",
+    pattern: ["mira", "verify-registration"],
+    raw: true,
+    run: (c, { body }) => c.verifyRegistration(body),
+  },
   { name: "health", method: "GET", pattern: ["v1", "health"], run: (c) => c.health() },
   { name: "status", method: "GET", pattern: ["v1", "status"], run: (c) => c.status() },
   { name: "schedules.list", method: "GET", pattern: ["v1", "schedules"], run: (c) => c.listSchedules() },
@@ -250,6 +267,14 @@ export function createApiRouter({ controller }) {
           status: matched.route.successStatus ?? 200,
           route: routeName,
           stream: data,
+        };
+      }
+      if (matched.route.raw) {
+        return {
+          status: matched.route.successStatus ?? 200,
+          route: routeName,
+          body: data,
+          headers: { ...(matched.route.headers ?? {}) },
         };
       }
       const headersOut = { ...(matched.route.headers ?? {}) };

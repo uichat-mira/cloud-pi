@@ -13,6 +13,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { APPLICATION_VERIFY_MAX_BODY } from "./application.mjs";
 import { API_ERROR, API_LIMITS, ApiError, DEFAULT_API_HOST, DEFAULT_API_PORT, apiErrorRecord } from "./contracts.mjs";
 import { createApiController } from "./controller.mjs";
 import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
@@ -85,6 +86,7 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {number} [options.askHeartbeatMs]
  * @param {number} [options.askIdempotencyWindowMs]
  * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
+ * @param {{appId: string, appSecret: string}} [options.appIdentity] AGT-108 registration identity
  */
 export function createManagementApi(options = {}) {
   const host = normalizeApiHost(options.host ?? DEFAULT_API_HOST);
@@ -131,6 +133,7 @@ export function createManagementApi(options = {}) {
     logger,
     ask,
     requireAskAccountHeader,
+    appIdentity: options.appIdentity ?? null,
   });
   const router = createApiRouter({ controller });
 
@@ -246,9 +249,12 @@ export function createManagementApi(options = {}) {
       // An Ask prompt may be up to 128KB; the JSON envelope needs a little
       // headroom. Every other control route keeps the small management limit.
       const askCreatePath = url.pathname === "/v1/ask" || url.pathname === "/v1/ask/";
-      const maxBodyBytes = askCreatePath
-        ? ASK_LIMITS.maxPromptBytes + 8 * 1024
-        : API_LIMITS.maxBodyBytes;
+      const verifyRegistrationPath = url.pathname === "/mira/verify-registration";
+      const maxBodyBytes = verifyRegistrationPath
+        ? APPLICATION_VERIFY_MAX_BODY
+        : askCreatePath
+          ? ASK_LIMITS.maxPromptBytes + 8 * 1024
+          : API_LIMITS.maxBodyBytes;
       const body = req.method === "POST" || req.method === "PATCH" ? await readJsonBody(req, maxBodyBytes) : undefined;
       const result = await router.dispatch({
         method: req.method,
