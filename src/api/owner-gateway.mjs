@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Authenticated portal bridge in front of the loopback management API.
  *
  * Ask routes (`/v1/ask*`) are open to any active Cloud Auth session and are
@@ -27,6 +27,22 @@ const ACCOUNT_HEADER = "x-cloud-account-id";
 // proxy destination is needed, which also removes an SSRF routing surface.
 const AUTH_ORIGIN = "http://127.0.0.1:8788";
 const AGENT_ORIGIN = "http://127.0.0.1:8787";
+const DEFAULT_PUBLIC_ORIGIN = "https://pi.6260381.xyz";
+const MCP_PATH = "/mcp";
+const RESOURCE_METADATA_PATHS = new Set([
+  "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-protected-resource/mcp",
+]);
+// The MCP endpoint authenticates its own bearer credential. The gateway only
+// forwards transport fields and never makes an identity decision for it.
+const MCP_FORWARD_HEADERS = Object.freeze([
+  "authorization",
+  "accept",
+  "content-type",
+  "mcp-protocol-version",
+  "mcp-method",
+  "mcp-name",
+]);
 
 export function loadOwnerGatewayConfig(env = process.env) {
   const ownerId = String(env.CLOUD_AGENT_OWNER_ACCOUNT_ID ?? "").trim();
@@ -37,11 +53,21 @@ export function loadOwnerGatewayConfig(env = process.env) {
   }
   const port = Number(env.CLOUD_AGENT_OWNER_GATEWAY_PORT ?? 8793);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid owner port");
+  const publicOrigin = String(env.CLOUD_AGENT_PUBLIC_ORIGIN || DEFAULT_PUBLIC_ORIGIN).trim();
+  let publicUrl;
+  try {
+    publicUrl = new URL(publicOrigin);
+  } catch {
+    throw new Error("public origin must be an exact HTTPS origin");
+  }
+  if (publicUrl.protocol !== "https:" || publicUrl.origin !== publicOrigin) {
+    throw new Error("public origin must be an exact HTTPS origin");
+  }
   if ((env.CLOUD_AGENT_AUTH_ORIGIN && env.CLOUD_AGENT_AUTH_ORIGIN !== AUTH_ORIGIN) ||
       (env.CLOUD_AGENT_API_ORIGIN && env.CLOUD_AGENT_API_ORIGIN !== AGENT_ORIGIN)) {
     throw new Error("owner gateway peers must use fixed 127.0.0.1 service ports");
   }
-  return { ownerId, portalOrigin, port, authOrigin: AUTH_ORIGIN, agentOrigin: AGENT_ORIGIN };
+  return { ownerId, portalOrigin, publicOrigin, port, authOrigin: AUTH_ORIGIN, agentOrigin: AGENT_ORIGIN };
 }
 
 // Emit an explicit canonical path, not raw req.url. Only known route shapes,
@@ -49,6 +75,12 @@ export function loadOwnerGatewayConfig(env = process.env) {
 function authorizedPath(method, raw) {
   if (/%2f|%5c|%2e|%25/i.test(raw)) return null;
   const u = new URL(raw, "http://127.0.0.1");
+  if (u.pathname === MCP_PATH || u.pathname === `${MCP_PATH}/`) {
+    return ["GET", "POST"].includes(method) && !u.search ? MCP_PATH : null;
+  }
+  if (RESOURCE_METADATA_PATHS.has(u.pathname)) {
+    return method === "GET" && !u.search ? u.pathname : null;
+  }
   const parts = u.pathname.split("/").filter(Boolean);
   if (parts[0] !== "v1") return null;
   if (["health", "status"].includes(parts[1]) && method === "GET" && parts.length === 2 && !u.search) {
@@ -128,7 +160,7 @@ function upstreamHeaders({ body, accountId, headers = {} }) {
 async function requestLocalAgent({ path, method, body, timeoutMs, accountId }) {
   const port = 8787;
   return await new Promise((resolve, reject) => {
-    const req = httpRequest({
+    const req = httpRequest({ // NOSONAR ssrf: destination is the fixed loopback agent (127.0.0.1:8787); path is a canonical constant from authorizedPath(), never raw req.url
       hostname: "127.0.0.1",
       port,
       path,
@@ -204,7 +236,7 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         fn(value);
       };
 
-      const upstream = httpRequest({
+      const upstream = httpRequest({ // NOSONAR ssrf: destination is the fixed loopback agent (127.0.0.1:8787); path is a canonical constant from authorizedPath(), never raw req.url
         hostname,
         port,
         path,
@@ -221,6 +253,7 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         };
         if (up.headers["x-accel-buffering"]) out["x-accel-buffering"] = up.headers["x-accel-buffering"];
         if (up.headers["x-request-id"]) out["x-request-id"] = up.headers["x-request-id"];
+        if (up.headers["www-authenticate"]) out["www-authenticate"] = up.headers["www-authenticate"];
         if (!res.headersSent && !res.writableEnded && !res.destroyed) {
           // No content-length: an event stream has no known size. The upstream
           // status (including 4xx) is forwarded unchanged, never rewritten.
@@ -340,6 +373,48 @@ export function createOwnerGateway({
       const method = req.method ?? "";
       const path = authorizedPath(method, req.url ?? "/");
       if (path === null) return respond(res, 404, { error: "not_found" });
+
+      if (RESOURCE_METADATA_PATHS.has(path)) {
+        const result = await requestAgent({
+          path,
+          method,
+          timeoutMs: 10_000,
+        });
+        res.writeHead(result.status, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": result.data.length,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(result.data);
+        return;
+      }
+
+      if (path === MCP_PATH) {
+        const origin = req.headers.origin;
+        if (origin !== undefined && origin !== config.portalOrigin && origin !== config.publicOrigin) {
+          return respond(res, 403, { error: "origin_not_allowed" });
+        }
+        const body = method === "POST" ? await collectBody(req, ASK_MAX_BODY) : undefined;
+        if (body === null) return respond(res, 413, { error: "request_too_large" });
+        if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          return respond(res, 415, { error: "json_required" });
+        }
+        const forward = {};
+        for (const name of MCP_FORWARD_HEADERS) {
+          if (typeof req.headers[name] === "string") forward[name] = req.headers[name];
+        }
+        await requestAgentStream({
+          path: MCP_PATH,
+          method,
+          body,
+          timeoutMs: ASK_IDLE_TIMEOUT_MS,
+          headers: forward,
+          res,
+        });
+        return;
+      }
+
       const bearer = req.headers.authorization ?? "";
       if (!SESSION.test(bearer)) return respond(res, 401, { error: "authentication_required" });
       const auth = await authenticate(bearer);

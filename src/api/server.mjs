@@ -16,6 +16,8 @@ import { createServer } from "node:http";
 import { API_ERROR, API_LIMITS, ApiError, DEFAULT_API_HOST, DEFAULT_API_PORT, apiErrorRecord } from "./contracts.mjs";
 import { createApiController } from "./controller.mjs";
 import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
+import { loadMcpConfig } from "../mcp/config.mjs";
+import { createMcpService } from "../mcp/server.mjs";
 import { formatListenAddress, normalizeApiHost, normalizeApiPort } from "./policy.mjs";
 import { createApiRouter } from "./router.mjs";
 
@@ -85,6 +87,15 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {number} [options.askHeartbeatMs]
  * @param {number} [options.askIdempotencyWindowMs]
  * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
+ * @param {object} [options.mcp] prebuilt MCP service (tests/composition)
+ * @param {object} [options.mcpConfig] `loadMcpConfig()` result
+ * @param {Function} [options.mcpAuthenticate] bearer verifier seam
+ * @param {Function} [options.mcpFetch] Cloud Auth/JWKS fetch seam
+ * @param {Function} [options.mcpVerifySession] Cloud session verifier seam
+ * @param {Function} [options.mcpVerifyServiceCredential] service credential verifier seam
+ * @param {Function} [options.mcpAuthorizeAccount] account authorization seam
+ * @param {number} [options.mcpPageSize] tools/list page size (tests/diagnostics)
+ * @param {number} [options.mcpToolTimeoutMs] ask completion wait bound
  */
 export function createManagementApi(options = {}) {
   const host = normalizeApiHost(options.host ?? DEFAULT_API_HOST);
@@ -120,6 +131,22 @@ export function createManagementApi(options = {}) {
     typeof options.askRequireAccountHeader === "boolean"
       ? options.askRequireAccountHeader
       : options.askAccountId === undefined;
+  const mcpConfig = options.mcpConfig ?? loadMcpConfig(options.env ?? process.env);
+  const mcp =
+    options.mcp ??
+    createMcpService({
+      ask,
+      config: mcpConfig,
+      authenticate: options.mcpAuthenticate,
+      fetchImpl: options.mcpFetch,
+      verifySession: options.mcpVerifySession,
+      verifyServiceCredential: options.mcpVerifyServiceCredential,
+      authorizeAccount: options.mcpAuthorizeAccount,
+      now: options.now,
+      pageSize: options.mcpPageSize,
+      toolTimeoutMs: options.mcpToolTimeoutMs,
+      logger,
+    });
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
     getRunDelivery: typeof delivering?.getRunDelivery === "function"
@@ -161,6 +188,16 @@ export function createManagementApi(options = {}) {
       status = result.status;
       route = result.route ?? route;
       if (res.writableEnded || res.destroyed) return;
+      if (result.empty) {
+        res.writeHead(result.status, {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-request-id": requestId,
+          ...result.headers,
+        });
+        res.end();
+        return;
+      }
       const payload = JSON.stringify(result.body);
       res.writeHead(result.status, {
         "content-type": "application/json; charset=utf-8",
@@ -243,6 +280,35 @@ export function createManagementApi(options = {}) {
 
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const query = Object.fromEntries(url.searchParams.entries());
+      const mcpPath = url.pathname === "/mcp" || url.pathname === "/mcp/";
+      const metadataPath =
+        url.pathname === "/.well-known/oauth-protected-resource" ||
+        url.pathname === "/.well-known/oauth-protected-resource/mcp";
+      if (mcpPath || metadataPath) {
+        const maxBodyBytes = ASK_LIMITS.maxPromptBytes + 8 * 1024;
+        let body;
+        try {
+          body = req.method === "POST" ? await readJsonBody(req, maxBodyBytes) : undefined;
+        } catch (error) {
+          if (error instanceof ApiError && error.code === API_ERROR.INVALID_REQUEST) {
+            write({
+              status: 400,
+              route: mcpPath ? "mcp" : "mcp.resource_metadata",
+              body: { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+            });
+            return;
+          }
+          throw error;
+        }
+        const result = await mcp.handleHttp({
+          method: req.method,
+          pathname: url.pathname,
+          headers: req.headers,
+          body,
+        });
+        write({ ...result, route: mcpPath ? "mcp" : "mcp.resource_metadata" });
+        return;
+      }
       // An Ask prompt may be up to 128KB; the JSON envelope needs a little
       // headroom. Every other control route keeps the small management limit.
       const askCreatePath = url.pathname === "/v1/ask" || url.pathname === "/v1/ask/";
@@ -365,5 +431,6 @@ export function createManagementApi(options = {}) {
     },
     router,
     controller,
+    mcp,
   };
 }

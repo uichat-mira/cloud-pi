@@ -49,3 +49,12 @@ export { createApiController } from "./controller.mjs";
 export { createApiRouter, mapApiError } from "./router.mjs";
 export { toDeliveryView, toReportView, toRunView, toScheduleView, toSourceView, toTriggerView } from "./views.mjs";
 export { createManagementApi } from "./server.mjs";
+export { MCP_RESOURCE_METADATA_PATH, MCP_RESOURCE_PATH, createMcpService } from "../mcp/server.mjs";
+export { MCP_PROTOCOL_VERSION, MCP_SCOPE, MCP_SERVICE_ID, loadMcpConfig } from "../mcp/config.mjs";
+export {
+  MCP_CAPABILITIES,
+  MCP_TOOL_DEFINITIONS,
+  MCP_TOOL_GOVERNANCE,
+  MCP_TOOL_NAMES,
+  buildMcpServiceDeclaration,
+} from "../mcp/declaration.mjs";
