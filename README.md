@@ -19,6 +19,7 @@
 | [docs/product-design.md](docs/product-design.md) | **产品目标、已确认用户决定与 V1 范围** |
 | [docs/architecture.md](docs/architecture.md) | 技术边界、候选模块划分、内部服务信任模型 |
 | [docs/architecture/ask-sse-v1.md](docs/architecture/ask-sse-v1.md) | **Ask + SSE v1 契约**：端点、事件协议、续传/取消、账号隔离与配额（不代表已实现） |
+| [docs/architecture/conversation-and-memory-v1.md](docs/architecture/conversation-and-memory-v1.md) | **多轮会话 + 跨会话记忆 + 实例短票契约（B0 评审候选，不代表已实现）** |
 | [docs/engineering/p0-mcp-poc.md](docs/engineering/p0-mcp-poc.md) | **只读 Pi SDK → Guanlan MCP** 的最小 POC 及验收清单 |
 | [docs/engineering/agt-027-live-runtime.md](docs/engineering/agt-027-live-runtime.md) | **真实模型 Agent Runtime**：配置、命令、AGT-028 接口契约与安全边界 |
 | [docs/engineering/agt-027-live-evidence.md](docs/engineering/agt-027-live-evidence.md) | AGT-027 真实模型/真实工具的脱敏调用证据 |
@@ -61,3 +62,4 @@ npm run test:agent          # 确定性回归，不需要 Key
 该入口只负责工程施工，不是 Cloud Agent 产品自身的运行时。
 
 本仓库遵守 [Mira Organization AGENTS](https://github.com/uichat-mira/.github/blob/main/AGENTS.md) 和 [环境分支规范](https://github.com/uichat-mira/.github/blob/main/docs/engineering/environment-model.md)。当前 main 仅保留初始引导，开发集成以 dev 为目标；任何生产部署均应另行评审并走正式环境晋级。
+
