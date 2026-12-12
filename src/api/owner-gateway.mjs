@@ -33,6 +33,10 @@ import {
 } from "../mira/oauth.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
 import { createWindowRateLimiter } from "./rate-limit.mjs";
+import { createWebStaticService } from "./web-static.mjs";
+import { WEB_CONTENT_SECURITY_POLICY } from "./web-policy.mjs";
+
+export { WEB_CONTENT_SECURITY_POLICY };
 
 const SESSION = /^Bearer mcs_v1\.[A-Za-z0-9._-]{12,1024}$/;
 const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
@@ -56,20 +60,10 @@ const AUTH_ORIGIN = "http://127.0.0.1:8788";
 const AGENT_ORIGIN = "http://127.0.0.1:8787";
 const DEFAULT_PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const MCP_PATH = "/mcp";
-// The gateway owns the browser-facing policy. The login page needs one inline
-// script and one inline stylesheet, so those are allowed from self and inline;
-// everything else stays closed. Upstream CSP headers are never copied through.
-export const WEB_CONTENT_SECURITY_POLICY = [
-  "default-src 'none'",
-  "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'",
-  "connect-src 'self'",
-  "img-src 'self' data:",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
 const WEB_GET_PATHS = new Set(["/"]);
+// API-shaped paths are never answered from the static build; they keep their
+// existing gateway behavior (auth, OAuth, manifest/registration, MCP).
+const STATIC_EXCLUDED_PREFIXES = Object.freeze(["/v1", "/oauth", "/mcp", "/.well-known", "/mira"]);
 const PUBLIC_APPLICATION_GET_PATHS = new Set([MIRA_APPLICATION_MANIFEST_PATH]);
 const PUBLIC_APPLICATION_POST_PATHS = new Set([MIRA_REGISTRATION_VERIFY_PATH]);
 const OAUTH_GET_PATHS = new Set([OAUTH_START_PATH, OAUTH_CALLBACK_PATH, OAUTH_SESSION_PATH]);
@@ -379,6 +373,13 @@ function isAskPath(path) {
   return path === "/v1/ask" || path.startsWith("/v1/ask/");
 }
 
+function isStaticCandidate(pathname) {
+  if (pathname === MIRA_REGISTRATION_VERIFY_PATH) return false;
+  return !STATIC_EXCLUDED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
 /**
  * Routes that may be used by the native instance-ticket client and the Web
  * browser-session client. Single-turn `POST /v1/ask` deliberately stays on the
@@ -539,9 +540,11 @@ export function createStreamingAgentProxy({ hostname = "127.0.0.1", port = 8787 
         const out = {
           "content-type": forwardedContentType(up.headers["content-type"]),
           "cache-control": "no-store",
+          // Never buffer or compress a streamed response, regardless of what an
+          // upstream (or a misconfigured proxy) advertises.
+          "x-accel-buffering": "no",
           "x-content-type-options": "nosniff",
         };
-        if (up.headers["x-accel-buffering"]) out["x-accel-buffering"] = up.headers["x-accel-buffering"];
         if (up.headers["x-request-id"]) out["x-request-id"] = up.headers["x-request-id"];
         if (up.headers["www-authenticate"]) out["www-authenticate"] = up.headers["www-authenticate"];
         if (!res.headersSent && !res.writableEnded && !res.destroyed) {
@@ -631,11 +634,13 @@ export function createOwnerGateway({
   authorize,
   requestAgent = requestLocalAgent,
   requestAgentStream = createStreamingAgentProxy(),
+  webRoot = null,
   now = () => Date.now(),
   publicRateLimit = DEFAULT_PUBLIC_RATE_LIMIT,
   oauthRateLimit = DEFAULT_OAUTH_RATE_LIMIT,
 } = {}) {
   if (!config) throw new TypeError("config required");
+  const webStatic = webRoot ? createWebStaticService({ root: webRoot }) : null;
   const authCache = new Map();
   const cacheKey = (bearer) => createHash("sha256").update(bearer).digest("hex");
   // The public application surface has its own admission budget, separate from
@@ -671,6 +676,18 @@ export function createOwnerGateway({
   async function handle(req, res) {
     try {
       const method = req.method ?? "";
+      if (webStatic && (method === "GET" || method === "HEAD")) {
+        let pathname = null;
+        try {
+          pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        } catch {
+          pathname = null;
+        }
+        if (pathname !== null && isStaticCandidate(pathname)) {
+          await webStatic.serve(req, res);
+          return;
+        }
+      }
       const path = authorizedPath(method, req.url ?? "/");
       if (path === null) return respond(res, 404, { error: "not_found" });
 
@@ -953,7 +970,13 @@ export function createOwnerGateway({
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const config = loadOwnerGatewayConfig();
-  const gateway = createOwnerGateway({ config });
+  // The image copies the Vite build to /app/web/dist; an explicit empty
+  // CLOUD_AGENT_WEB_ROOT disables static serving for a backend-only run.
+  const defaultWebRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
+  const webRoot = "CLOUD_AGENT_WEB_ROOT" in process.env
+    ? process.env.CLOUD_AGENT_WEB_ROOT
+    : defaultWebRoot;
+  const gateway = createOwnerGateway({ config, webRoot: webRoot || null });
   await gateway.start();
   process.stdout.write(JSON.stringify({ event: "owner_gateway_started", port: config.port }) + "\n");
   for (const signal of ["SIGINT", "SIGTERM"]) {

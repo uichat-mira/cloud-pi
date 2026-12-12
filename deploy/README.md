@@ -150,3 +150,85 @@ Use `caddy validate --config /etc/caddy/Caddyfile` before reloading.
 401 when unauthenticated, 403 for another Cloud Account or wrong mutation
 Origin, and 503 when Cloud Auth/Agent is down are correct results; 200 alone
 is not proof of a whole research job.
+
+## `pi.6260381.xyz` same-origin Web + API site
+
+The image now contains the Vite Web client at `/app/web/dist`, and the owner
+gateway serves it from the same origin as `/v1/*` and `/oauth/*`. The site
+Caddy block below is the reference for the server-side configuration; it is
+**not** applied by `deploy/ci-release.sh`, which only reads/writes
+`/opt/cloud-pi` and never edits Cloud Auth's Caddy site.
+
+```caddy
+pi.6260381.xyz {
+	# Ask SSE: frame-by-frame, never buffered or compressed.
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8793 {
+			flush_interval -1
+		}
+	}
+	handle /mcp* {
+		reverse_proxy 127.0.0.1:8793 {
+			flush_interval -1
+		}
+	}
+	handle /oauth/* {
+		reverse_proxy 127.0.0.1:8793
+	}
+	handle /.well-known/* {
+		reverse_proxy 127.0.0.1:8793
+	}
+	handle /mira/* {
+		reverse_proxy 127.0.0.1:8793
+	}
+	# Web client, hashed assets and SPA fallback. Compression is scoped to
+	# these static responses only; the API/SSE handlers above must stay bare.
+	handle {
+		encode gzip zstd
+		reverse_proxy 127.0.0.1:8793
+	}
+}
+```
+
+- Never add a `reverse_proxy 127.0.0.1:8787` route: the unauthenticated
+  management API stays loopback-only.
+- Do not add `encode` to the `/v1/*` or `/mcp*` handlers. Setting
+  `Cache-Control: no-store`, `X-Accel-Buffering: no` and omitting
+  `Content-Encoding` is owned by the gateway; Caddy must not undo it.
+- Validate with `caddy validate --config /etc/caddy/Caddyfile` and reload
+  explicitly. This card does **not** change the live Caddy configuration.
+
+### Deployment acceptance (unverified in AGT-122)
+
+The repository change can be validated locally, but the following items need
+the separately authorized production deployment. They are **not verified** by
+this work item; run them after deployment and attach the raw output.
+
+```sh
+# 1. SPA deep link: 200 HTML, no-store.
+curl -sS -D - -o /dev/null https://pi.6260381.xyz/c/c-20261212T000000-abc123
+# expect: HTTP/2 200, Content-Type: text/html, Cache-Control: no-store
+
+# 2. Hashed asset: immutable long cache.
+curl -sS -D - -o /dev/null https://pi.6260381.xyz/assets/<hashed-file>.js
+# expect: Cache-Control: public, max-age=31536000, immutable
+
+# 3. SSE: first frame within 1-3s, continuous output, no Content-Encoding.
+curl -N -D /tmp/ask-headers.txt \
+  -H "Authorization: Bearer <active-session>" \
+  -H "Accept: text/event-stream" \
+  "https://pi.6260381.xyz/v1/ask/<runId>/events"
+# expect: transfer starts immediately, frames keep arriving, headers have
+# Cache-Control: no-store and X-Accel-Buffering: no, and NO Content-Encoding.
+grep -i content-encoding /tmp/ask-headers.txt && echo "FAIL: compressed" || echo "OK: uncompressed"
+
+# 4. Browser: first tokens render progressively; refreshing mid-answer never
+#    shows the whole answer appearing at once. Capture screenshots/video.
+
+# 5. Rollback drill: load the previous image, change only CLOUD_PI_IMAGE, then
+#    docker compose -f deploy/compose.yaml up -d --no-build --pull never
+#    Confirm Web, /v1/health and the data directory still work.
+```
+
+`docker ps`/container health or a single 200 is **not** evidence for the SSE,
+first-paint or rollback criteria.

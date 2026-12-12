@@ -3,4 +3,8 @@
 !package-lock.json
 !src/
 !src/**
+!web/
+!web/**
 !Dockerfile
+web/node_modules
+web/dist
