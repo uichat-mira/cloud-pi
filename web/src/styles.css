@@ -540,6 +540,49 @@ button.full {
   flex-wrap: wrap;
 }
 
+.app-footer {
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+  padding: 0.7rem 1.15rem;
+}
+
+.footer-webclip {
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.footer-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.footer-help {
+  flex-basis: 100%;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.footer-help summary {
+  cursor: pointer;
+  color: #8fc2ff;
+}
+
+.footer-help ol {
+  margin: 0.45rem 0;
+  padding-left: 1.3rem;
+}
+
+.footer-help p {
+  margin: 0.3rem 0 0;
+  max-width: 760px;
+  line-height: 1.5;
+}
+
 @media (max-width: 760px) {
   .workspace {
     grid-template-columns: 1fr;

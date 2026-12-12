@@ -27,6 +27,7 @@
     "test:web": "node --test \"tests/agt-118-*.test.mjs\"",
     "test:web-client": "node --test \"tests/agt-119-*.test.mjs\"",
     "test:web-memory": "node --test \"tests/agt-120-*.test.mjs\"",
+    "test:webclip": "node --test \"tests/agt-121-*.test.mjs\"",
     "conversation:demo": "node scripts/agt-117/conversation-memory-demo.mjs",
     "api:smoke": "node scripts/agt-034/api-smoke.mjs",
     "test:targets": "node --test \"tests/agt-035-*.test.mjs\"",
