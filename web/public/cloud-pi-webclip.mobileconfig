@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.webClip.managed</string>
+			<key>PayloadIdentifier</key>
+			<string>xyz.6260381.pi.webclip.icon</string>
+			<key>PayloadUUID</key>
+			<string>0f2b7c1e-8a4d-4c6b-9e21-3a5d7f9b1c02</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadDisplayName</key>
+			<string>云 Pi 主屏图标</string>
+			<key>Label</key>
+			<string>云 Pi</string>
+			<key>URL</key>
+			<string>https://pi.6260381.xyz/</string>
+			<key>IsRemovable</key>
+			<true/>
+			<key>FullScreen</key>
+			<true/>
+			<key>Icon</key>
+			<data>iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAABpElEQVR42u3asREAIAgEQTqyRqs21AbMlfllrgLYkBpzSdfKCgSH4BAcgkNwCA7BITgEh+CQ4BAcgkNwCA7BITgEh+AQHBIcgkNwCA7BITgEh+AQHIJDgkNwCA7BITgEh+AQHIJDcAgOCQ7BITgEh+AQHIJDcAgOwfG8HTxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcc/Z59flt39/PDAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHDAAQcccMABBxxwwAEHHHCk4BAcgkNwCA7BITgkOASH4BAcgkNwCA7BITgEh+CQ4BAcgkNwCA7BITgEh+AQHBIcgkNwCA7BITgEh+AQHIJDgkNwCA7BITgEh+AQHIJDcCi4Axb34K/kCkzPAAAAAElFTkSuQmCC</data>
+		</dict>
+	</array>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadIdentifier</key>
+	<string>xyz.6260381.pi.webclip</string>
+	<key>PayloadUUID</key>
+	<string>0f2b7c1e-8a4d-4c6b-9e21-3a5d7f9b1c01</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadDisplayName</key>
+	<string>云 Pi 主屏入口</string>
+	<key>PayloadOrganization</key>
+	<string>Mira</string>
+	<key>PayloadDescription</key>
+	<string>把「云 Pi」网页以图标形式添加到 iOS 主屏。本描述文件仅创建快捷图标，不包含账号、密码或登录凭证，也不改变系统安全设置。安装后打开图标仍需使用 Mira ID 登录，可随时删除本描述文件移除图标。</string>
+	<key>IsRemovable</key>
+	<true/>
+</dict>
+</plist>
