@@ -44,9 +44,30 @@ export const MIRA_OAUTH_LOGOUT_PATH = "/v1/oauth/application-session/logout";
 export const DEFAULT_AUTH_PUBLIC_ORIGIN = "https://cloud-auth.tomzlab.cn";
 
 export const OAUTH_SESSION_COOKIE = "cloud_pi_session";
+/** Readable by same-origin JS for the double-submit CSRF check; never a credential. */
+export const OAUTH_CSRF_COOKIE = "cloud_pi_csrf";
 export const OAUTH_PENDING_TTL_MS = 10 * 60_000;
 export const OAUTH_MAX_TOKEN_TTL_SECONDS = 3600;
+/**
+ * The local browser session slides on activity but can never exceed the Mira ID
+ * application session that backs it. The token TTL is the effective absolute cap
+ * (≤ {@link OAUTH_MAX_TOKEN_TTL_SECONDS}); the idle window below is what slides.
+ */
+export const OAUTH_SESSION_IDLE_TTL_MS = 30 * 60_000;
 export const OAUTH_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const OAUTH_CSRF_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** Failure codes the browser login page can render; everything else stays opaque. */
+export const OAUTH_LOGIN_ERROR_CODES = Object.freeze(new Set([
+  "authorization_denied",
+  "invalid_request",
+  "invalid_token",
+  "oauth_exchange_failed",
+  "oauth_unavailable",
+]));
+export const OAUTH_CLEARED_SESSION_COOKIE =
+  `${OAUTH_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+export const OAUTH_CLEARED_CSRF_COOKIE =
+  `${OAUTH_CSRF_COOKIE}=; Path=/; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 const OAUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const TOKEN_PREFIX = "mas_v1.";
 const MAX_CODE_LENGTH = 4096;
@@ -125,11 +146,19 @@ function sessionCookie(sessionId, maxAgeSeconds) {
   return `${OAUTH_SESSION_COOKIE}=${sessionId}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
 
-function clearedSessionCookie() {
-  return `${OAUTH_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+function csrfCookie(token, maxAgeSeconds) {
+  return `${OAUTH_CSRF_COOKIE}=${token}; Path=/; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
 
-function readCookie(header, name) {
+function clearedSessionCookie() {
+  return OAUTH_CLEARED_SESSION_COOKIE;
+}
+
+function clearedCsrfCookie() {
+  return OAUTH_CLEARED_CSRF_COOKIE;
+}
+
+export function readCookie(header, name) {
   const raw = Array.isArray(header) ? header.join(";") : header;
   if (typeof raw !== "string") return null;
   for (const part of raw.split(";")) {
@@ -142,6 +171,10 @@ function readCookie(header, name) {
 
 function validQueryValue(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_QUERY_VALUE_LENGTH;
+}
+
+function wantsHtml(accept) {
+  return typeof accept === "string" && /(?:^|,)\s*text\/html\b/i.test(accept);
 }
 
 function tokenError() {
@@ -202,10 +235,7 @@ export function createMiraOAuthService({
           }
         } else if (name.startsWith("session-")) {
           const session = JSON.parse(await readFile(file, "utf8"));
-          const expiresAtMs = Date.parse(session?.expiresAt);
-          if (!Number.isFinite(expiresAtMs) || expiresAtMs <= clock) {
-            await rm(file, { force: true });
-          }
+          if (sessionExpired(session, clock)) await rm(file, { force: true });
         }
       } catch {
         await rm(file, { force: true }).catch(() => {});
@@ -230,7 +260,29 @@ export function createMiraOAuthService({
     }
   }
 
-  async function readSession(sessionId) {
+  function sessionIdleExpired(session, clock) {
+    const lastSeenAt = Number.isFinite(session?.lastSeenAt)
+      ? session.lastSeenAt
+      : Number.isFinite(session?.createdAt)
+        ? session.createdAt
+        : clock;
+    // Sliding inactivity window; the token expiry remains the hard cap.
+    return clock - lastSeenAt > OAUTH_SESSION_IDLE_TTL_MS;
+  }
+
+  function sessionExpired(session, clock) {
+    if (!session) return true;
+    const expiresAtMs = Date.parse(session.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= clock) return true;
+    return sessionIdleExpired(session, clock);
+  }
+
+  /**
+   * Read a local browser session. `touch` records activity, which slides the
+   * inactivity window without ever extending past the Mira ID token expiry.
+   * `allowIdle` lets logout still revoke a token whose local idle window lapsed.
+   */
+  async function readSession(sessionId, { touch = false, allowIdle = false } = {}) {
     if (!OAUTH_SESSION_ID_PATTERN.test(sessionId ?? "")) return null;
     let session;
     try {
@@ -239,18 +291,29 @@ export function createMiraOAuthService({
       return null;
     }
     if (!session || typeof session.accessToken !== "string") return null;
+    const clock = nowMs();
     const expiresAtMs = Date.parse(session.expiresAt);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs()) {
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= clock) {
       await rm(sessionFile(sessionId), { force: true }).catch(() => {});
       return null;
+    }
+    const idle = sessionIdleExpired(session, clock);
+    if (idle && !allowIdle) {
+      await rm(sessionFile(sessionId), { force: true }).catch(() => {});
+      return null;
+    }
+    if (touch && !idle) {
+      const next = { ...session, lastSeenAt: clock };
+      await writeJsonFile(sessionFile(sessionId), next).catch(() => {});
+      return next;
     }
     return session;
   }
 
-  async function sessionFromRequest(headers) {
+  async function sessionFromRequest(headers, options) {
     const sessionId = readCookie(headers?.cookie, OAUTH_SESSION_COOKIE);
     if (!sessionId) return { sessionId: null, session: null };
-    return { sessionId, session: await readSession(sessionId) };
+    return { sessionId, session: await readSession(sessionId, options) };
   }
 
   async function exchangeCode(pending, code) {
@@ -434,41 +497,61 @@ export function createMiraOAuthService({
     if (remainingSeconds < 1) return tokenError();
 
     const sessionId = randomValue(random);
+    const csrfToken = randomValue(random);
     await writeJsonFile(sessionFile(sessionId), {
       ...exchanged.session,
       sessionId,
+      csrfToken,
       createdAt: clock,
+      lastSeenAt: clock,
     });
     logger.info?.("oauth: login established");
     return redirectResult("/", {
-      "set-cookie": sessionCookie(sessionId, remainingSeconds),
+      "set-cookie": [
+        sessionCookie(sessionId, remainingSeconds),
+        csrfCookie(csrfToken, remainingSeconds),
+      ],
     });
   }
 
+  function clearedCookies() {
+    return [clearedSessionCookie(), clearedCsrfCookie()];
+  }
+
   async function handleSession(headers) {
-    const { sessionId, session } = await sessionFromRequest(headers);
+    const { sessionId, session } = await sessionFromRequest(headers, { touch: true });
     if (!session) {
       return jsonResult(
         401,
         { error: "authentication_required" },
-        sessionId ? { "set-cookie": clearedSessionCookie() } : {},
+        sessionId ? { "set-cookie": clearedCookies() } : {},
       );
     }
     const confirmed = await confirmApplicationSession(session);
     if (!confirmed.ok) {
       if (confirmed.failure === "unavailable") return jsonResult(503, { error: "oauth_unavailable" });
       await rm(sessionFile(sessionId), { force: true }).catch(() => {});
-      return jsonResult(401, { error: "authentication_required" }, { "set-cookie": clearedSessionCookie() });
+      return jsonResult(401, { error: "authentication_required" }, { "set-cookie": clearedCookies() });
     }
-    return jsonResult(200, {
-      subject: session.subject,
-      appId: session.appId,
-      expiresAt: session.expiresAt,
-    });
+    const remainingSeconds = Math.max(1, Math.floor((Date.parse(session.expiresAt) - nowMs()) / 1000));
+    const cookies = [sessionCookie(sessionId, remainingSeconds)];
+    if (typeof session.csrfToken === "string" && OAUTH_CSRF_TOKEN_PATTERN.test(session.csrfToken)) {
+      cookies.push(csrfCookie(session.csrfToken, remainingSeconds));
+    }
+    return jsonResult(
+      200,
+      {
+        subject: session.subject,
+        appId: session.appId,
+        expiresAt: session.expiresAt,
+      },
+      // Sliding renewal: the absolute cap is still the Mira ID token expiry.
+      { "set-cookie": cookies },
+    );
   }
 
   async function handleLogout(headers) {
-    const { sessionId, session } = await sessionFromRequest(headers);
+    const { sessionId, session } = await sessionFromRequest(headers, { allowIdle: true });
     // A cookie value is caller-controlled; only a well-formed session id may
     // name a file under the OAuth state directory.
     if (sessionId && OAUTH_SESSION_ID_PATTERN.test(sessionId)) {
@@ -479,8 +562,23 @@ export function createMiraOAuthService({
     return {
       status: 204,
       empty: true,
-      headers: { "set-cookie": clearedSessionCookie(), "cache-control": "no-store" },
+      headers: { "set-cookie": clearedCookies(), "cache-control": "no-store" },
     };
+  }
+
+  /**
+   * Resolve the same-origin browser session for a business API request. Only a
+   * server-side session id is trusted; the subject captured at login is the sole
+   * account source. Remote re-confirmation is deliberately not on this hot path
+   * (see the logout/expiry contract) — the local session is invalidated by its
+   * idle window or by the Mira ID token expiry.
+   */
+  async function resolveBrowserSession(headers) {
+    const sessionId = readCookie(headers?.cookie, OAUTH_SESSION_COOKIE);
+    if (!sessionId) return { ok: false };
+    const session = await readSession(sessionId, { touch: true });
+    if (!session) return { ok: false };
+    return { ok: true, accountId: session.subject, sessionId, expiresAt: session.expiresAt };
   }
 
   async function handleHttp({ method, pathname, query = {}, headers = {} } = {}) {
@@ -496,7 +594,15 @@ export function createMiraOAuthService({
     }
     if (pathname === OAUTH_CALLBACK_PATH) {
       if (upper !== "GET") return methodNotAllowed("GET");
-      return await handleCallback(query);
+      const result = await handleCallback(query);
+      // A browser navigation that fails lands back on the login page with a
+      // stable reason code. Non-browser callers keep the JSON error contract.
+      if (result.status >= 400 && wantsHtml(headers?.accept)) {
+        const code = typeof result.body?.error === "string" ? result.body.error : "login_failed";
+        const safe = OAUTH_LOGIN_ERROR_CODES.has(code) ? code : "login_failed";
+        return redirectResult(`/?login_error=${safe}`);
+      }
+      return result;
     }
     if (pathname === OAUTH_SESSION_PATH) {
       if (upper !== "GET") return methodNotAllowed("GET");
@@ -511,6 +617,7 @@ export function createMiraOAuthService({
 
   return {
     handleHttp,
+    resolveBrowserSession,
     directory,
     redirectUri,
     clientId,

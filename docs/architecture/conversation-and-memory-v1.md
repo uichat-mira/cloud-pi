@@ -233,9 +233,16 @@
 
 ---
 
-## 5. 鉴权：Mira ID 实例短票
+## 5. 鉴权：实例短票与同源浏览器会话
 
-- 本文全部端点（含对话 run 复用的 `/v1/ask/:runId*` 读取/订阅/取消）**只接受 Mira ID 实例短票**（EdDSA JWS）。拒绝裸 Cloud Session（`mcs_v1…`）、拒绝其他 audience 的票。单轮 `POST /v1/ask` 保持 Ask v1 的既有入口不变。
+本文端点有两类客户端身份，二者都以 Mira ID `sub` 为唯一账号来源，**不引入 Cloud Session，也不建立第二套身份**：
+
+1. **Mira ID 实例短票**（EdDSA JWS，原生端）：`issuer = mira:cloud-auth`、`app_id` 为本实例、`service_id = conversation`、`aud`/`resource = <origin>/v1`、`scope` 含 `conversation`。见下文。
+2. **同源浏览器会话**（Web，AGT-118）：由 AGT-116 应用 OAuth（授权码 + PKCE）登录后，服务端把已验证的 `mas_v1` 应用会话换成 `cloud_pi_session` Cookie（`HttpOnly; Secure; SameSite=Lax; Path=/`，服务端随机 id，滑动续期且以 Mira ID 令牌到期为绝对上限）。`accountId` 只取会话记录里的 `sub`；`mas_v1` 与任何令牌都不进入前端 JS、URL 或 localStorage。写操作（`POST/PATCH/DELETE`）还必须通过精确 `Origin` 与双提交 CSRF（可读 Cookie `cloud_pi_csrf` + `x-csrf-token`）；失败即拒绝且无副作用。登出删除本地会话并尽力撤销 Cloud Auth 应用会话。
+
+两类身份与 loopback 管理面（owner）共存且不互相提权：浏览器会话不能访问 owner 管理路由，实例短票不能被当作浏览器会话。裸 Cloud Session（`mcs_v1…`）与任何错误 ticket 仍被拒绝；单轮 `POST /v1/ask` 保持 Ask v1 的既有入口不变。
+
+- 以下校验适用于实例短票（服务端仍实现）：
 - 服务声明（manifest assistant 可见）：`serviceId = conversation`、`resource = <public origin>/v1`、`scope = conversation`、`endpoint = <public origin>/v1/conversations`、`targets = ["mobile"]`。MCP `ask` 保持 `serviceId = ask`、`resource = <origin>/mcp`，两套 audience 不重叠。
 - 校验项（缺一不可）：`issuer = mira:cloud-auth`、`app_id = cloud-pi-6260381`（实例登记的 APP_ID）、`service_id = conversation`、`aud` 与 `resource` 精确等于 `<public origin>/v1`、`exp` / `nbf` 有效（允许 30s 时钟偏差）、`scope` 含 `conversation`、未知 claims 拒绝。
 - `accountId` **只**来自 `sub`；请求体或请求头中的账号字段（含 `x-cloud-account-id`）一律忽略。离线验签，JWKS 缓存；不要求在线 introspection。

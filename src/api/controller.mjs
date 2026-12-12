@@ -11,6 +11,7 @@
  * record (paths, transcript, environment) verbatim.
  */
 import { isValidAccountId } from "../ask/store.mjs";
+import { OAUTH_CSRF_COOKIE, readCookie } from "../mira/oauth.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 import { isInstanceTicketBearer } from "./instance-auth.mjs";
@@ -57,12 +58,63 @@ function resolveAskAccount(headers, { required }) {
   return value;
 }
 
+function unauthenticated(message) {
+  return new ApiError(API_ERROR.UNAUTHENTICATED, message);
+}
+
 /**
- * Conversation endpoints accept only a Mira ID instance ticket. The account is
- * `sub`; a Cloud Session bearer, a missing credential and any spoofed account
- * header are all rejected without revealing whether a resource exists.
+ * A write authenticated by the same-origin browser session must prove both its
+ * origin and its double-submit CSRF token. Legacy sessions issued before the
+ * CSRF cookie existed keep working (the browser cannot strip a domain cookie),
+ * but every new login sets one.
  */
-async function resolveConversationAccount(headers, instanceAuth) {
+function browserWriteAllowed(headers, publicOrigin) {
+  const origin = headers?.origin;
+  if (typeof origin !== "string" || origin !== publicOrigin) return false;
+  const cookieToken = readCookie(headers?.cookie, OAUTH_CSRF_COOKIE);
+  if (!cookieToken) return true;
+  const headerToken = headers?.["x-csrf-token"];
+  return typeof headerToken === "string" && headerToken === cookieToken;
+}
+
+/**
+ * Resolve a browser session cookie to its verified subject. Returns `null` when
+ * no browser session is configured or the cookie is absent/invalid; a present
+ * cookie that fails a write check is a hard 403 before any side effect.
+ */
+async function resolveBrowserAccount(headers, { browserSession, publicOrigin, write }) {
+  if (!browserSession || typeof browserSession.authenticate !== "function") return null;
+  const result = await browserSession.authenticate(headers);
+  if (!result?.ok) return null;
+  if (write && !browserWriteAllowed(headers, publicOrigin)) {
+    throw new ApiError(API_ERROR.FORBIDDEN, "origin or csrf token was rejected");
+  }
+  if (typeof result.accountId !== "string" || !isValidAccountId(result.accountId)) return null;
+  return result.accountId;
+}
+
+/**
+ * Shared authentication for conversation/memory and their ask run reads.
+ *
+ * Identity sources, in order: a Mira ID instance ticket (native client) and a
+ * same-origin browser session cookie (Web). A bare Cloud Session is rejected,
+ * an account header is ignored, and a missing credential is always 401.
+ */
+async function conversationAccount(headers, { instanceAuth, browserSession, publicOrigin, write }) {
+  const authorization = headers?.authorization;
+  if (authorization !== undefined) {
+    if (!isJwtBearer(headers)) {
+      throw unauthenticated("a valid Mira ID instance ticket or browser session is required");
+    }
+    return await resolveInstanceTicketAccount(headers, instanceAuth);
+  }
+  const browserAccount = await resolveBrowserAccount(headers, { browserSession, publicOrigin, write });
+  if (browserAccount) return browserAccount;
+  throw unauthenticated("a valid Mira ID instance ticket or browser session is required");
+}
+
+/** Conversation endpoints accept only a Mira ID instance ticket. */
+async function resolveInstanceTicketAccount(headers, instanceAuth) {
   if (!instanceAuth || typeof instanceAuth.authenticate !== "function") {
     throw new ApiError(API_ERROR.BUSY, INSTANCE_AUTH_UNAVAILABLE_MESSAGE);
   }
@@ -144,6 +196,8 @@ export function createApiController({
   requireAskAccountHeader = true,
   conversation = null,
   instanceAuth = null,
+  browserSession = null,
+  publicOrigin = "https://pi.6260381.xyz",
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
     throw new TypeError("createApiController requires a scheduler instance");
@@ -166,15 +220,21 @@ export function createApiController({
    * (trusted account header) or directly by the conversation client (instance
    * ticket). A ticket always wins and ignores the header.
    */
-  async function askAccountForRequest(headers) {
+  async function askAccountForRequest(headers, { write = false } = {}) {
     const authorization = headers?.authorization;
-    if (authorization !== undefined && instanceAuth) {
-      if (isJwtBearer(headers)) return await resolveConversationAccount(headers, instanceAuth);
+    if (authorization !== undefined) {
+      if (isJwtBearer(headers)) return await resolveInstanceTicketAccount(headers, instanceAuth);
       // A present but non-ticket bearer (for example a bare `mcs_v1` session) is
       // rejected instead of silently falling back to the gateway header.
       throw new ApiError(API_ERROR.UNAUTHENTICATED, "a valid Mira ID instance ticket is required");
     }
+    const browserAccount = await resolveBrowserAccount(headers, { browserSession, publicOrigin, write });
+    if (browserAccount) return browserAccount;
     return resolveAskAccount(headers, { required: requireAskAccountHeader });
+  }
+
+  function conversationAccountFor(headers, write) {
+    return conversationAccount(headers, { instanceAuth, browserSession, publicOrigin, write });
   }
 
   return {
@@ -388,58 +448,58 @@ export function createApiController({
     },
 
     async openAskEvents(runId, { method = "GET", headers = {}, body } = {}) {
-      const accountId = await askAccountForRequest(headers);
+      const accountId = await askAccountForRequest(headers, { write: String(method).toUpperCase() === "POST" });
       const since = resolveSince({ method, headers, body });
       return await requireAsk().openEvents(runId, { since, accountId });
     },
 
     async cancelAsk(runId, { headers = {} } = {}) {
-      const accountId = await askAccountForRequest(headers);
+      const accountId = await askAccountForRequest(headers, { write: true });
       return await requireAsk().cancel(runId, { accountId });
     },
 
     async createConversation(body, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().createConversation(body, { accountId });
     },
 
     async listConversations(query, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, false);
       return await requireConversation().listConversations(query, { accountId });
     },
 
     async getConversation(conversationId, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, false);
       return await requireConversation().getConversation(conversationId, { accountId });
     },
 
     async renameConversation(conversationId, body, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().renameConversation(conversationId, body, { accountId });
     },
 
     async deleteConversation(conversationId, query, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().deleteConversation(conversationId, query, { accountId });
     },
 
     async listConversationMessages(conversationId, query, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, false);
       return await requireConversation().listMessages(conversationId, query, { accountId });
     },
 
     async appendConversationMessage(conversationId, body, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().appendMessage(conversationId, body, { accountId });
     },
 
     async listMemory(query, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, false);
       return await requireConversation().listMemory(query, { accountId });
     },
 
     async deleteMemory(memoryId, { headers = {} } = {}) {
-      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().deleteMemory(memoryId, { accountId });
     },
 

@@ -21,10 +21,15 @@ import {
   MIRA_OAUTH_CLIENT_ID,
   OAUTH_CALLBACK_PATH,
   OAUTH_CALLBACK_QUERY_KEYS,
+  OAUTH_CLEARED_CSRF_COOKIE,
+  OAUTH_CLEARED_SESSION_COOKIE,
+  OAUTH_CSRF_COOKIE,
+  OAUTH_LOGIN_ERROR_CODES,
   OAUTH_LOGOUT_PATH,
   OAUTH_SESSION_COOKIE,
   OAUTH_SESSION_PATH,
   OAUTH_START_PATH,
+  readCookie,
 } from "../mira/oauth.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
 import { createWindowRateLimiter } from "./rate-limit.mjs";
@@ -34,6 +39,9 @@ const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
 // Frozen Ask run id (`docs/architecture/ask-sse-v1.md` §5); also the guard
 // that keeps `..` and separators from reaching the loopback API.
 const ASK_RUN_ID = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const CONVERSATION_ID = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const MEMORY_ID = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const INSTANCE_TICKET = /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_BODY = 16_384;
 const ASK_MAX_BODY = ASK_LIMITS.maxPromptBytes + 8 * 1024;
 const AUTH_CACHE_TTL_MS = 45_000;
@@ -48,6 +56,20 @@ const AUTH_ORIGIN = "http://127.0.0.1:8788";
 const AGENT_ORIGIN = "http://127.0.0.1:8787";
 const DEFAULT_PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const MCP_PATH = "/mcp";
+// The gateway owns the browser-facing policy. The login page needs one inline
+// script and one inline stylesheet, so those are allowed from self and inline;
+// everything else stays closed. Upstream CSP headers are never copied through.
+export const WEB_CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "connect-src 'self'",
+  "img-src 'self' data:",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+const WEB_GET_PATHS = new Set(["/"]);
 const PUBLIC_APPLICATION_GET_PATHS = new Set([MIRA_APPLICATION_MANIFEST_PATH]);
 const PUBLIC_APPLICATION_POST_PATHS = new Set([MIRA_REGISTRATION_VERIFY_PATH]);
 const OAUTH_GET_PATHS = new Set([OAUTH_START_PATH, OAUTH_CALLBACK_PATH, OAUTH_SESSION_PATH]);
@@ -132,18 +154,22 @@ const OAUTH_AUTHORIZE_QUERY_KEYS = new Set([
 // PKCE state/verifier challenge values are 32 random bytes in base64url.
 const OAUTH_PKCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
 const OAUTH_COOKIE_MAX_AGE = /^(?:0|[1-9][0-9]{0,3})$/;
-const OAUTH_CLEARED_COOKIE =
-  `${OAUTH_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+const OAUTH_LOGIN_ERROR_REDIRECT = /^\/\?login_error=([a-z_]{3,40})$/;
 
 /**
  * Allow only the exact redirect targets this gateway itself can produce:
- * the callback's canonical home page, and the fixed Mira ID authorize endpoint
- * carrying a complete, well-formed PKCE request. Everything else is rejected;
- * callers fall back to `/` instead of reflecting an arbitrary target.
+ * the callback's canonical home/error page, and the fixed Mira ID authorize
+ * endpoint carrying a complete, well-formed PKCE request. Everything else is
+ * rejected; callers fall back to `/` instead of reflecting an arbitrary target.
  */
 function safeOAuthLocation(raw, pathname, config) {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return null;
-  if (pathname === OAUTH_CALLBACK_PATH) return raw === "/" ? "/" : null;
+  if (pathname === OAUTH_CALLBACK_PATH) {
+    if (raw === "/") return "/";
+    const errorMatch = OAUTH_LOGIN_ERROR_REDIRECT.exec(raw);
+    if (errorMatch && OAUTH_LOGIN_ERROR_CODES.has(errorMatch[1])) return raw;
+    return null;
+  }
   if (pathname !== OAUTH_START_PATH) return null;
   let url;
   try {
@@ -179,7 +205,7 @@ function safeOAuthLocation(raw, pathname, config) {
 }
 
 /**
- * Rebuild the session cookie from a strict shape check. The session id is
+ * Rebuild session/CSRF cookies from a strict shape check. Their values are
  * always server-generated upstream; the gateway only accepts a 43-character
  * base64url value and never forwards an arbitrary `Set-Cookie` header. An
  * inbound client cookie is never echoed here, which also blocks session
@@ -187,18 +213,31 @@ function safeOAuthLocation(raw, pathname, config) {
  */
 function safeOAuthCookie(value) {
   if (typeof value !== "string") return null;
-  if (value === OAUTH_CLEARED_COOKIE) return OAUTH_CLEARED_COOKIE;
-  const prefix = `${OAUTH_SESSION_COOKIE}=`;
-  if (!value.startsWith(prefix)) return null;
-  const match = /^([A-Za-z0-9_-]{43}); Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=([0-9]+)$/
-    .exec(value.slice(prefix.length));
-  if (!match) return null;
-  const sessionId = match[1];
-  const maxAge = match[2];
-  if (!OAUTH_COOKIE_MAX_AGE.test(maxAge)) return null;
-  const seconds = Number(maxAge);
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) return null;
-  return `${OAUTH_SESSION_COOKIE}=${sessionId}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seconds}`;
+  if (value === OAUTH_CLEARED_SESSION_COOKIE) return OAUTH_CLEARED_SESSION_COOKIE;
+  if (value === OAUTH_CLEARED_CSRF_COOKIE) return OAUTH_CLEARED_CSRF_COOKIE;
+  const sessionPrefix = `${OAUTH_SESSION_COOKIE}=`;
+  if (value.startsWith(sessionPrefix)) {
+    const match = /^([A-Za-z0-9_-]{43}); Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=([0-9]+)$/
+      .exec(value.slice(sessionPrefix.length));
+    if (!match) return null;
+    const seconds = Number(match[2]);
+    if (!OAUTH_COOKIE_MAX_AGE.test(match[2]) || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+      return null;
+    }
+    return `${OAUTH_SESSION_COOKIE}=${match[1]}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seconds}`;
+  }
+  const csrfPrefix = `${OAUTH_CSRF_COOKIE}=`;
+  if (value.startsWith(csrfPrefix)) {
+    const match = /^([A-Za-z0-9_-]{43}); Path=\/; Secure; SameSite=Lax; Max-Age=([0-9]+)$/
+      .exec(value.slice(csrfPrefix.length));
+    if (!match) return null;
+    const seconds = Number(match[2]);
+    if (!OAUTH_COOKIE_MAX_AGE.test(match[2]) || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+      return null;
+    }
+    return `${OAUTH_CSRF_COOKIE}=${match[1]}; Path=/; Secure; SameSite=Lax; Max-Age=${seconds}`;
+  }
+  return null;
 }
 
 function safeOAuthCookies(raw) {
@@ -211,6 +250,15 @@ function safeOAuthCookies(raw) {
 function authorizedPath(method, raw) {
   if (/%2f|%5c|%2e|%25/i.test(raw)) return null;
   const u = new URL(raw, "http://127.0.0.1");
+  if (u.pathname === "/") {
+    if (method !== "GET") return null;
+    const params = u.searchParams;
+    if ([...params.keys()].some((key) => key !== "login_error")) return null;
+    if (!params.has("login_error")) return "/";
+    const code = params.get("login_error");
+    if (!OAUTH_LOGIN_ERROR_CODES.has(code)) return null;
+    return `/?login_error=${code}`;
+  }
   if (PUBLIC_APPLICATION_GET_PATHS.has(u.pathname)) {
     return method === "GET" && !u.search ? u.pathname : null;
   }
@@ -249,6 +297,66 @@ function authorizedPath(method, raw) {
     }
     return null;
   }
+  if (parts[1] === "conversations") {
+    if (parts.length === 2) {
+      if (method === "POST" && !u.search) return "/v1/conversations";
+      if (method !== "GET") return null;
+      const params = u.searchParams;
+      if ([...params.keys()].some((key) => !["limit", "cursor"].includes(key))) return null;
+      const qs = new URLSearchParams();
+      if (params.has("limit") && /^(?:[1-9]|[1-4][0-9]|50)$/.test(params.get("limit"))) {
+        qs.set("limit", params.get("limit"));
+      } else if (params.has("limit")) {
+        return null;
+      }
+      if (params.has("cursor")) {
+        if (!/^[A-Za-z0-9_-]{1,1024}$/.test(params.get("cursor"))) return null;
+        qs.set("cursor", params.get("cursor"));
+      }
+      return "/v1/conversations" + (qs.size ? `?${qs.toString()}` : "");
+    }
+    if (!CONVERSATION_ID.test(parts[2] ?? "")) return null;
+    const base = "/v1/conversations/" + parts[2];
+    if (parts.length === 3) {
+      if (method === "GET" && !u.search) return base;
+      if (method === "PATCH" && !u.search) return base;
+      if (method === "DELETE") {
+        const params = u.searchParams;
+        if ([...params.keys()].some((key) => key !== "cascade")) return null;
+        if (params.has("cascade") && params.get("cascade") !== "memory") return null;
+        return base + (params.has("cascade") ? "?cascade=memory" : "");
+      }
+      return null;
+    }
+    if (parts.length === 4 && parts[3] === "messages") {
+      if (method === "POST" && !u.search) return base + "/messages";
+      if (method !== "GET") return null;
+      const params = u.searchParams;
+      if ([...params.keys()].some((key) => !["limit", "before"].includes(key))) return null;
+      const qs = new URLSearchParams();
+      if (params.has("limit") && /^(?:[1-9]|[1-9][0-9]|100)$/.test(params.get("limit"))) {
+        qs.set("limit", params.get("limit"));
+      } else if (params.has("limit")) {
+        return null;
+      }
+      if (params.has("before") && !/^[1-9][0-9]{0,15}$/.test(params.get("before"))) return null;
+      if (params.has("before")) qs.set("before", params.get("before"));
+      return base + "/messages" + (qs.size ? `?${qs.toString()}` : "");
+    }
+    return null;
+  }
+  if (parts[1] === "memory") {
+    if (parts.length === 2 && method === "GET") {
+      const params = u.searchParams;
+      if ([...params.keys()].some((key) => key !== "limit")) return null;
+      if (params.has("limit") && !/^(?:[1-9]|[1-9][0-9]|200)$/.test(params.get("limit"))) return null;
+      return "/v1/memory" + (params.has("limit") ? `?limit=${params.get("limit")}` : "");
+    }
+    if (parts.length === 3 && method === "DELETE" && !u.search && MEMORY_ID.test(parts[2])) {
+      return "/v1/memory/" + parts[2];
+    }
+    return null;
+  }
   if (parts[1] === "runs" && method === "GET") {
     if (parts.length === 2) {
       const params = u.searchParams;
@@ -269,6 +377,35 @@ function authorizedPath(method, raw) {
 
 function isAskPath(path) {
   return path === "/v1/ask" || path.startsWith("/v1/ask/");
+}
+
+/**
+ * Routes that may be used by the native instance-ticket client and the Web
+ * browser-session client. Single-turn `POST /v1/ask` deliberately stays on the
+ * existing Cloud-Session/owner path.
+ */
+function isDelegatedPath(path) {
+  const clean = path.split("?")[0];
+  if (clean.startsWith("/v1/conversations")) return true;
+  if (clean === "/v1/memory" || clean.startsWith("/v1/memory/")) return true;
+  if (clean.startsWith("/v1/ask/")) return true;
+  return false;
+}
+
+function hasBrowserSession(headers) {
+  return typeof readCookie(headers?.cookie, OAUTH_SESSION_COOKIE) === "string";
+}
+
+/**
+ * Browser writes need an exact public Origin plus the double-submit CSRF token.
+ * A legacy session without the readable cookie still gets the Origin check.
+ */
+function browserWriteAllowed(headers, config) {
+  if (headers?.origin !== config.publicOrigin) return false;
+  const cookieToken = readCookie(headers?.cookie, OAUTH_CSRF_COOKIE);
+  if (!cookieToken) return true;
+  const headerToken = headers?.["x-csrf-token"];
+  return typeof headerToken === "string" && headerToken === cookieToken;
 }
 
 function clientAddress(req) {
@@ -538,6 +675,31 @@ export function createOwnerGateway({
       if (path === null) return respond(res, 404, { error: "not_found" });
 
       const oauthPath = path.split("?")[0];
+      if (WEB_GET_PATHS.has(oauthPath)) {
+        const clientIp = clientAddress(req);
+        if (!publicPerIp.allow(clientIp) || !publicGlobal.allow("global")) {
+          return respond(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
+        }
+        const result = await requestAgent({ path, method: "GET", timeoutMs: 10_000 });
+        const type = String(result.headers?.["content-type"] ?? "");
+        const headers = {
+          "content-type": type.startsWith("text/html")
+            ? "text/html; charset=utf-8"
+            : "application/octet-stream",
+          "content-length": result.data.length,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+          // Never reflect an upstream-provided policy, even if it looks valid.
+          "content-security-policy": WEB_CONTENT_SECURITY_POLICY,
+        };
+        if (typeof result.headers?.["referrer-policy"] === "string") {
+          headers["referrer-policy"] = result.headers["referrer-policy"];
+        }
+        res.writeHead(result.status, headers);
+        res.end(result.data);
+        return;
+      }
       if (OAUTH_GET_PATHS.has(oauthPath) || OAUTH_POST_PATHS.has(oauthPath)) {
         const clientIp = clientAddress(req);
         if (!oauthPerIp.allow(clientIp) || !oauthGlobal.allow("global")) {
@@ -548,8 +710,21 @@ export function createOwnerGateway({
           if (origin !== undefined && origin !== config.publicOrigin) {
             return respond(res, 403, { error: "origin_not_allowed" });
           }
+          // A browser session carries the readable CSRF cookie; never accept a
+          // logout with that cookie but no matching double-submit header.
+          const csrfCookie = readCookie(req.headers.cookie, OAUTH_CSRF_COOKIE);
+          if (csrfCookie) {
+            const headerToken = req.headers["x-csrf-token"];
+            if (origin !== config.publicOrigin ||
+                typeof headerToken !== "string" || headerToken !== csrfCookie) {
+              return respond(res, 403, { error: "origin_not_allowed" });
+            }
+          }
         }
         const headers = { [APPLICATION_CLIENT_IP_HEADER]: clientIp };
+        // The callback uses `Accept` only to choose between a browser-readable
+        // error page and the machine JSON contract.
+        if (typeof req.headers.accept === "string") headers.accept = req.headers.accept;
         // Only the routes that read an existing application session receive the
         // caller cookie. Start/callback must never inherit a caller-provided
         // session id; a successful callback always issues a fresh one.
@@ -577,6 +752,54 @@ export function createOwnerGateway({
         res.writeHead(result.status, forwarded);
         res.end(result.data);
         return;
+      }
+
+      if (isDelegatedPath(path)) {
+        const rawAuth = req.headers.authorization ?? "";
+        const ticket = INSTANCE_TICKET.test(rawAuth);
+        const browser = !ticket && !SESSION.test(rawAuth) && hasBrowserSession(req.headers);
+        if (ticket || browser) {
+          if (browser && method !== "GET" && !browserWriteAllowed(req.headers, config)) {
+            return respond(res, 403, { error: "origin_not_allowed" });
+          }
+          const headers = {};
+          if (ticket) headers.authorization = rawAuth;
+          if (browser) {
+            headers.cookie = req.headers.cookie;
+            if (typeof req.headers.origin === "string") headers.origin = req.headers.origin;
+            if (typeof req.headers["x-csrf-token"] === "string") {
+              headers["x-csrf-token"] = req.headers["x-csrf-token"];
+            }
+          }
+          const maxBody = isAskPath(path) ? ASK_MAX_BODY : MAX_BODY;
+          const body = ["POST", "PATCH"].includes(method)
+            ? await collectBody(req, maxBody)
+            : undefined;
+          if (body === null) return respond(res, 413, { error: "request_too_large" });
+          if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+            return respond(res, 415, { error: "json_required" });
+          }
+          if (isAskPath(path)) {
+            if (typeof req.headers["last-event-id"] === "string") {
+              headers["last-event-id"] = req.headers["last-event-id"];
+            }
+            await requestAgentStream({
+              path, method, body, timeoutMs: ASK_IDLE_TIMEOUT_MS, headers, res,
+            });
+            return;
+          }
+          const result = await requestAgent({ path, method, body, timeoutMs: 10_000, headers });
+          if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
+          res.writeHead(result.status, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": result.data.length,
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+          });
+          res.end(result.data);
+          return;
+        }
       }
 
       if (PUBLIC_APPLICATION_GET_PATHS.has(path) || PUBLIC_APPLICATION_POST_PATHS.has(path)) {
