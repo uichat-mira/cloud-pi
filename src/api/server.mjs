@@ -26,6 +26,7 @@ import {
   createMiraApplicationService,
   loadOrCreateApplicationIdentity,
 } from "../mira/application.mjs";
+import { OAUTH_PATHS, createMiraOAuthService } from "../mira/oauth.mjs";
 import { formatListenAddress, normalizeApiHost, normalizeApiPort } from "./policy.mjs";
 import { createApiRouter } from "./router.mjs";
 
@@ -103,6 +104,9 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {string} [options.stateDir] identity root when no identity is injected
  * @param {string} [options.publicOrigin] application origin for the manifest
  * @param {() => number|Date} [options.applicationNow] rate-limit clock seam
+ * @param {object} [options.oauth] prebuilt Mira ID OAuth service
+ * @param {string} [options.oauthAuthOrigin] trusted Mira ID HTTPS origin
+ * @param {Function} [options.oauthFetch] Mira ID HTTP seam (tests/diagnostics)
  * @param {object} [options.mcpConfig] `loadMcpConfig()` result
  * @param {Function} [options.mcpAuthenticate] bearer verifier seam
  * @param {Function} [options.mcpFetch] Cloud Auth/JWKS fetch seam
@@ -192,6 +196,35 @@ export function createManagementApi(options = {}) {
       });
     }
     return applicationPromise;
+  }
+  let oauth = options.oauth ?? null;
+  let oauthPromise = null;
+  function getOAuth() {
+    if (oauth) return Promise.resolve(oauth);
+    if (!oauthPromise) {
+      oauthPromise = (async () => {
+        let appId = options.applicationIdentity?.appId;
+        if (!appId) appId = (await getApplication()).identity?.appId;
+        if (typeof appId !== "string" || appId.length === 0) {
+          throw new Error("application identity is unavailable");
+        }
+        oauth = createMiraOAuthService({
+          appId,
+          publicOrigin: options.publicOrigin,
+          authOrigin: options.oauthAuthOrigin,
+          stateDir: options.stateDir,
+          env: options.env ?? process.env,
+          now: options.now,
+          fetchImpl: options.oauthFetch,
+          logger,
+        });
+        return oauth;
+      })().catch((error) => {
+        oauthPromise = null;
+        throw error;
+      });
+    }
+    return oauthPromise;
   }
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
@@ -328,6 +361,27 @@ export function createManagementApi(options = {}) {
 
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const query = Object.fromEntries(url.searchParams.entries());
+      if (OAUTH_PATHS.has(url.pathname)) {
+        let service;
+        try {
+          service = await getOAuth();
+        } catch {
+          write({
+            status: 503,
+            route: "oauth.unavailable",
+            body: { ok: false, error: { code: "oauth_unavailable" } },
+          });
+          return;
+        }
+        const result = await service.handleHttp({
+          method: req.method,
+          pathname: url.pathname,
+          query,
+          headers: req.headers,
+        });
+        write({ ...result, route: `oauth.${url.pathname.slice("/oauth/".length)}` });
+        return;
+      }
       const manifestPath = url.pathname === MIRA_APPLICATION_MANIFEST_PATH;
       const verifyPath = url.pathname === MIRA_REGISTRATION_VERIFY_PATH;
       if (manifestPath || verifyPath) {
