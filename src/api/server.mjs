@@ -16,7 +16,7 @@ import { createServer } from "node:http";
 import { API_ERROR, API_LIMITS, ApiError, DEFAULT_API_HOST, DEFAULT_API_PORT, apiErrorRecord } from "./contracts.mjs";
 import { createApiController } from "./controller.mjs";
 import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
-import { loadMcpConfig } from "../mcp/config.mjs";
+import { MCP_DEFAULTS, loadMcpConfig } from "../mcp/config.mjs";
 import { createMcpService } from "../mcp/server.mjs";
 import {
   APPLICATION_CLIENT_IP_HEADER,
@@ -26,9 +26,10 @@ import {
   createMiraApplicationService,
   loadOrCreateApplicationIdentity,
 } from "../mira/application.mjs";
-import { OAUTH_PATHS, createMiraOAuthService } from "../mira/oauth.mjs";
+import { OAUTH_PATHS, OAUTH_SESSION_COOKIE, createMiraOAuthService, readCookie } from "../mira/oauth.mjs";
 import { formatListenAddress, normalizeApiHost, normalizeApiPort } from "./policy.mjs";
 import { createApiRouter } from "./router.mjs";
+import { WEB_PATHS, createWebUiService } from "./web.mjs";
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,6 +106,8 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {string} [options.publicOrigin] application origin for the manifest
  * @param {() => number|Date} [options.applicationNow] rate-limit clock seam
  * @param {object} [options.oauth] prebuilt Mira ID OAuth service
+ * @param {object} [options.browserSession] same-origin browser session resolver seam
+ * @param {object} [options.web] prebuilt login page service (tests/composition)
  * @param {string} [options.oauthAuthOrigin] trusted Mira ID HTTPS origin
  * @param {Function} [options.oauthFetch] Mira ID HTTP seam (tests/diagnostics)
  * @param {object} [options.mcpConfig] `loadMcpConfig()` result
@@ -123,6 +126,7 @@ export function createManagementApi(options = {}) {
     ? Math.max(50, options.shutdownTimeoutMs)
     : API_LIMITS.defaultShutdownTimeoutMs;
   const logger = options.logger ?? {};
+  const publicOrigin = options.publicOrigin ?? MCP_DEFAULTS.publicOrigin;
 
   const delivering = options.deliveringScheduler ?? null;
   if (delivering && options.scheduler && options.scheduler !== delivering.scheduler) {
@@ -226,6 +230,30 @@ export function createManagementApi(options = {}) {
     }
     return oauthPromise;
   }
+  // The same-origin browser session is the Web client identity. It is only
+  // enabled when this process actually owns OAuth state, so direct-call and
+  // test compositions without a state directory keep the ticket-only contract.
+  const browserSessionEnabled = Boolean(
+    options.browserSession || options.oauth || options.applicationIdentity || options.stateDir,
+  );
+  const browserSession = options.browserSession ?? (browserSessionEnabled
+    ? {
+        async authenticate(headers) {
+          // Do not initialize OAuth state for an anonymous request that cannot
+          // possibly carry a browser session.
+          if (!readCookie(headers?.cookie, OAUTH_SESSION_COOKIE)) return { ok: false };
+          let service;
+          try {
+            service = await getOAuth();
+          } catch {
+            return { ok: false };
+          }
+          if (typeof service.resolveBrowserSession !== "function") return { ok: false };
+          return await service.resolveBrowserSession(headers);
+        },
+      }
+    : null);
+  const web = options.web ?? createWebUiService();
   const controller = createApiController({
     scheduler: delivering?.scheduler ?? options.scheduler,
     getRunDelivery: typeof delivering?.getRunDelivery === "function"
@@ -239,6 +267,8 @@ export function createManagementApi(options = {}) {
     requireAskAccountHeader,
     conversation: options.conversation ?? null,
     instanceAuth: options.instanceAuth ?? null,
+    browserSession,
+    publicOrigin,
   });
   const router = createApiRouter({ controller });
 
@@ -279,7 +309,8 @@ export function createManagementApi(options = {}) {
         res.end();
         return;
       }
-      const payload = JSON.stringify(result.body);
+      const raw = typeof result.rawBody === "string";
+      const payload = raw ? result.rawBody : JSON.stringify(result.body);
       res.writeHead(result.status, {
         "content-type": "application/json; charset=utf-8",
         "content-length": Buffer.byteLength(payload),
@@ -361,6 +392,11 @@ export function createManagementApi(options = {}) {
 
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const query = Object.fromEntries(url.searchParams.entries());
+      if (WEB_PATHS.has(url.pathname)) {
+        const result = web.handleHttp({ method: req.method, pathname: url.pathname, headers: req.headers });
+        write({ ...result, route: "web.login" });
+        return;
+      }
       if (OAUTH_PATHS.has(url.pathname)) {
         let service;
         try {
