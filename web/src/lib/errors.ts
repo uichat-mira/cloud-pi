@@ -220,3 +220,18 @@ export function describeNetworkError(): ErrorInfo {
     true,
   );
 }
+
+/** Memory deletion uses 404 to hide existence, so its copy must not imply retry. */
+export function describeMemoryDeleteFailure(status: number, code?: string | null): ErrorInfo {
+  if (status === 404) {
+    return info(
+      code ?? "not_found",
+      "not_found",
+      "记忆不存在",
+      "这条记忆可能已经被删除，或其他账号无权查看。",
+      "请刷新记忆列表。",
+      false,
+    );
+  }
+  return describeHttpError(status, code);
+}

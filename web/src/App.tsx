@@ -4,6 +4,7 @@ import type {
   AskEventMeta,
   ConversationMessage,
   ConversationSummary,
+  MemoryEntry,
   TurnPhase,
 } from "./api/types";
 import { backoffDelay, sleep } from "./lib/backoff";
@@ -16,15 +17,23 @@ import {
   upsertConversation,
 } from "./lib/conversations";
 import {
+  describeMemoryDeleteFailure,
   describeNetworkError,
   describeSseError,
   type ErrorInfo,
 } from "./lib/errors";
 import { createClientRequestId } from "./lib/ids";
+import {
+  MEMORY_PAGE_SIZE,
+  nextMemoryLimit,
+  removeMemory,
+  sortMemories,
+} from "./lib/memory";
 import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
+type AppView = "chat" | "memory";
 
 interface ActiveTurnView {
   runId: string;
@@ -114,6 +123,19 @@ export default function App() {
   const [activeTurn, setActiveTurn] = useState<ActiveTurnView | null>(null);
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [view, setView] = useState<AppView>("chat");
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [memoryTotal, setMemoryTotal] = useState(0);
+  const [memoryLimit, setMemoryLimit] = useState(MEMORY_PAGE_SIZE);
+  const [memoryLoaded, setMemoryLoaded] = useState(false);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryError, setMemoryError] = useState<ErrorInfo | null>(null);
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
+  const [deletingMemoryId, setDeletingMemoryId] = useState<string | null>(null);
+
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleteCascadeMemory, setDeleteCascadeMemory] = useState(false);
 
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -247,6 +269,75 @@ export default function App() {
       if (!isAbort(error)) setListError(errorInfo(error));
     } finally {
       if (mountedRef.current) setListLoading(false);
+    }
+  }
+
+  async function loadMemories({ limit = memoryLimit }: { limit?: number } = {}) {
+    setMemoryLoading(true);
+    setMemoryError(null);
+    try {
+      const page = await api.listMemory({ limit });
+      if (!mountedRef.current) return;
+      setMemories(sortMemories(page.memory));
+      setMemoryTotal(page.total);
+      setMemoryLimit(limit);
+      setMemoryLoaded(true);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setMemoryError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setMemoryLoading(false);
+    }
+  }
+
+  function openMemoryView() {
+    setView("memory");
+    setDeleteConfirmOpen(false);
+    setMemoryNotice(null);
+    void loadMemories({ limit: memoryLimit });
+  }
+
+  function openConversationFromMemory(conversationId: string) {
+    setView("chat");
+    setDeleteConfirmOpen(false);
+    void openConversation(conversationId);
+  }
+
+  async function deleteMemoryEntry(memory: MemoryEntry) {
+    if (deletingMemoryId !== null) return;
+    if (!window.confirm("确认删除这条记忆？删除后将不再被召回，且无法恢复。")) return;
+    setDeletingMemoryId(memory.memoryId);
+    setMemoryError(null);
+    setMemoryNotice(null);
+    try {
+      await api.deleteMemory(memory.memoryId);
+      if (!mountedRef.current) return;
+      setMemories((current) => removeMemory(current, memory.memoryId));
+      setMemoryTotal((total) => Math.max(0, total - 1));
+      setMemoryNotice("记忆已删除，之后的回答不会再召回它。");
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (error instanceof HttpError && error.status === 404) {
+        setMemories((current) => removeMemory(current, memory.memoryId));
+        setMemoryTotal((total) => Math.max(0, total - 1));
+        setMemoryNotice("该记忆已不存在，列表已更新。");
+        return;
+      }
+      if (!isAbort(error)) {
+        setMemoryError(
+          error instanceof HttpError
+            ? describeMemoryDeleteFailure(error.status, error.code)
+            : errorInfo(error),
+        );
+      }
+    } finally {
+      if (mountedRef.current) setDeletingMemoryId(null);
     }
   }
 
@@ -400,6 +491,7 @@ export default function App() {
 
   async function openConversation(conversationId: string) {
     stopActiveTurn();
+    setDeleteConfirmOpen(false);
     setSelectedId(conversationId);
     setConversation(null);
     setMessages([]);
@@ -455,6 +547,7 @@ export default function App() {
 
   async function createConversation() {
     stopActiveTurn();
+    setDeleteConfirmOpen(false);
     setActionError(null);
     setNotice(null);
     try {
@@ -562,21 +655,33 @@ export default function App() {
     }
   }
 
-  async function deleteConversation() {
+  function requestDeleteConversation() {
     if (!conversation) return;
-    if (!window.confirm(`确认删除会话“${conversation.title}”？历史消息将一并消失。`)) return;
+    setDeleteCascadeMemory(false);
+    setDeleteConfirmOpen(true);
+  }
+
+  async function performDeleteConversation() {
+    if (!conversation) return;
     const conversationId = conversation.conversationId;
+    const cascadeMemory = deleteCascadeMemory;
+    setDeleteConfirmOpen(false);
     stopActiveTurn();
     setActionError(null);
     try {
-      await api.deleteConversation(conversationId);
+      await api.deleteConversation(conversationId, { cascadeMemory });
       if (!mountedRef.current) return;
       setConversations((current) => removeConversation(current, conversationId));
       setSelectedId(null);
       setConversation(null);
       setMessages([]);
       setMessageCursor(null);
-      setNotice("会话已删除");
+      setNotice(
+        cascadeMemory
+          ? "会话及相关记忆已删除。"
+          : "会话已删除；由它产生的记忆已保留，来源链接会显示为已删除。",
+      );
+        if (memoryLoaded) void loadMemories({ limit: memoryLimit });
     } catch (error) {
       if (error instanceof HttpError && error.needsLogin) {
         await handleAuthLoss();
@@ -588,6 +693,7 @@ export default function App() {
         setConversation(null);
         setMessages([]);
         setNotice("会话已不存在");
+      if (memoryLoaded) void loadMemories({ limit: memoryLimit });
         return;
       }
       if (!isAbort(error)) setActionError(errorInfo(error));
@@ -604,12 +710,21 @@ export default function App() {
     stopActiveTurn();
     setSession("anonymous");
     setSubject("");
+    setView("chat");
     setConversations([]);
     setNextCursor(null);
     setSelectedId(null);
     setConversation(null);
     setMessages([]);
     setActiveTurn(null);
+    setMemories([]);
+    setMemoryTotal(0);
+    setMemoryLimit(MEMORY_PAGE_SIZE);
+    setMemoryLoaded(false);
+    setMemoryError(null);
+    setMemoryNotice(null);
+    setDeletingMemoryId(null);
+    setDeleteConfirmOpen(false);
   }
 
   const cancellable =
@@ -662,11 +777,120 @@ export default function App() {
           <h1>Mira Cloud Pi</h1>
           <p className="muted small">账号：{subject || "已登录"}</p>
         </div>
-        <button type="button" className="secondary small" onClick={() => void logout()}>
-          退出登录
-        </button>
+        <div className="header-actions">
+          <button
+            type="button"
+            className={view === "chat" ? "primary small" : "secondary small"}
+            onClick={() => setView("chat")}
+          >
+            对话
+          </button>
+          <button
+            type="button"
+            className={view === "memory" ? "primary small" : "secondary small"}
+            onClick={openMemoryView}
+          >
+            记忆
+          </button>
+          <button type="button" className="secondary small" onClick={() => void logout()}>
+            退出登录
+          </button>
+        </div>
       </header>
 
+      {view === "memory" ? (
+        <div className="workspace memory-workspace">
+          <section className="memory" aria-label="跨会话记忆">
+            <div className="memory-header">
+              <div>
+                <h2>跨会话记忆</h2>
+                <p className="muted small">
+                  这些记忆按最近使用排序。删除后，后续回答不会再召回；已产生的历史回答不会改写。删除会话默认保留由它产生的记忆。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="secondary small"
+                onClick={() => void loadMemories({ limit: memoryLimit })}
+                disabled={memoryLoading}
+              >
+                刷新
+              </button>
+            </div>
+
+            {memoryNotice ? (
+              <div className="notice notice-success" role="status">
+                <span>{memoryNotice}</span>
+                <button type="button" className="link-button" onClick={() => setMemoryNotice(null)}>
+                  关闭
+                </button>
+              </div>
+            ) : null}
+
+            {memoryError ? (
+              <ErrorNotice info={memoryError} onRetry={() => void loadMemories({ limit: memoryLimit })} />
+            ) : null}
+
+            {memoryLoading && memories.length === 0 ? (
+              <p className="muted small">正在加载记忆…</p>
+            ) : null}
+
+            {!memoryLoading && memories.length === 0 && !memoryError ? (
+              <div className="empty-chat">
+                <h2>还没有跨会话记忆</h2>
+                <p className="muted">当对话中值得长期记住的信息被写入后，会显示在这里。</p>
+              </div>
+            ) : null}
+
+            <ul className="memory-list">
+              {memories.map((memory) => (
+                <li key={memory.memoryId} className="memory-card">
+                  <div className="memory-content">{memory.content}</div>
+                  <div className="memory-meta muted small">
+                    <span>创建于 {relativeTime(memory.createdAt)}</span>
+                    <span>最近使用 {relativeTime(memory.lastUsedAt)}</span>
+                  </div>
+                  <div className="memory-footer">
+                    {memory.sourceConversationId ? (
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => openConversationFromMemory(memory.sourceConversationId!)}
+                      >
+                        查看来源会话
+                      </button>
+                    ) : (
+                      <span className="muted small">来源会话已删除</span>
+                    )}
+                    <button
+                      type="button"
+                      className="danger small"
+                      onClick={() => void deleteMemoryEntry(memory)}
+                      disabled={deletingMemoryId !== null}
+                    >
+                      {deletingMemoryId === memory.memoryId ? "正在删除…" : "删除"}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {nextMemoryLimit(memories.length, memoryTotal) !== null ? (
+              <button
+                type="button"
+                className="secondary small full"
+                onClick={() => {
+                  const limit = nextMemoryLimit(memories.length, memoryTotal);
+                  if (limit !== null) void loadMemories({ limit });
+                }}
+                disabled={memoryLoading}
+              >
+                {memoryLoading ? "正在加载…" : "加载更多记忆"}
+              </button>
+            ) : null}
+          </section>
+        </div>
+      ) : (
       <div className="workspace">
         <aside className="sidebar" aria-label="会话列表">
           <div className="sidebar-top">
@@ -774,13 +998,38 @@ export default function App() {
                       >
                         重命名
                       </button>
-                      <button type="button" className="danger small" onClick={() => void deleteConversation()}>
+                      <button type="button" className="danger small" onClick={requestDeleteConversation}>
                         删除
                       </button>
                     </div>
                   </>
                 )}
               </div>
+
+              {deleteConfirmOpen ? (
+                <div className="notice notice-danger" role="alertdialog" aria-label="确认删除会话">
+                  <div className="delete-confirm-body">
+                    <strong>确认删除会话“{conversation.title || "未命名会话"}”？</strong>
+                    <span>历史消息将一并删除。由该会话产生的记忆默认保留。</span>
+                  </div>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={deleteCascadeMemory}
+                      onChange={(event) => setDeleteCascadeMemory(event.target.checked)}
+                    />
+                    同时删除由该会话产生的记忆（cascade=memory）
+                  </label>
+                  <div className="memory-footer">
+                    <button type="button" className="danger small" onClick={() => void performDeleteConversation()}>
+                      确认删除
+                    </button>
+                    <button type="button" className="secondary small" onClick={() => setDeleteConfirmOpen(false)}>
+                      取消
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="messages" aria-live="polite">
                 {messageCursor !== null ? (
@@ -891,6 +1140,7 @@ export default function App() {
           )}
         </section>
       </div>
+      )}
     </div>
   );
 }

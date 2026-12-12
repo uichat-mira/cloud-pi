@@ -29,6 +29,22 @@ export interface MessageListPage {
   nextCursor: number | null;
 }
 
+export interface MemoryEntry {
+  memoryId: string;
+  content: string;
+  tags: string[];
+  sourceConversationId: string | null;
+  sourceMessageId: string | null;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface MemoryListPage {
+  memory: MemoryEntry[];
+  count: number;
+  total: number;
+}
+
 export interface AppendMessageResult {
   conversationId: string;
   userMessageId: string;

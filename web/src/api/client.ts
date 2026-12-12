@@ -1,12 +1,14 @@
 import { createSseParser, decodeAskEvent } from "../lib/sse";
 import { describeHttpError, describeSseError, type ErrorInfo } from "../lib/errors";
-import { conversationPathId, runPathId } from "../lib/ids";
+import { conversationPathId, memoryPathId, runPathId } from "../lib/ids";
+import { MEMORY_PAGE_SIZE } from "../lib/memory";
 import type {
   AppendMessageResult,
   AskEvent,
   ConversationListPage,
   ConversationMessage,
   ConversationSummary,
+  MemoryListPage,
   MessageListPage,
   RunView,
   SessionView,
@@ -195,6 +197,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
     deleteConversation(conversationId: string, { cascadeMemory = false }: { cascadeMemory?: boolean } = {}) {
       const suffix = cascadeMemory ? "?cascade=memory" : "";
       return request<void>("DELETE", `/v1/conversations/${conversationPathId(conversationId)}${suffix}`);
+    },
+
+    listMemory({ limit = MEMORY_PAGE_SIZE }: { limit?: number } = {}) {
+      const params = new URLSearchParams();
+      params.set("limit", String(limit));
+      return request<MemoryListPage>("GET", `/v1/memory?${params.toString()}`);
+    },
+
+    deleteMemory(memoryId: string) {
+      return request<void>("DELETE", `/v1/memory/${memoryPathId(memoryId)}`);
     },
 
     listMessages(
