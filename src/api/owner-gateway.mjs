@@ -15,6 +15,17 @@ import {
   MIRA_APPLICATION_MANIFEST_PATH,
   MIRA_REGISTRATION_VERIFY_PATH,
 } from "../mira/application.mjs";
+import {
+  MIRA_OAUTH_AUTHORIZE_PATH,
+  MIRA_OAUTH_CALLBACK_PATH,
+  MIRA_OAUTH_CLIENT_ID,
+  OAUTH_CALLBACK_PATH,
+  OAUTH_CALLBACK_QUERY_KEYS,
+  OAUTH_LOGOUT_PATH,
+  OAUTH_SESSION_COOKIE,
+  OAUTH_SESSION_PATH,
+  OAUTH_START_PATH,
+} from "../mira/oauth.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
 import { createWindowRateLimiter } from "./rate-limit.mjs";
 
@@ -39,7 +50,10 @@ const DEFAULT_PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const MCP_PATH = "/mcp";
 const PUBLIC_APPLICATION_GET_PATHS = new Set([MIRA_APPLICATION_MANIFEST_PATH]);
 const PUBLIC_APPLICATION_POST_PATHS = new Set([MIRA_REGISTRATION_VERIFY_PATH]);
+const OAUTH_GET_PATHS = new Set([OAUTH_START_PATH, OAUTH_CALLBACK_PATH, OAUTH_SESSION_PATH]);
+const OAUTH_POST_PATHS = new Set([OAUTH_LOGOUT_PATH]);
 const DEFAULT_PUBLIC_RATE_LIMIT = Object.freeze({ perIp: 120, global: 600, windowMs: 60_000 });
+const DEFAULT_OAUTH_RATE_LIMIT = Object.freeze({ perIp: 60, global: 300, windowMs: 60_000 });
 const RESOURCE_METADATA_PATHS = new Set([
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-protected-resource/mcp",
@@ -81,6 +95,117 @@ export function loadOwnerGatewayConfig(env = process.env) {
   return { ownerId, portalOrigin, publicOrigin, port, authOrigin: AUTH_ORIGIN, agentOrigin: AGENT_ORIGIN };
 }
 
+/**
+ * Canonicalize the public OAuth routes. `undefined` means "not an OAuth path";
+ * `null` means an OAuth-shaped path with an unsupported method or bad query.
+ * The callback keeps only the protocol fields and rejects duplicates.
+ */
+function oauthAuthorizedPath(method, u) {
+  if (u.pathname === OAUTH_START_PATH || u.pathname === OAUTH_SESSION_PATH) {
+    return method === "GET" && !u.search ? u.pathname : null;
+  }
+  if (u.pathname === OAUTH_LOGOUT_PATH) {
+    return method === "POST" && !u.search ? u.pathname : null;
+  }
+  if (u.pathname === OAUTH_CALLBACK_PATH) {
+    if (method !== "GET" || u.search.length > 8192) return null;
+    const seen = new Set();
+    const canonical = new URLSearchParams();
+    for (const [key, value] of u.searchParams) {
+      if (!OAUTH_CALLBACK_QUERY_KEYS.has(key) || seen.has(key) || value.length > 4096) return null;
+      seen.add(key);
+      canonical.append(key, value);
+    }
+    return canonical.size > 0 ? `${OAUTH_CALLBACK_PATH}?${canonical.toString()}` : OAUTH_CALLBACK_PATH;
+  }
+  return undefined;
+}
+
+const OAUTH_AUTHORIZE_QUERY_KEYS = new Set([
+  "response_type",
+  "client_id",
+  "redirect_uri",
+  "state",
+  "code_challenge",
+  "code_challenge_method",
+]);
+// PKCE state/verifier challenge values are 32 random bytes in base64url.
+const OAUTH_PKCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
+const OAUTH_COOKIE_MAX_AGE = /^(?:0|[1-9][0-9]{0,3})$/;
+const OAUTH_CLEARED_COOKIE =
+  `${OAUTH_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+
+/**
+ * Allow only the exact redirect targets this gateway itself can produce:
+ * the callback's canonical home page, and the fixed Mira ID authorize endpoint
+ * carrying a complete, well-formed PKCE request. Everything else is rejected;
+ * callers fall back to `/` instead of reflecting an arbitrary target.
+ */
+function safeOAuthLocation(raw, pathname, config) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return null;
+  if (pathname === OAUTH_CALLBACK_PATH) return raw === "/" ? "/" : null;
+  if (pathname !== OAUTH_START_PATH) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  if (url.origin !== config.portalOrigin || url.pathname !== MIRA_OAUTH_AUTHORIZE_PATH) return null;
+  const seen = new Set();
+  for (const [key] of url.searchParams) {
+    if (!OAUTH_AUTHORIZE_QUERY_KEYS.has(key) || seen.has(key)) return null;
+    seen.add(key);
+  }
+  const expectedRedirect = `${config.publicOrigin}${MIRA_OAUTH_CALLBACK_PATH}`;
+  if (url.searchParams.get("response_type") !== "code") return null;
+  if (url.searchParams.get("client_id") !== MIRA_OAUTH_CLIENT_ID) return null;
+  if (url.searchParams.get("redirect_uri") !== expectedRedirect) return null;
+  if (url.searchParams.get("code_challenge_method") !== "S256") return null;
+  const state = url.searchParams.get("state");
+  const challenge = url.searchParams.get("code_challenge");
+  if (!OAUTH_PKCE_VALUE.test(state ?? "") || !OAUTH_PKCE_VALUE.test(challenge ?? "")) return null;
+  // Rebuild from the fixed origin and regex-validated values so no other
+  // upstream-supplied component can survive into the Location header.
+  const authorize = new URL(`${config.portalOrigin}${MIRA_OAUTH_AUTHORIZE_PATH}`);
+  authorize.searchParams.set("response_type", "code");
+  authorize.searchParams.set("client_id", MIRA_OAUTH_CLIENT_ID);
+  authorize.searchParams.set("redirect_uri", expectedRedirect);
+  authorize.searchParams.set("state", state);
+  authorize.searchParams.set("code_challenge", challenge);
+  authorize.searchParams.set("code_challenge_method", "S256");
+  return authorize.href;
+}
+
+/**
+ * Rebuild the session cookie from a strict shape check. The session id is
+ * always server-generated upstream; the gateway only accepts a 43-character
+ * base64url value and never forwards an arbitrary `Set-Cookie` header. An
+ * inbound client cookie is never echoed here, which also blocks session
+ * fixation at the public boundary.
+ */
+function safeOAuthCookie(value) {
+  if (typeof value !== "string") return null;
+  if (value === OAUTH_CLEARED_COOKIE) return OAUTH_CLEARED_COOKIE;
+  const prefix = `${OAUTH_SESSION_COOKIE}=`;
+  if (!value.startsWith(prefix)) return null;
+  const match = /^([A-Za-z0-9_-]{43}); Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=([0-9]+)$/
+    .exec(value.slice(prefix.length));
+  if (!match) return null;
+  const sessionId = match[1];
+  const maxAge = match[2];
+  if (!OAUTH_COOKIE_MAX_AGE.test(maxAge)) return null;
+  const seconds = Number(maxAge);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) return null;
+  return `${OAUTH_SESSION_COOKIE}=${sessionId}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seconds}`;
+}
+
+function safeOAuthCookies(raw) {
+  const values = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  return values.map(safeOAuthCookie).filter((cookie) => cookie !== null);
+}
+
 // Emit an explicit canonical path, not raw req.url. Only known route shapes,
 // bounded identifiers and listed query keys can reach the loopback API.
 function authorizedPath(method, raw) {
@@ -92,6 +217,8 @@ function authorizedPath(method, raw) {
   if (PUBLIC_APPLICATION_POST_PATHS.has(u.pathname)) {
     return method === "POST" && !u.search ? u.pathname : null;
   }
+  const oauth = oauthAuthorizedPath(method, u);
+  if (oauth !== undefined) return oauth;
   if (u.pathname === MCP_PATH || u.pathname === `${MCP_PATH}/`) {
     return ["GET", "POST"].includes(method) && !u.search ? MCP_PATH : null;
   }
@@ -207,6 +334,7 @@ async function requestLocalAgent({ path, method, body, timeoutMs, accountId, hea
       res.on("end", () => resolve({
         status: res.statusCode || 502,
         data: Buffer.concat(parts),
+        headers: res.headers,
       }));
       res.on("error", reject);
     });
@@ -368,6 +496,7 @@ export function createOwnerGateway({
   requestAgentStream = createStreamingAgentProxy(),
   now = () => Date.now(),
   publicRateLimit = DEFAULT_PUBLIC_RATE_LIMIT,
+  oauthRateLimit = DEFAULT_OAUTH_RATE_LIMIT,
 } = {}) {
   if (!config) throw new TypeError("config required");
   const authCache = new Map();
@@ -376,6 +505,10 @@ export function createOwnerGateway({
   // owner/ask authentication. Both per-caller and process-wide windows apply.
   const publicPerIp = createWindowRateLimiter({ limit: publicRateLimit.perIp, windowMs: publicRateLimit.windowMs, now });
   const publicGlobal = createWindowRateLimiter({ limit: publicRateLimit.global, windowMs: publicRateLimit.windowMs, now });
+  // OAuth login traffic is user-facing and must not consume the application
+  // discovery budget (or vice versa).
+  const oauthPerIp = createWindowRateLimiter({ limit: oauthRateLimit.perIp, windowMs: oauthRateLimit.windowMs, now });
+  const oauthGlobal = createWindowRateLimiter({ limit: oauthRateLimit.global, windowMs: oauthRateLimit.windowMs, now });
 
   async function authenticate(bearer) {
     // The injectable `authorize` is a test seam; production always verifies the
@@ -403,6 +536,48 @@ export function createOwnerGateway({
       const method = req.method ?? "";
       const path = authorizedPath(method, req.url ?? "/");
       if (path === null) return respond(res, 404, { error: "not_found" });
+
+      const oauthPath = path.split("?")[0];
+      if (OAUTH_GET_PATHS.has(oauthPath) || OAUTH_POST_PATHS.has(oauthPath)) {
+        const clientIp = clientAddress(req);
+        if (!oauthPerIp.allow(clientIp) || !oauthGlobal.allow("global")) {
+          return respond(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
+        }
+        if (OAUTH_POST_PATHS.has(oauthPath)) {
+          const origin = req.headers.origin;
+          if (origin !== undefined && origin !== config.publicOrigin) {
+            return respond(res, 403, { error: "origin_not_allowed" });
+          }
+        }
+        const headers = { [APPLICATION_CLIENT_IP_HEADER]: clientIp };
+        // Only the routes that read an existing application session receive the
+        // caller cookie. Start/callback must never inherit a caller-provided
+        // session id; a successful callback always issues a fresh one.
+        if ((oauthPath === OAUTH_SESSION_PATH || oauthPath === OAUTH_LOGOUT_PATH) &&
+            typeof req.headers.cookie === "string") {
+          headers.cookie = req.headers.cookie;
+        }
+        const result = await requestAgent({ path, method, timeoutMs: 10_000, headers });
+        const forwarded = {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+        };
+        if (typeof result.headers?.["content-type"] === "string") {
+          forwarded["content-type"] = result.headers["content-type"];
+        }
+        const rawLocation = result.headers?.location;
+        if (typeof rawLocation === "string") {
+          const safeLocation = safeOAuthLocation(rawLocation, oauthPath, config);
+          forwarded.location = safeLocation ?? "/";
+          if (safeLocation === null) forwarded["x-oauth-redirect-rejected"] = "1";
+        }
+        const cookies = safeOAuthCookies(result.headers?.["set-cookie"]);
+        if (cookies.length > 0) forwarded["set-cookie"] = cookies;
+        res.writeHead(result.status, forwarded);
+        res.end(result.data);
+        return;
+      }
 
       if (PUBLIC_APPLICATION_GET_PATHS.has(path) || PUBLIC_APPLICATION_POST_PATHS.has(path)) {
         const clientIp = clientAddress(req);
