@@ -1,0 +1,896 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createApiClient, HttpError } from "./api/client";
+import type {
+  AskEventMeta,
+  ConversationMessage,
+  ConversationSummary,
+  TurnPhase,
+} from "./api/types";
+import { backoffDelay, sleep } from "./lib/backoff";
+import {
+  mergeConversationPage,
+  mergeOlderMessages,
+  removeConversation,
+  sortConversations,
+  terminalMessages,
+  upsertConversation,
+} from "./lib/conversations";
+import {
+  describeNetworkError,
+  describeSseError,
+  type ErrorInfo,
+} from "./lib/errors";
+import { createClientRequestId } from "./lib/ids";
+import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
+import "./styles.css";
+
+type SessionState = "checking" | "ready" | "anonymous" | "offline";
+
+interface ActiveTurnView {
+  runId: string;
+  userText: string;
+  text: string;
+  phase: TurnPhase | "reconnecting" | "cancelling";
+  error: ErrorInfo | null;
+  meta: AskEventMeta | null;
+  lastSeq: number;
+}
+
+interface ActiveTurn {
+  runId: string;
+  conversationId: string;
+  userText: string;
+  assembler: TurnAssembler;
+  controller: AbortController;
+}
+
+function errorInfo(error: unknown): ErrorInfo {
+  if (error instanceof HttpError) return error.info;
+  return describeNetworkError();
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function phaseLabel(phase: ActiveTurnView["phase"]): string {
+  if (phase === "reconnecting") return "连接中断，正在重连…";
+  if (phase === "cancelling") return "正在取消…";
+  if (phase === "streaming") return "正在生成…";
+  if (phase === "cancelled") return "已取消";
+  if (phase === "error") return "生成失败";
+  return "已完成";
+}
+
+function relativeTime(iso: string): string {
+  const value = Date.parse(iso);
+  if (!Number.isFinite(value)) return iso;
+  const deltaSeconds = Math.round((value - Date.now()) / 1_000);
+  const formatter = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
+  if (Math.abs(deltaSeconds) < 60) return formatter.format(deltaSeconds, "second");
+  const deltaMinutes = Math.round(deltaSeconds / 60);
+  if (Math.abs(deltaMinutes) < 60) return formatter.format(deltaMinutes, "minute");
+  const deltaHours = Math.round(deltaMinutes / 60);
+  if (Math.abs(deltaHours) < 24) return formatter.format(deltaHours, "hour");
+  return formatter.format(Math.round(deltaHours / 24), "day");
+}
+
+function ErrorNotice({ info, onRetry }: { info: ErrorInfo; onRetry?: () => void }) {
+  return (
+    <div className={`notice notice-${info.kind}`} role="alert">
+      <strong>{info.title}</strong>
+      <span>{info.detail}</span>
+      {info.action ? <span>{info.action}</span> : null}
+      {onRetry && info.retryable ? (
+        <button type="button" className="link-button" onClick={onRetry}>
+          重试
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export default function App() {
+  const api = useMemo(() => createApiClient(), []);
+
+  const [session, setSession] = useState<SessionState>("checking");
+  const [subject, setSubject] = useState("");
+  const [sessionHint, setSessionHint] = useState("");
+
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState<ErrorInfo | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [conversation, setConversation] = useState<ConversationSummary | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [messageCursor, setMessageCursor] = useState<number | null>(null);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<ErrorInfo | null>(null);
+
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [activeTurn, setActiveTurn] = useState<ActiveTurnView | null>(null);
+  const [actionError, setActionError] = useState<ErrorInfo | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+
+  const activeRef = useRef<ActiveTurn | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
+      activeRef.current?.controller.abort();
+      activeRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (renaming) renameInputRef.current?.focus();
+  }, [renaming]);
+
+  function activeView(turn: ActiveTurn, override?: Partial<ActiveTurnView>): ActiveTurnView {
+    const snapshot = turn.assembler.snapshot();
+    return {
+      runId: turn.runId,
+      userText: turn.userText,
+      text: snapshot.text,
+      phase: snapshot.phase,
+      error: null,
+      meta: snapshot.meta,
+      lastSeq: snapshot.lastSeq,
+      ...override,
+    };
+  }
+
+  function flushActiveTurn() {
+    const turn = activeRef.current;
+    if (!turn || !mountedRef.current) return;
+    setActiveTurn(activeView(turn));
+  }
+
+  function scheduleFlush(turn: ActiveTurn) {
+    if (turn !== activeRef.current || flushTimerRef.current !== null) return;
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      flushActiveTurn();
+    }, 40);
+  }
+
+  function cancelFlush() {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+  }
+
+  function stopActiveTurn() {
+    const turn = activeRef.current;
+    activeRef.current = null;
+    turn?.controller.abort();
+    cancelFlush();
+    setActiveTurn(null);
+  }
+
+  async function handleAuthLoss() {
+    setSession("anonymous");
+    setSessionHint("登录状态已失效，请重新使用 Mira ID 登录。");
+    stopActiveTurn();
+  }
+
+  async function loadFirstPage() {
+    setListLoading(true);
+    setListError(null);
+    try {
+      const page = await api.listConversations();
+      if (!mountedRef.current) return;
+      setConversations(sortConversations(page.conversations));
+      setNextCursor(page.nextCursor);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setListError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setListLoading(false);
+    }
+  }
+
+  async function bootstrap() {
+    setSession("checking");
+    setSessionHint("");
+    try {
+      const view = await api.getSession();
+      if (!mountedRef.current) return;
+      setSubject(view.subject);
+      setSession("ready");
+      await loadFirstPage();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      if (error instanceof HttpError && error.needsLogin) {
+        setSession("anonymous");
+        return;
+      }
+      setSession("offline");
+    }
+  }
+
+  useEffect(() => {
+    void bootstrap();
+    // The bootstrap has no reactive inputs; API/setters are stable for this page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function loadMoreConversations() {
+    if (!nextCursor || listLoading) return;
+    setListLoading(true);
+    setListError(null);
+    try {
+      const page = await api.listConversations({ cursor: nextCursor });
+      if (!mountedRef.current) return;
+      setConversations((current) => mergeConversationPage(current, page.conversations));
+      setNextCursor(page.nextCursor);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setListError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setListLoading(false);
+    }
+  }
+
+  async function refreshAfterTerminal(turn: ActiveTurn) {
+    try {
+      const [conversationView, messagePage, conversationPage] = await Promise.all([
+        api.getConversation(turn.conversationId),
+        api.listMessages(turn.conversationId),
+        api.listConversations({ limit: 50 }),
+      ]);
+      if (!mountedRef.current || activeRef.current !== turn) return;
+      setConversation(conversationView);
+      setMessages(terminalMessages(messagePage.messages));
+      setMessageCursor(messagePage.nextCursor);
+      setMessagesError(null);
+      setConversations(sortConversations(conversationPage.conversations));
+      setNextCursor(conversationPage.nextCursor);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (activeRef.current === turn) setMessagesError(errorInfo(error));
+    } finally {
+      // The streamed projection is disposable. Whether the refresh succeeded or
+      // not, the server remains the only history source and no loading state is
+      // allowed to stick around; a failed refresh is retried via the message
+      // error notice / reopening the conversation.
+      if (activeRef.current === turn) {
+        activeRef.current = null;
+        cancelFlush();
+        setActiveTurn(null);
+      }
+    }
+  }
+
+  async function settleTurn(
+    turn: ActiveTurn,
+    text: string,
+    phase: TurnPhase,
+    failure: ErrorInfo | null,
+  ): Promise<void> {
+    if (activeRef.current !== turn) return;
+    cancelFlush();
+    setActiveTurn(activeView(turn, { text, phase, error: failure || (phase === "error" ? describeNetworkError() : null) }));
+    await refreshAfterTerminal(turn);
+  }
+
+  async function recoverFromTerminal(turn: ActiveTurn): Promise<void> {
+    try {
+      let run = await api.getRun(turn.runId);
+      const deadline = Date.now() + 6_000;
+      while (run.status === "running" && Date.now() < deadline) {
+        await sleep(500, turn.controller.signal);
+        if (activeRef.current !== turn) return;
+        run = await api.getRun(turn.runId);
+      }
+      if (activeRef.current !== turn) return;
+      const phase: TurnPhase =
+        run.status === "done" ? "done" : run.status === "cancelled" ? "cancelled" : "error";
+      const failure = phase === "error" ? describeSseError("UPSTREAM_FAILED") : null;
+      await settleTurn(turn, run.answer || turn.assembler.snapshot().text, phase, failure);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (activeRef.current === turn) {
+        await settleTurn(turn, turn.assembler.snapshot().text, "error", errorInfo(error));
+      }
+    }
+  }
+
+  async function consumeTurn(turn: ActiveTurn) {
+    let attempt = 0;
+    while (activeRef.current === turn && !turn.controller.signal.aborted) {
+      try {
+        await api.streamEvents(turn.runId, {
+          since: turn.assembler.lastSeq,
+          signal: turn.controller.signal,
+          onEvent: (event) => {
+            if (activeRef.current !== turn) return;
+            if (!turn.assembler.apply(event)) return;
+            attempt = 0;
+            scheduleFlush(turn);
+          },
+        });
+        if (activeRef.current !== turn) return;
+        const snapshot = turn.assembler.snapshot();
+        if (snapshot.phase !== "streaming") {
+          if (snapshot.error?.code === "EVENTS_EXPIRED") {
+            await recoverFromTerminal(turn);
+            return;
+          }
+          const failure =
+            snapshot.phase === "error"
+              ? snapshot.error
+                ? describeSseError(snapshot.error.code, { retryAfterMs: snapshot.error.retryAfterMs })
+                : describeNetworkError()
+              : null;
+          await settleTurn(turn, snapshot.text, snapshot.phase, failure);
+          return;
+        }
+        throw new Error("event stream ended before a terminal event");
+      } catch (error) {
+        if (turn.controller.signal.aborted || activeRef.current !== turn || isAbort(error)) return;
+        if (error instanceof HttpError) {
+          if (error.needsLogin) {
+            await handleAuthLoss();
+            return;
+          }
+          if (error.isEventsExpired) {
+            await recoverFromTerminal(turn);
+            return;
+          }
+          if (error.status === 404 || error.status === 403 || error.status === 400) {
+            await settleTurn(turn, turn.assembler.snapshot().text, "error", error.info);
+            return;
+          }
+        }
+        attempt += 1;
+        if (attempt > 6) {
+          await settleTurn(turn, turn.assembler.snapshot().text, "error", describeNetworkError());
+          return;
+        }
+        if (activeRef.current === turn) {
+          setActiveTurn(activeView(turn, { phase: "reconnecting", error: describeNetworkError() }));
+        }
+        try {
+          await sleep(backoffDelay(attempt, { baseMs: 500, maxMs: 10_000, jitter: 1 }), turn.controller.signal);
+        } catch {
+          return;
+        }
+      }
+    }
+  }
+
+  function startTurn(conversationId: string, runId: string, userText: string) {
+    stopActiveTurn();
+    const turn: ActiveTurn = {
+      runId,
+      conversationId,
+      userText,
+      assembler: createTurnAssembler(0),
+      controller: new AbortController(),
+    };
+    activeRef.current = turn;
+    setActiveTurn(activeView(turn));
+    void consumeTurn(turn);
+  }
+
+  async function openConversation(conversationId: string) {
+    stopActiveTurn();
+    setSelectedId(conversationId);
+    setConversation(null);
+    setMessages([]);
+    setMessageCursor(null);
+    setMessagesError(null);
+    setMessagesLoading(true);
+    setActionError(null);
+    setNotice(null);
+    setRenaming(false);
+    try {
+      const [conversationView, messagePage] = await Promise.all([
+        api.getConversation(conversationId),
+        api.listMessages(conversationId),
+      ]);
+      if (!mountedRef.current) return;
+      setConversation(conversationView);
+      setMessages(terminalMessages(messagePage.messages));
+      setMessageCursor(messagePage.nextCursor);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (error instanceof HttpError && error.status === 404) {
+        setConversations((current) => removeConversation(current, conversationId));
+        setSelectedId(null);
+      }
+      if (!isAbort(error)) setMessagesError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setMessagesLoading(false);
+    }
+  }
+
+  async function loadOlderMessages() {
+    if (!selectedId || messageCursor === null || messagesLoading) return;
+    setMessagesLoading(true);
+    setMessagesError(null);
+    try {
+      const page = await api.listMessages(selectedId, { before: messageCursor });
+      if (!mountedRef.current) return;
+      setMessages((current) => mergeOlderMessages(terminalMessages(page.messages), current));
+      setMessageCursor(page.nextCursor);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setMessagesError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setMessagesLoading(false);
+    }
+  }
+
+  async function createConversation() {
+    stopActiveTurn();
+    setActionError(null);
+    setNotice(null);
+    try {
+      const created = await api.createConversation();
+      if (!mountedRef.current) return;
+      setConversations((current) => upsertConversation(current, created));
+      setSelectedId(created.conversationId);
+      setConversation(created);
+      setMessages([]);
+      setMessageCursor(null);
+      setMessagesError(null);
+      setRenaming(false);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    }
+  }
+
+  async function sendMessage() {
+    const content = draft.trim();
+    if (content === "" || sending) return;
+    if (activeRef.current) {
+      setActionError(describeSseError("CONFLICT"));
+      return;
+    }
+    setSending(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      let conversationId = selectedId;
+      if (!conversationId) {
+        const created = await api.createConversation();
+        conversationId = created.conversationId;
+        setConversations((current) => upsertConversation(current, created));
+        setSelectedId(created.conversationId);
+        setConversation(created);
+        setMessages([]);
+      }
+      const clientRequestId = createClientRequestId();
+      const result = await api.appendMessage(conversationId, content, { clientRequestId });
+      if (!mountedRef.current) return;
+      setDraft("");
+      // The in-flight turn is rendered from the stream, not as a fabricated
+      // history message. Once terminal, GET messages supplies the server copy.
+      startTurn(conversationId, result.runId, content);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setSending(false);
+    }
+  }
+
+  async function cancelActiveTurn() {
+    const turn = activeRef.current;
+    if (!turn) return;
+    setActiveTurn((current) => (current ? { ...current, phase: "cancelling" } : current));
+    setActionError(null);
+    try {
+      await api.cancelRun(turn.runId);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (error instanceof HttpError && error.status === 404) {
+        await recoverFromTerminal(turn);
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    }
+    window.setTimeout(() => {
+      if (activeRef.current === turn && turn.assembler.snapshot().phase === "streaming") {
+        void recoverFromTerminal(turn);
+      }
+    }, 3_000);
+  }
+
+  async function submitRename() {
+    if (!conversation) return;
+    const title = renameValue.trim();
+    if (title === "" || title === conversation.title) {
+      setRenaming(false);
+      return;
+    }
+    try {
+      const updated = await api.renameConversation(conversation.conversationId, title);
+      if (!mountedRef.current) return;
+      setConversation(updated);
+      setConversations((current) => upsertConversation(current, updated));
+      setRenaming(false);
+      setNotice("会话已重命名");
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    }
+  }
+
+  async function deleteConversation() {
+    if (!conversation) return;
+    if (!window.confirm(`确认删除会话“${conversation.title}”？历史消息将一并消失。`)) return;
+    const conversationId = conversation.conversationId;
+    stopActiveTurn();
+    setActionError(null);
+    try {
+      await api.deleteConversation(conversationId);
+      if (!mountedRef.current) return;
+      setConversations((current) => removeConversation(current, conversationId));
+      setSelectedId(null);
+      setConversation(null);
+      setMessages([]);
+      setMessageCursor(null);
+      setNotice("会话已删除");
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (error instanceof HttpError && error.status === 404) {
+        setConversations((current) => removeConversation(current, conversationId));
+        setSelectedId(null);
+        setConversation(null);
+        setMessages([]);
+        setNotice("会话已不存在");
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    }
+  }
+
+  async function logout() {
+    try {
+      await api.logout();
+    } catch {
+      // A local logout still drops the UI state; the session cookie is cleared
+      // best-effort by the server. Never retain conversation data in the view.
+    }
+    stopActiveTurn();
+    setSession("anonymous");
+    setSubject("");
+    setConversations([]);
+    setNextCursor(null);
+    setSelectedId(null);
+    setConversation(null);
+    setMessages([]);
+    setActiveTurn(null);
+  }
+
+  const cancellable =
+    activeTurn !== null &&
+    (activeTurn.phase === "streaming" || activeTurn.phase === "reconnecting" || activeTurn.phase === "cancelling");
+
+  if (session === "checking") {
+    return (
+      <main className="centered">
+        <div className="card">
+          <h1>Mira Cloud Pi</h1>
+          <p className="muted">正在检查登录状态…</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (session === "anonymous") {
+    return (
+      <main className="centered">
+        <div className="card">
+          <h1>Mira Cloud Pi</h1>
+          <p>{sessionHint || "需要 Mira ID 登录后才能使用云 Agent 对话。"}</p>
+          <a className="primary button" href="/oauth/start">
+            使用 Mira ID 登录
+          </a>
+        </div>
+      </main>
+    );
+  }
+
+  if (session === "offline") {
+    return (
+      <main className="centered">
+        <div className="card">
+          <h1>Mira Cloud Pi</h1>
+          <p>暂时无法连接 Cloud Pi 服务。</p>
+          <button type="button" className="secondary" onClick={() => void bootstrap()}>
+            重新连接
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <div>
+          <h1>Mira Cloud Pi</h1>
+          <p className="muted small">账号：{subject || "已登录"}</p>
+        </div>
+        <button type="button" className="secondary small" onClick={() => void logout()}>
+          退出登录
+        </button>
+      </header>
+
+      <div className="workspace">
+        <aside className="sidebar" aria-label="会话列表">
+          <div className="sidebar-top">
+            <button type="button" className="primary" onClick={() => void createConversation()}>
+              新建会话
+            </button>
+            <button type="button" className="secondary small" onClick={() => void loadFirstPage()} disabled={listLoading}>
+              刷新
+            </button>
+          </div>
+
+          {listError ? <ErrorNotice info={listError} onRetry={() => void loadFirstPage()} /> : null}
+
+          {listLoading && conversations.length === 0 ? <p className="muted small">正在加载会话…</p> : null}
+          {!listLoading && conversations.length === 0 && !listError ? (
+            <p className="muted small">还没有会话。新建一个会话开始提问。</p>
+          ) : null}
+
+          <ul className="conversation-list">
+            {conversations.map((item) => (
+              <li key={item.conversationId}>
+                <button
+                  type="button"
+                  className={`conversation-item ${item.conversationId === selectedId ? "selected" : ""}`}
+                  onClick={() => void openConversation(item.conversationId)}
+                >
+                  <span className="conversation-title">{item.title || "未命名会话"}</span>
+                  <span className="muted small">
+                    {item.turnCount} 轮 · {relativeTime(item.updatedAt)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          {nextCursor ? (
+            <button type="button" className="secondary small full" onClick={() => void loadMoreConversations()} disabled={listLoading}>
+              {listLoading ? "正在加载…" : "加载更多会话"}
+            </button>
+          ) : null}
+        </aside>
+
+        <section className="chat" aria-label="对话">
+          {notice ? (
+            <div className="notice notice-success" role="status">
+              <span>{notice}</span>
+              <button type="button" className="link-button" onClick={() => setNotice(null)}>
+                关闭
+              </button>
+            </div>
+          ) : null}
+          {actionError ? <ErrorNotice info={actionError} /> : null}
+
+          {!conversation ? (
+            <div className="empty-chat">
+              <h2>开始一段多轮对话</h2>
+              <p className="muted">
+                从左侧选择历史会话，或新建一个会话。多轮上下文由服务端组装，浏览器不会提交历史。
+              </p>
+              <button type="button" className="primary" onClick={() => void createConversation()}>
+                新建会话
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="chat-header">
+                {renaming ? (
+                  <form
+                    className="rename-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void submitRename();
+                    }}
+                  >
+                    <input
+                      ref={renameInputRef}
+                      value={renameValue}
+                      onChange={(event) => setRenameValue(event.target.value)}
+                      maxLength={80}
+                      aria-label="会话标题"
+                    />
+                    <button type="submit" className="primary small">
+                      保存
+                    </button>
+                    <button type="button" className="secondary small" onClick={() => setRenaming(false)}>
+                      取消
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <div>
+                      <h2>{conversation.title || "未命名会话"}</h2>
+                      <p className="muted small">
+                        {conversation.turnCount} 轮 · 更新于 {relativeTime(conversation.updatedAt)}
+                      </p>
+                    </div>
+                    <div className="chat-actions">
+                      <button
+                        type="button"
+                        className="secondary small"
+                        onClick={() => {
+                          setRenameValue(conversation.title);
+                          setRenaming(true);
+                        }}
+                      >
+                        重命名
+                      </button>
+                      <button type="button" className="danger small" onClick={() => void deleteConversation()}>
+                        删除
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="messages" aria-live="polite">
+                {messageCursor !== null ? (
+                  <button
+                    type="button"
+                    className="secondary small load-older"
+                    onClick={() => void loadOlderMessages()}
+                    disabled={messagesLoading}
+                  >
+                    {messagesLoading ? "正在加载…" : "加载更早消息"}
+                  </button>
+                ) : null}
+
+                {messagesError ? <ErrorNotice info={messagesError} onRetry={() => void openConversation(conversation.conversationId)} /> : null}
+                {messagesLoading && messages.length === 0 ? <p className="muted small">正在加载消息…</p> : null}
+
+                {messages.map((message) => (
+                  <article key={message.messageId} className={`message message-${message.role}`}>
+                    <div className="message-role">
+                      {message.role === "user" ? "你" : "Pi"}
+                      {message.role === "assistant" && message.status !== "done" ? (
+                        <span className={`status status-${message.status}`}>
+                          {message.status === "cancelled" ? "已取消" : message.status === "error" ? "失败" : "生成中"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="message-content">
+                      {message.content || (message.status === "cancelled" ? "（已取消，尚未生成内容）" : "")}
+                    </div>
+                  </article>
+                ))}
+
+                {!messagesLoading && messages.length === 0 && !activeTurn ? (
+                  <p className="muted small">这个会话还没有已完成的问答。发送第一条消息开始。</p>
+                ) : null}
+
+                {activeTurn ? (
+                  <>
+                    <article className="message message-user">
+                      <div className="message-role">你</div>
+                      <div className="message-content">{activeTurn.userText}</div>
+                    </article>
+                    <article className="message message-assistant">
+                      <div className="message-role">
+                        Pi
+                        <span className={`status status-${activeTurn.phase}`}>{phaseLabel(activeTurn.phase)}</span>
+                      </div>
+                      {activeTurn.text ? (
+                        <div className="message-content">{activeTurn.text}</div>
+                      ) : (
+                        <div className="typing" aria-label="等待首个字">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                      )}
+                      {activeTurn.error ? <ErrorNotice info={activeTurn.error} /> : null}
+                      {activeTurn.meta?.turnIndex ? (
+                        <p className="muted small">
+                          第 {activeTurn.meta.turnIndex} 轮
+                          {typeof activeTurn.meta.contextTurns === "number" ? ` · 参考 ${activeTurn.meta.contextTurns} 轮上下文` : ""}
+                          {activeTurn.meta.trimmed ? " · 已裁剪过长历史" : ""}
+                          {activeTurn.meta.memoryIdsUsed?.length ? ` · 使用 ${activeTurn.meta.memoryIdsUsed.length} 条记忆` : ""}
+                        </p>
+                      ) : null}
+                    </article>
+                  </>
+                ) : null}
+              </div>
+
+              <form
+                className="composer"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void sendMessage();
+                }}
+              >
+                <textarea
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                  rows={3}
+                  maxLength={32_768}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                />
+                <div className="composer-actions">
+                  {cancellable ? (
+                    <button type="button" className="danger" onClick={() => void cancelActiveTurn()} disabled={activeTurn?.phase === "cancelling"}>
+                      {activeTurn?.phase === "cancelling" ? "正在取消…" : "取消回答"}
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="primary"
+                      disabled={sending || activeTurn !== null || draft.trim() === ""}
+                    >
+                      {sending ? "正在发送…" : "发送"}
+                    </button>
+                  )}
+                </div>
+              </form>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

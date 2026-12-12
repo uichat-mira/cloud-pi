@@ -1,0 +1,136 @@
+export interface ConversationSummary {
+  conversationId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  turnCount: number;
+  lastRunId: string | null;
+}
+
+export interface ConversationListPage {
+  conversations: ConversationSummary[];
+  nextCursor: string | null;
+}
+
+export type MessageRole = "user" | "assistant";
+export type MessageStatus = "done" | "cancelled" | "error" | "running";
+
+export interface ConversationMessage {
+  messageId: string;
+  role: MessageRole;
+  content: string;
+  createdAt: string;
+  runId: string | null;
+  status: MessageStatus;
+}
+
+export interface MessageListPage {
+  messages: ConversationMessage[];
+  nextCursor: number | null;
+}
+
+export interface AppendMessageResult {
+  conversationId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+  runId: string;
+  status: string;
+  eventsUrl: string;
+  createdAt: string;
+}
+
+export interface RunView {
+  runId: string;
+  status: "running" | "done" | "error" | "cancelled";
+  answer: string;
+  finishReason: string | null;
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    usageSource: "provider" | "estimated";
+  } | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  lastEventSeq: number;
+  cancelledBy?: string;
+}
+
+export interface SessionView {
+  subject: string;
+  [key: string]: unknown;
+}
+
+export interface AskEventMeta {
+  v?: number;
+  runId?: string;
+  model?: string;
+  maxOutputTokens?: number;
+  startedAt?: string;
+  conversationId?: string;
+  turnIndex?: number;
+  contextTurns?: number;
+  trimmed?: boolean;
+  memoryIdsUsed?: string[];
+}
+
+export interface AskUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  usageSource?: "provider" | "estimated";
+}
+
+export interface AskMetaEvent {
+  type: "meta";
+  seq: number;
+  meta: AskEventMeta;
+}
+
+export interface AskDeltaEvent {
+  type: "delta";
+  seq: number;
+  text: string;
+}
+
+export interface AskDoneEvent {
+  type: "done";
+  seq: number;
+  finishReason: string | null;
+  usage: AskUsage | null;
+  durationMs?: number;
+}
+
+export type AskErrorCode =
+  | "INVALID_REQUEST"
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "RATE_LIMITED"
+  | "BUDGET_EXCEEDED"
+  | "TIMEOUT"
+  | "UPSTREAM_FAILED"
+  | "CANCELLED"
+  | "EVENTS_EXPIRED";
+
+export interface AskErrorEvent {
+  type: "error";
+  seq: number;
+  code: AskErrorCode | string;
+  message: string;
+  retryable: boolean;
+  retryAfterMs?: number;
+}
+
+export type AskEvent = AskMetaEvent | AskDeltaEvent | AskDoneEvent | AskErrorEvent;
+
+export type TurnPhase = "streaming" | "done" | "cancelled" | "error";
+
+export interface TurnSnapshot {
+  lastSeq: number;
+  text: string;
+  phase: TurnPhase;
+  meta: AskEventMeta | null;
+  error: AskErrorEvent | null;
+  finishReason: string | null;
+}
