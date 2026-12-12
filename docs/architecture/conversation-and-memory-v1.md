@@ -1,10 +1,17 @@
-# Contract: cloud-pi Conversation + Memory v1（B0 评审候选）
+# Contract: cloud-pi Conversation + Memory v1
 
-> 状态：**评审候选（B0）**。本文只定义协议语义；评审通过前不得据此声称能力已实现。
+> 状态：**v1（AGT-117 已实现本地 T1/T2，T3 真机与生产真模型证据待补）**。本文只定义协议语义；
+> 本地测试通过不等于真实 Cloud Auth 签发、真机链路或生产部署已完成。
 > 改契约须在同一 PR 同步修改本文。
 > 归属：cloud-pi（云 Agent 运行时）。本文不定义 mira-cloud 产品面，也不改 Cloud Auth 的登记 / OAuth / 短票合同。
 > 维护者决定（2026-12-12）：对话必须**多轮**并具备**跨会话长期记忆**；手机端入口为 Pi 专属；绑定交互采用方案 A（浏览器授权 + 回前台复查），不引入原生回调。
 > 前置：单轮 [Ask + SSE v1](ask-sse-v1.md) 已冻结；本文复用其事件协议，不改变其语义。
+>
+> 实现位置：`src/conversation/`、`src/memory/`、`src/api/conversation-service.mjs`、
+> `src/api/instance-auth.mjs`、`src/api/router.mjs`、`src/mira/conversation.mjs`。
+> 存储布局：`<CLOUD_AGENT_STATE_DIR>/conversations/<accountId>/…`、
+> `<CLOUD_AGENT_STATE_DIR>/memory/<accountId>/…`；单个 turn 仍写入既有
+> `<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>/…`。
 
 ---
 
@@ -228,13 +235,17 @@
 
 ## 5. 鉴权：Mira ID 实例短票
 
-- 本文全部端点（含复用的 `/v1/ask*`）**只接受 Mira ID 实例短票**（EdDSA JWS）。拒绝裸 Cloud Session、拒绝其他 audience 的票。
-- 校验项（缺一不可）：`issuer = mira:cloud-auth`、`app_id = cloud-pi-6260381`、`service_id = 契约声明的服务`、`aud` 精确等于声明的 `resource`、`exp` / `nbf` 有效、未知 claims 拒绝。
-- `accountId` **只**来自 `sub`；请求体或请求头中的账号字段一律忽略。
-- 票 TTL ≤ 600s；客户端每个新 run 重新取票。**run 存活期内不因票过期中断**：创建消息与建立 SSE 时校验，之后不再校验。
+- 本文全部端点（含对话 run 复用的 `/v1/ask/:runId*` 读取/订阅/取消）**只接受 Mira ID 实例短票**（EdDSA JWS）。拒绝裸 Cloud Session（`mcs_v1…`）、拒绝其他 audience 的票。单轮 `POST /v1/ask` 保持 Ask v1 的既有入口不变。
+- 服务声明（manifest assistant 可见）：`serviceId = conversation`、`resource = <public origin>/v1`、`scope = conversation`、`endpoint = <public origin>/v1/conversations`、`targets = ["mobile"]`。MCP `ask` 保持 `serviceId = ask`、`resource = <origin>/mcp`，两套 audience 不重叠。
+- 校验项（缺一不可）：`issuer = mira:cloud-auth`、`app_id = cloud-pi-6260381`（实例登记的 APP_ID）、`service_id = conversation`、`aud` 与 `resource` 精确等于 `<public origin>/v1`、`exp` / `nbf` 有效（允许 30s 时钟偏差）、`scope` 含 `conversation`、未知 claims 拒绝。
+- `accountId` **只**来自 `sub`；请求体或请求头中的账号字段（含 `x-cloud-account-id`）一律忽略。离线验签，JWKS 缓存；不要求在线 introspection。
+- 票 TTL ≤ 600s；客户端每个新 run 重新取票。**run 存活期内不因票过期中断**：创建/追加消息与建立 SSE 时校验，之后 run 继续至终态。
 - 撤销滞后 = 票 TTL（≤600s）；离线票据不声称可瞬时撤销，运维文档须写明该窗口。
-- 越权语义：他人 `conversationId` / `memoryId` / `runId` 一律 `404`；路径穿越（如 `c-../`）被拒。
+- 越权语义：他人 `conversationId` / `memoryId` / `runId` 一律 `404`；无效/错误票据返回 `401`（scope 不足为 `403`），且不因资源是否存在改变结果；路径穿越（如 `c-../`）被拒。
 - 传输：仅 HTTPS；事件流禁止压缩（沿用 Ask v1）。
+- 部署注记：公开 `owner-gateway` 需把 `Authorization` 原样转发到 conversation / memory / 对话 run SSE 路径，不得先用 Cloud Session 拦截；该转发属于部署组合根，需在真实环境验证（见 §9 证据缺口）。
+
+> 已知实现缺口：本仓库的 loopback API 已实现上述校验；公网网关对 conversation 路径的短票透传与真实 Cloud Auth 目录签发（OPS-059）尚未在本卡的真机/生产证据中闭环。
 
 ---
 
@@ -265,14 +276,19 @@
 
 ## 8. 兼容与版本
 
-- 本文为 **conversation v1**；SSE 仍为 `cloud.pi.ask.v1`，只新增可选字段。
+- 本文为 **conversation v1**；SSE 仍为 `cloud.pi.ask.v1`，只新增可选 `meta` 字段。
+- manifest `manifestRevision` 由 1 升到 2，新增 `conversation` 服务声明；这是**只增**变更，`ask` MCP 服务声明不变。
 - 单轮 `POST /v1/ask` 行为保持不变，但新特性只在 conversation 端点提供。
 - 字段只增不改、错误码只增不删；移除字段或改变语义 = 升 `v2`，且双跑一个发布周期。
 - 客户端必须容忍未知 `event` 类型与未知字段（前向兼容）。
+- 新增 API 错误类：`unauthenticated`（401）、`forbidden`（403）；既有错误类不变。
+- 本卡不改变 `<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>` 的既有布局，只在其上增加 `conversations/` 与 `memory/` 两个账号隔离目录。
 
 ---
 
 ## 9. 验收矩阵
+
+**实现状态（AGT-117）**：第 1–10 项已由 `tests/agt-117-conversation-memory.test.mjs`（真实文件持久化 + 真实 EdDSA/JWKS 验签）和 `npm run conversation:demo`（本地两轮 + 记忆）覆盖；第 11–15 项依赖 owner-gateway 部署、真机与真实 Cloud Auth 签发，尚未在本卡闭环，不得据此声称生产可用。第 8 项中的日预算/并发复用 Ask v1 的既有测试，本卡未重复真实模型压测。
 
 **服务端（T1/T2，可自动）**
 
@@ -300,13 +316,13 @@
 
 ---
 
-## 10. 未决项（施工前须清零）
+## 10. 未决项与本卡决定
 
-1. **resource 粒度**：单服务单 `resource`（如 `https://pi.6260381.xyz/v1`）覆盖 ask / conversations / memory，还是按端点拆多个 `serviceId`？需与 cloud-auth OPS-059 对齐后冻结。
-2. **记忆写入策略**：是否允许模型自主写入（默认允许，受工具治理），还是必须用户显式确认。
-3. **账号停用 / 注销**时会话与记忆的清除方式与保留期。
-4. 上下文轮数、输入预算、记忆条数的默认值是否按模型调整。
-5. 会话正文是否需要静态加密。
+1. **resource 粒度**：本卡冻结为单服务 `serviceId = conversation` + 单 `resource = <public origin>/v1`，覆盖 conversations / memory 及对话 run 的 ask 读取/SSE；MCP `ask` 保持独立 `serviceId = ask` + `<origin>/mcp`。Cloud Auth 目录允许 agent 型服务声明仍依赖 OPS-059；若 OPS-059 要求按端点拆分，属于契约变更，须新卡升版本。
+2. **记忆写入策略**：本卡实现为受治理工具 `memory_write`，默认允许模型在对话 run 中写入；账号由服务端绑定，模型输入不能选择账号。凭据样内容、超长内容被拒绝而非截断。
+3. **账号停用 / 注销**：本卡不实现自动清除或保留期；不得自行发明保留策略。当前仅提供用户主动删除会话/记忆。
+4. 上下文轮数、输入预算、记忆条数默认值：冻结为 §2 / §6 / §4 的值（20 轮、24000 token、10 条、15% 记忆预算），可通过 `contextOptions` 调整但仍受同一契约约束。
+5. 会话正文静态加密：本卡未实现，仅依赖状态目录权限；作为已知缺口记录，不声称已加密。
 
 ---
 

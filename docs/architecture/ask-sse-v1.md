@@ -144,7 +144,7 @@ data: {"seq":3,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 
 - 身份**只**来自 `GET /v1/auth/session` 的 `data.account.id`；请求体/头里的任何 account 字段一律忽略。
 - 会话校验缓存：TTL **45s**（30–60s 区间中值），key = `sha256(token)`；**吊销最长滞后 45s**，写进运维文档。
-- 令牌口径：复用 Cloud Auth 会话令牌 `mcs_v1`（**临时技术债**）。退出条件：Cloud Auth 提供 `mira:cloud-agent` audience 后，客户端改取该凭证，服务端只换校验来源，事件协议不变。
+- 令牌口径：单轮 `POST /v1/ask` 暂复用 Cloud Auth 会话令牌 `mcs_v1`（**临时技术债**）。多轮会话与记忆端点已按 [Conversation + Memory v1](conversation-and-memory-v1.md) §5 退出该技术债，改用 Mira ID 实例短票；单轮入口保持既有兼容行为，后续可单独迁移。
 - 存储布局：`<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>/{run.json,events.jsonl}`。
 - `runId` 必须匹配 `^r-[0-9]{8}T[0-9]{6}-[a-z0-9]{6}$` 并做规范化路径校验（防穿越）。
 - 越权语义：他人 run → **404 `NOT_FOUND`**（不用 403，避免泄漏存在性）。

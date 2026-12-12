@@ -74,14 +74,14 @@ function assertStrictShape(manifest, expectedAppId) {
   assert.equal(manifest.name, "Mira Cloud Pi");
   assert.equal(manifest.description, "自托管的 Mira 云 Agent 运行时");
   assert.equal(manifest.homeUrl, `${ORIGIN}/`);
-  assert.equal(manifest.manifestRevision, 1);
+  assert.equal(manifest.manifestRevision, 2);
   assert.equal(manifest.oauth.clientId, "cloud-pi-6260381");
   assert.deepEqual(manifest.oauth.redirectUris, [`${ORIGIN}/oauth/callback`]);
   assert.equal(manifest.registrationVerification.endpoint, `${ORIGIN}${MIRA_REGISTRATION_VERIFY_PATH}`);
-  assert.equal(manifest.services.length, 1);
+  assert.equal(manifest.services.length, 2);
 
-  const service = manifest.services[0];
-  assert.equal(service.serviceId, "ask");
+  const service = manifest.services.find((entry) => entry.serviceId === "ask");
+  assert.ok(service, "the MCP ask service must remain declared");
   assert.equal(service.name, "问答服务");
   assert.equal(service.type, "mcp");
   assert.equal(service.protocol.name, "mcp");
@@ -107,6 +107,20 @@ function assertStrictShape(manifest, expectedAppId) {
   assert.deepEqual(Object.keys(service.protocol).sort(), ["endpoint", "name", "version"]);
   const toolRefs = (service.capabilities ?? []).flatMap((capability) => capability.toolRefs).sort();
   assert.deepEqual(toolRefs, [...MCP_TOOL_NAMES].sort());
+
+  const conversation = manifest.services.find((entry) => entry.serviceId === "conversation");
+  assert.ok(conversation, "the conversation service must be declared");
+  assert.equal(conversation.name, "对话服务");
+  assert.equal(conversation.type, "http");
+  assert.equal(conversation.protocol.name, "http");
+  assert.equal(conversation.protocol.endpoint, `${ORIGIN}/v1/conversations`);
+  assert.equal(conversation.resource, `${ORIGIN}/v1`);
+  assert.deepEqual(conversation.scopes, ["conversation"]);
+  assert.deepEqual(conversation.targets, ["mobile"]);
+  for (const key of Object.keys(conversation)) {
+    assert.ok(allowedServiceKeys.has(key), `unexpected conversation service key ${key}`);
+  }
+  assert.equal(conversation.extensions.sse, "/v1/ask/:runId/events");
   assertSameOrigin(manifest);
 }
 

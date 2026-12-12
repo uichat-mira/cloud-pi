@@ -25,6 +25,11 @@ import { DEFAULT_API_HOST, DEFAULT_API_PORT } from "./api/contracts.mjs";
 import { createAskQuota } from "./ask/quota.mjs";
 import { createAskRuntimeAdapter } from "./ask/runtime.mjs";
 import { createAskStore } from "./ask/store.mjs";
+import { createAskService } from "./api/ask-service.mjs";
+import { createConversationService } from "./api/conversation-service.mjs";
+import { createInstanceTicketAuthenticator, loadConversationAuthConfig } from "./api/instance-auth.mjs";
+import { createConversationStore } from "./conversation/store.mjs";
+import { createMemoryStore } from "./memory/store.mjs";
 import { createDeliveringScheduler } from "./delivery/scheduler.mjs";
 import { createWecomDeliverySender } from "./delivery/wecom-sender.mjs";
 import { DELIVERY_ERROR, DeliveryError } from "./delivery/contracts.mjs";
@@ -190,7 +195,13 @@ export const defaultAppDeps = {
   createChatRunRecorder,
   createAskStore,
   createAskQuota,
+  createAskService,
   createAskRuntime: createAskRuntimeAdapter,
+  createConversationStore,
+  createMemoryStore,
+  createConversationService,
+  createInstanceTicketAuthenticator,
+  loadConversationAuthConfig,
   async loadResearchDeps({ runsDir, env, log }) {
     const [{ loadAgentRuntimePort }, searchModule, readModule, { generateRunId }] = await Promise.all([
       import("./research/port.mjs"),
@@ -437,8 +448,57 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       // dir; the runtime is the same Agent Runtime port constructed above, only
       // adapted to the single-turn Ask interface. No second provider client.
       const askStore = collaborators.createAskStore({ stateDir: appConfig.stateDir, env, now });
+      // A run interrupted by a restart becomes a terminal `error` instead of a
+      // permanently "running" conversation that rejects every new turn.
+      if (typeof askStore?.recoverInterruptedRuns === "function") {
+        const recoveredRuns = await askStore.recoverInterruptedRuns();
+        if (recoveredRuns.length > 0) {
+          log({ level: "warn", event: "cloud_agent_ask_runs_recovered", count: recoveredRuns.length });
+        }
+      }
       const askQuota = collaborators.createAskQuota({ stateDir: appConfig.stateDir, env, now });
       const askRuntime = collaborators.createAskRuntime({ runtimePort: researchDeps.runtimePort });
+      // One Ask service instance owns execution, listeners and terminal hooks;
+      // both the HTTP ask routes and conversation turns share it so live SSE
+      // deltas reach subscribers no matter which entry created the run.
+      const askService = collaborators.createAskService({
+        store: askStore,
+        runtime: askRuntime,
+        now,
+        quota: askQuota,
+        logger: { info: () => {}, warn: () => {} },
+      });
+
+      // 4c. Conversations and cross-session memory. The short-ticket verifier
+      // pins issuer + APP_ID + serviceId + resource; conversation endpoints never
+      // accept a bare Cloud Session. The ask service remains the single execution
+      // and SSE path for every turn.
+      const conversationStore = collaborators.createConversationStore({
+        stateDir: appConfig.stateDir,
+        env,
+        now,
+      });
+      const memoryStore = collaborators.createMemoryStore({ stateDir: appConfig.stateDir, env, now });
+      const conversation = collaborators.createConversationService({
+        conversationStore,
+        memoryStore,
+        ask: askService,
+        now,
+        contextOptions: {},
+        logger: { warn: () => {} },
+      });
+      const conversationAuthConfig = collaborators.loadConversationAuthConfig(env, {
+        // The registered APP_ID is operator configuration (same env name MCP
+        // already uses); the generated identity is only the local fallback.
+        appId:
+          (typeof env.CLOUD_AGENT_APP_ID === "string" && env.CLOUD_AGENT_APP_ID.trim()) ||
+          applicationIdentity.appId,
+        publicOrigin: undefined,
+      });
+      const instanceAuth = collaborators.createInstanceTicketAuthenticator({
+        config: conversationAuthConfig,
+        logger: { warn: () => {} },
+      });
 
       // 5. loopback management API.
       setPhase("api");
@@ -450,9 +510,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         port: appConfig.api.port,
         logger: { info: () => {}, warn: () => {} },
         shutdownTimeoutMs: appConfig.shutdownTimeoutMs,
-        askStore,
-        askRuntime,
-        askQuota,
+        askService,
+        conversation,
+        instanceAuth,
         stateDir: appConfig.stateDir,
         applicationIdentity,
       });
