@@ -44,11 +44,12 @@ node -e 'const f=require("fs").readFileSync(process.argv[1],"utf8"); console.log
 
 清单由 `src/mira/application.mjs` 从实例身份和 AGT-109 的 `buildMcpServiceDeclaration()` 构造，不维护手写副本。固定公开值：
 
-- `projectId: "cloud-pi"`、`name: "Mira Cloud Pi"`、`manifestRevision: 1`；
+- `projectId: "cloud-pi"`、`name: "Mira Cloud Pi"`、`manifestRevision: 2`（AGT-117 新增 conversation 服务）；
 - `homeUrl: "https://pi.6260381.xyz/"`；
 - `oauth.clientId: "cloud-pi-6260381"`、`oauth.redirectUris: ["https://pi.6260381.xyz/oauth/callback"]`；
 - `registrationVerification.endpoint: "https://pi.6260381.xyz/mira/verify-registration"`；
-- `services[0]` 为 `serviceId: "ask"` 的 MCP 服务，协议版本 `2026-07-28`，端点 `https://pi.6260381.xyz/mcp`。
+- `services[0]` 为 `serviceId: "ask"` 的 MCP 服务，协议版本 `2026-07-28`，端点 `https://pi.6260381.xyz/mcp`；
+- `services[1]` 为 `serviceId: "conversation"` 的 HTTP 服务，资源 `https://pi.6260381.xyz/v1`，端点 `https://pi.6260381.xyz/v1/conversations`，scope `conversation`，`targets: ["mobile"]`（AGT-117）。
 
 `/mcp` 已由 AGT-109 实现；本卡不修改其协议、错误码或鉴权语义。所有清单 URL 与登记 Origin 同源，`redirectUris` 不含 query/fragment/通配。
 

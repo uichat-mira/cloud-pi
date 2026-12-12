@@ -130,14 +130,16 @@ function toAskView(run) {
   };
 }
 
-function validateCreateBody(body) {
+function validateCreateBody(body, { assembled = false } = {}) {
   if (!isObject(body)) throw invalid("request body must be a JSON object");
 
   const prompt = body.prompt;
   if (typeof prompt !== "string" || prompt.trim().length === 0) {
     throw invalid("prompt is required");
   }
-  if (prompt.length > ASK_LIMITS.maxPromptChars) {
+  // A conversation turn is assembled on the server from history + memory, so its
+  // character count is not a client wire limit. The byte ceiling still applies.
+  if (!assembled && prompt.length > ASK_LIMITS.maxPromptChars) {
     throw invalid(`prompt must not exceed ${ASK_LIMITS.maxPromptChars} characters`);
   }
   if (Buffer.byteLength(prompt, "utf8") > ASK_LIMITS.maxPromptBytes) {
@@ -243,6 +245,8 @@ export function createAskService({
   const subscriberCounts = new Map();
   const detachTimers = new Map();
   const quotaGrants = new Map();
+  /** Optional observers notified once a run reaches its terminal state. */
+  const settleHooks = new Map();
 
   function prune(nowMs) {
     for (const [key, entry] of idempotency) {
@@ -364,7 +368,17 @@ export function createAskService({
       };
       await store.finalizeAskRun(ownerAccountId, runId, patch);
       await settleQuota(ownerAccountId, key, patch.usage);
-      return await store.readAskRun(ownerAccountId, runId);
+      const final = await store.readAskRun(ownerAccountId, runId);
+      const hook = settleHooks.get(key);
+      settleHooks.delete(key);
+      if (hook) {
+        try {
+          await hook(toAskView(final));
+        } catch (error) {
+          logger.warn?.(`ask: settle observer failed (${error?.name ?? "Error"})`);
+        }
+      }
+      return final;
     })();
     entry.promise.catch(() => {
       if (terminalOps.get(key) === entry) terminalOps.delete(key);
@@ -427,7 +441,7 @@ export function createAskService({
     }
   }
 
-  async function createNew(ownerAccountId, input, nowDate, nowMs, idempotencyKey) {
+  async function createNew(ownerAccountId, input, nowDate, nowMs, idempotencyKey, extras = {}) {
     if (!runtime || typeof runtime.run !== "function") {
       throw unavailable("ask runtime is not configured");
     }
@@ -458,11 +472,16 @@ export function createAskService({
         throw new Error("ask store returned an invalid runId");
       }
       if (idempotencyKey) idempotency.set(idempotencyKey, { runId: run.runId, at: nowMs });
+      const key = runKey(ownerAccountId, run.runId);
+      if (typeof extras.onTerminal === "function") {
+        settleHooks.set(key, extras.onTerminal);
+      }
 
       const startedAt = clock().toISOString();
       await append(ownerAccountId, run.runId, {
         type: "meta",
         data: {
+          ...(isObject(extras.meta) ? extras.meta : {}),
           v: 1,
           runId: run.runId,
           accountIdHash: accountIdHash(ownerAccountId),
@@ -473,20 +492,22 @@ export function createAskService({
       });
     } catch (error) {
       grant?.release();
+      if (run?.runId) settleHooks.delete(runKey(ownerAccountId, run.runId));
       throw error;
     }
     if (grant) quotaGrants.set(runKey(ownerAccountId, run.runId), grant);
 
-    startExecution(ownerAccountId, run.runId, input.prompt);
+    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools);
     const current = (await readRun(ownerAccountId, run.runId)) ?? run;
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
 
-  async function create(body, { accountId: requestAccountId } = {}) {
+  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, assembled = false } = {}) {
     const ownerAccountId = accountFor(requestAccountId);
-    const input = validateCreateBody(body);
+    const input = validateCreateBody(body, { assembled });
     const nowDate = clock();
     const nowMs = nowDate.getTime();
+    const extras = { meta, customTools, onTerminal };
     prune(nowMs);
 
     if (input.clientRequestId) {
@@ -499,7 +520,7 @@ export function createAskService({
       }
       const pending = pendingCreates.get(key);
       if (pending) return await pending;
-      const promise = createNew(ownerAccountId, input, nowDate, nowMs, key);
+      const promise = createNew(ownerAccountId, input, nowDate, nowMs, key, extras);
       pendingCreates.set(key, promise);
       try {
         return await promise;
@@ -508,10 +529,10 @@ export function createAskService({
       }
     }
 
-    return await createNew(ownerAccountId, input, nowDate, nowMs, null);
+    return await createNew(ownerAccountId, input, nowDate, nowMs, null, extras);
   }
 
-  function startExecution(ownerAccountId, runId, prompt) {
+  function startExecution(ownerAccountId, runId, prompt, customTools) {
     const key = runKey(ownerAccountId, runId);
     const controller = new AbortController();
     activeRuns.set(key, controller);
@@ -520,13 +541,13 @@ export function createAskService({
         activeRuns.delete(key);
         return;
       }
-      void execute(ownerAccountId, runId, prompt, controller).catch((error) => {
+      void execute(ownerAccountId, runId, prompt, controller, customTools).catch((error) => {
         logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
       });
     });
   }
 
-  async function execute(ownerAccountId, runId, prompt, controller) {
+  async function execute(ownerAccountId, runId, prompt, controller, customTools) {
     const key = runKey(ownerAccountId, runId);
     if (terminalOps.has(key)) {
       activeRuns.delete(key);
@@ -536,6 +557,7 @@ export function createAskService({
     try {
       record = await runtime.run(prompt, {
         signal: controller.signal,
+        customTools,
         onEvent: (event) => {
           if (terminalOps.has(key)) return;
           if (event?.type !== "text_delta") return;
@@ -672,6 +694,40 @@ export function createAskService({
     return final ? toAskView(final) : { runId, status: "cancelled" };
   }
 
+  /**
+   * Permanently delete a run when the owning conversation is deleted. This
+   * intentionally bypasses the terminal-state guard because the data must no
+   * longer be readable, but an in-flight run is cancelled first so the runtime
+   * cannot keep writing into the removed directory.
+   */
+  async function deleteRun(runId, { accountId: requestAccountId } = {}) {
+    const ownerAccountId = accountFor(requestAccountId);
+    if (!isValidAskRunId(runId)) throw invalid("invalid ask run id");
+    const key = runKey(ownerAccountId, runId);
+    const run = await readRun(ownerAccountId, runId);
+    if (!run) return { runId, deleted: false };
+    if (!TERMINAL_STATUS.has(run.status)) {
+      try {
+        await cancel(runId, { accountId: ownerAccountId });
+      } catch {
+        // Cancellation is best effort; the directory is removed either way.
+      }
+    }
+    clearDetach(key);
+    activeRuns.get(key)?.abort();
+    activeRuns.delete(key);
+    terminalOps.delete(key);
+    settleHooks.delete(key);
+    quotaGrants.delete(key);
+    listeners.delete(key);
+    subscriberCounts.delete(key);
+    if (typeof store.deleteAskRun === "function") {
+      const result = await store.deleteAskRun(ownerAccountId, runId);
+      return { runId, deleted: result?.deleted === true };
+    }
+    return { runId, deleted: false };
+  }
+
   return {
     async create(body, options) {
       return await create(body, options);
@@ -679,6 +735,7 @@ export function createAskService({
     get,
     openEvents,
     cancel,
+    deleteRun,
     /** Exposed for tests/diagnostics; never used by the HTTP layer directly. */
     get accountId() {
       return accountId;

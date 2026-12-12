@@ -37,15 +37,17 @@ export function mapAskRuntimeResult(record) {
 export function createAskRuntimeAdapter({ runtimePort = null } = {}) {
   return {
     model: runtimePort?.model ?? null,
-    async run(prompt, { signal, onEvent } = {}) {
+    async run(prompt, { signal, onEvent, customTools } = {}) {
       if (!runtimePort || typeof runtimePort.runAgent !== "function") {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });
       }
+      const tools = Array.isArray(customTools) ? customTools : [];
       const result = await runtimePort.runAgent({
         systemPrompt: "",
         prompt,
-        customTools: [],
-        limits: { maxTurns: 1 },
+        customTools: tools,
+        // A tool call needs an extra model turn; a plain ask stays single-turn.
+        limits: { maxTurns: tools.length > 0 ? 3 : 1 },
         signal,
         onEvent,
         metadata: { purpose: "ask" },

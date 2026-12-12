@@ -45,10 +45,41 @@ export {
   createAskQuota,
 } from "../ask/quota.mjs";
 export { ASK_SSE_HEADERS, createAskStream, formatAskEvent, isTerminalAskEvent } from "./ask-stream.mjs";
+export {
+  CONVERSATION_LIMITS,
+  createConversationService,
+  deriveConversationTitle,
+} from "./conversation-service.mjs";
+export {
+  CONVERSATION_SERVICE_ID,
+  CONVERSATION_SCOPE,
+  createInstanceTicketAuthenticator,
+  isInstanceTicketBearer,
+  loadConversationAuthConfig,
+} from "./instance-auth.mjs";
 export { createApiController } from "./controller.mjs";
 export { createApiRouter, mapApiError } from "./router.mjs";
 export { toDeliveryView, toReportView, toRunView, toScheduleView, toSourceView, toTriggerView } from "./views.mjs";
 export { createManagementApi } from "./server.mjs";
+export {
+  CONVERSATION_DEFAULTS,
+  ConversationStoreError,
+  createConversationStore,
+  isValidConversationId,
+  isValidMessageId,
+} from "../conversation/store.mjs";
+export {
+  MEMORY_DEFAULTS,
+  MemoryStoreError,
+  createMemoryStore,
+  isValidMemoryId,
+} from "../memory/store.mjs";
+export {
+  CONVERSATION_CAPABILITIES,
+  CONVERSATION_ENDPOINT_PATH,
+  CONVERSATION_RESOURCE_PATH,
+  buildConversationServiceDeclaration,
+} from "../mira/conversation.mjs";
 export { MCP_RESOURCE_METADATA_PATH, MCP_RESOURCE_PATH, createMcpService } from "../mcp/server.mjs";
 export { MCP_PROTOCOL_VERSION, MCP_SCOPE, MCP_SERVICE_ID, loadMcpConfig } from "../mcp/config.mjs";
 export {

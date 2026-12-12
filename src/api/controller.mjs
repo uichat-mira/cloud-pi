@@ -13,6 +13,7 @@
 import { isValidAccountId } from "../ask/store.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
+import { isInstanceTicketBearer } from "./instance-auth.mjs";
 import { toDeliveryView, toReportView, toRunView, toScheduleView, toTriggerView } from "./views.mjs";
 
 export const DELIVERY_UNAVAILABLE_MESSAGE =
@@ -20,6 +21,12 @@ export const DELIVERY_UNAVAILABLE_MESSAGE =
 
 export const ASK_UNAVAILABLE_MESSAGE =
   "ask service is not configured; wire the AGT-102 event store and AGT-027 runtime";
+
+export const CONVERSATION_UNAVAILABLE_MESSAGE =
+  "conversation service is not configured; wire the AGT-117 stores and ask service";
+
+export const INSTANCE_AUTH_UNAVAILABLE_MESSAGE =
+  "instance ticket verification is not configured";
 
 /** Internal identity header injected by the authenticated owner gateway. */
 export const ASK_ACCOUNT_HEADER = "x-cloud-account-id";
@@ -48,6 +55,34 @@ function resolveAskAccount(headers, { required }) {
     throw new ApiError(API_ERROR.INVALID_REQUEST, `${ASK_ACCOUNT_HEADER} header is not a valid account id`);
   }
   return value;
+}
+
+/**
+ * Conversation endpoints accept only a Mira ID instance ticket. The account is
+ * `sub`; a Cloud Session bearer, a missing credential and any spoofed account
+ * header are all rejected without revealing whether a resource exists.
+ */
+async function resolveConversationAccount(headers, instanceAuth) {
+  if (!instanceAuth || typeof instanceAuth.authenticate !== "function") {
+    throw new ApiError(API_ERROR.BUSY, INSTANCE_AUTH_UNAVAILABLE_MESSAGE);
+  }
+  const authorization = headers?.authorization;
+  const result = await instanceAuth.authenticate(authorization);
+  if (!result?.ok) {
+    throw new ApiError(
+      result?.status === 403 ? API_ERROR.FORBIDDEN : API_ERROR.UNAUTHENTICATED,
+      "a valid Mira ID instance ticket is required",
+    );
+  }
+  // `sub` is the only identity source; it must also be a safe path segment.
+  if (typeof result.accountId !== "string" || !isValidAccountId(result.accountId)) {
+    throw new ApiError(API_ERROR.UNAUTHENTICATED, "a valid Mira ID instance ticket is required");
+  }
+  return result.accountId;
+}
+
+function isJwtBearer(headers) {
+  return isInstanceTicketBearer(headers?.authorization);
 }
 
 function parseSinceHeader(value) {
@@ -107,6 +142,8 @@ export function createApiController({
   logger = {},
   ask = null,
   requireAskAccountHeader = true,
+  conversation = null,
+  instanceAuth = null,
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
     throw new TypeError("createApiController requires a scheduler instance");
@@ -117,6 +154,27 @@ export function createApiController({
   function requireAsk() {
     if (!ask) throw new ApiError(API_ERROR.BUSY, ASK_UNAVAILABLE_MESSAGE);
     return ask;
+  }
+
+  function requireConversation() {
+    if (!conversation) throw new ApiError(API_ERROR.BUSY, CONVERSATION_UNAVAILABLE_MESSAGE);
+    return conversation;
+  }
+
+  /**
+   * Ask reads/streams/cancels may be reached either through the owner gateway
+   * (trusted account header) or directly by the conversation client (instance
+   * ticket). A ticket always wins and ignores the header.
+   */
+  async function askAccountForRequest(headers) {
+    const authorization = headers?.authorization;
+    if (authorization !== undefined && instanceAuth) {
+      if (isJwtBearer(headers)) return await resolveConversationAccount(headers, instanceAuth);
+      // A present but non-ticket bearer (for example a bare `mcs_v1` session) is
+      // rejected instead of silently falling back to the gateway header.
+      throw new ApiError(API_ERROR.UNAUTHENTICATED, "a valid Mira ID instance ticket is required");
+    }
+    return resolveAskAccount(headers, { required: requireAskAccountHeader });
   }
 
   return {
@@ -325,19 +383,64 @@ export function createApiController({
     },
 
     async getAsk(runId, { headers = {} } = {}) {
-      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      const accountId = await askAccountForRequest(headers);
       return await requireAsk().get(runId, { accountId });
     },
 
     async openAskEvents(runId, { method = "GET", headers = {}, body } = {}) {
-      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      const accountId = await askAccountForRequest(headers);
       const since = resolveSince({ method, headers, body });
       return await requireAsk().openEvents(runId, { since, accountId });
     },
 
     async cancelAsk(runId, { headers = {} } = {}) {
-      const accountId = resolveAskAccount(headers, { required: requireAskAccountHeader });
+      const accountId = await askAccountForRequest(headers);
       return await requireAsk().cancel(runId, { accountId });
+    },
+
+    async createConversation(body, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().createConversation(body, { accountId });
+    },
+
+    async listConversations(query, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().listConversations(query, { accountId });
+    },
+
+    async getConversation(conversationId, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().getConversation(conversationId, { accountId });
+    },
+
+    async renameConversation(conversationId, body, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().renameConversation(conversationId, body, { accountId });
+    },
+
+    async deleteConversation(conversationId, query, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().deleteConversation(conversationId, query, { accountId });
+    },
+
+    async listConversationMessages(conversationId, query, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().listMessages(conversationId, query, { accountId });
+    },
+
+    async appendConversationMessage(conversationId, body, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().appendMessage(conversationId, body, { accountId });
+    },
+
+    async listMemory(query, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().listMemory(query, { accountId });
+    },
+
+    async deleteMemory(memoryId, { headers = {} } = {}) {
+      const accountId = await resolveConversationAccount(headers, instanceAuth);
+      return await requireConversation().deleteMemory(memoryId, { accountId });
     },
 
     logger,

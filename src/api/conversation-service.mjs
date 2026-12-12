@@ -1,0 +1,590 @@
+/**
+ * HTTP-facing conversation + memory service (AGT-117).
+ *
+ * This module validates requests and orchestrates the owning stores. It does not
+ * execute a model itself: a turn becomes an Ask run through the existing
+ * `createAskService()`, so quota, SSE, cancellation, persistence and event
+ * semantics stay in one place.
+ *
+ * Identity (`accountId`) is supplied by the caller only after the instance
+ * ticket was verified; no body or header field is consulted here.
+ */
+import { isValidAskRunId } from "../ask/store.mjs";
+import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
+import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
+import {
+  CONVERSATION_STATUS,
+  ConversationStoreError,
+  isValidConversationId,
+  isValidMessageId,
+} from "../conversation/store.mjs";
+import { MemoryStoreError, isValidMemoryId } from "../memory/store.mjs";
+import { API_ERROR, ApiError } from "./contracts.mjs";
+
+export const CONVERSATION_LIMITS = Object.freeze({
+  maxTitleChars: 80,
+  maxTitleBytes: 240,
+  defaultListLimit: 20,
+  maxListLimit: 50,
+  defaultMessageLimit: 50,
+  maxMessageLimit: 100,
+  maxContentChars: 32_768,
+  maxContentBytes: 128 * 1024,
+  defaultMaxOutputTokens: 4_096,
+  maxOutputTokens: 4_096,
+  maxClientRequestIdChars: 128,
+  defaultMemoryLimit: 50,
+  maxMemoryLimit: 200,
+  idempotencyWindowMs: 10 * 60_000,
+});
+
+const TERMINAL_ASSISTANT = new Set([
+  CONVERSATION_STATUS.DONE,
+  CONVERSATION_STATUS.CANCELLED,
+  CONVERSATION_STATUS.ERROR,
+]);
+
+function isObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function invalid(message) {
+  return new ApiError(API_ERROR.INVALID_REQUEST, message);
+}
+
+function notFound(message = "not found") {
+  return new ApiError(API_ERROR.NOT_FOUND, message);
+}
+
+function conflict(message) {
+  return new ApiError(API_ERROR.CONFLICT, message);
+}
+
+function mapStoreError(error) {
+  if (error instanceof ConversationStoreError || error instanceof MemoryStoreError) {
+    if (error.code === "not_found") return notFound();
+    return invalid(error.message);
+  }
+  return error;
+}
+
+function trimToUtf8Bytes(text, maxBytes) {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let out = "";
+  let bytes = 0;
+  for (const char of text) {
+    const size = Buffer.byteLength(char, "utf8");
+    if (bytes + size > maxBytes) break;
+    out += char;
+    bytes += size;
+  }
+  return out;
+}
+
+export function deriveConversationTitle(content) {
+  const singleLine = String(content).replace(/\s+/g, " ").trim();
+  return trimToUtf8Bytes(singleLine, 48) || "新会话";
+}
+
+function validateTitle(value) {
+  if (typeof value !== "string") throw invalid("title must be a string");
+  const title = value.trim();
+  if (title.length === 0) throw invalid("title must not be empty");
+  if (title.length > CONVERSATION_LIMITS.maxTitleChars) {
+    throw invalid(`title must not exceed ${CONVERSATION_LIMITS.maxTitleChars} characters`);
+  }
+  if (Buffer.byteLength(title, "utf8") > CONVERSATION_LIMITS.maxTitleBytes) {
+    throw invalid(`title must not exceed ${CONVERSATION_LIMITS.maxTitleBytes} UTF-8 bytes`);
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(title)) throw invalid("title must not contain control characters");
+  return title;
+}
+
+function validateContent(value) {
+  if (typeof value !== "string" || value.trim().length === 0) throw invalid("content is required");
+  if (value.length > CONVERSATION_LIMITS.maxContentChars) {
+    throw invalid(`content must not exceed ${CONVERSATION_LIMITS.maxContentChars} characters`);
+  }
+  if (Buffer.byteLength(value, "utf8") > CONVERSATION_LIMITS.maxContentBytes) {
+    throw invalid(`content must not exceed ${CONVERSATION_LIMITS.maxContentBytes} UTF-8 bytes`);
+  }
+  return value;
+}
+
+function parseLimit(raw, fallback, max) {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw invalid("limit must be a positive integer");
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw invalid(`limit must be between 1 and ${max}`);
+  }
+  return value;
+}
+
+function parseBefore(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw invalid("before must be a message cursor");
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1) throw invalid("before must be a message cursor");
+  return value;
+}
+
+function encodeCursor(cursor) {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw) {
+  if (raw === undefined) return null;
+  if (typeof raw !== "string" || raw.length === 0) throw invalid("cursor is invalid");
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (!isObject(parsed) || typeof parsed.updatedAt !== "string" || typeof parsed.conversationId !== "string") {
+      throw new Error("bad cursor");
+    }
+    return { updatedAt: parsed.updatedAt, conversationId: parsed.conversationId };
+  } catch {
+    throw invalid("cursor is invalid");
+  }
+}
+
+function toConversationView(record) {
+  return {
+    conversationId: record.conversationId,
+    title: record.title,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    turnCount: record.turnCount,
+    lastRunId: record.lastRunId,
+  };
+}
+
+function toMemoryView(record) {
+  return {
+    memoryId: record.memoryId,
+    content: record.content,
+    tags: [...record.tags],
+    sourceConversationId: record.sourceConversationId,
+    sourceMessageId: record.sourceMessageId,
+    createdAt: record.createdAt,
+    lastUsedAt: record.lastUsedAt,
+  };
+}
+
+function askTerminal(status) {
+  return status === "done" || status === "error" || status === "cancelled";
+}
+
+/**
+ * @param {object} options
+ * @param {object} options.conversationStore
+ * @param {object} options.memoryStore
+ * @param {object} options.ask createAskService() instance
+ * @param {() => Date} [options.now]
+ * @param {object} [options.contextOptions]
+ * @param {object} [options.logger]
+ */
+export function createConversationService({
+  conversationStore,
+  memoryStore,
+  ask,
+  now = () => new Date(),
+  contextOptions = {},
+  logger = {},
+} = {}) {
+  if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
+  if (!memoryStore) throw new TypeError("createConversationService requires memoryStore");
+  if (!ask) throw new TypeError("createConversationService requires an ask service");
+
+  const clock = typeof now === "function" ? now : () => new Date(now);
+  const contextConfig = { ...CONTEXT_DEFAULTS, ...contextOptions };
+  const idempotency = new Map();
+
+  function pruneIdempotency(at) {
+    for (const [key, entry] of idempotency) {
+      if (at - entry.at > CONVERSATION_LIMITS.idempotencyWindowMs) idempotency.delete(key);
+    }
+  }
+
+  function viewOf(record) {
+    return toConversationView(record);
+  }
+
+  async function createConversation(body, { accountId } = {}) {
+    if (body !== undefined && body !== null && !isObject(body)) {
+      throw invalid("request body must be a JSON object");
+    }
+    const title = body?.title === undefined ? undefined : validateTitle(body.title);
+    const record = await conversationStore.createConversation({
+      accountId,
+      title,
+      createdAt: clock().toISOString(),
+    });
+    return viewOf(record);
+  }
+
+  async function listConversations(query = {}, { accountId } = {}) {
+    const limit = parseLimit(query.limit, CONVERSATION_LIMITS.defaultListLimit, CONVERSATION_LIMITS.maxListLimit);
+    const cursor = decodeCursor(query.cursor);
+    const all = await conversationStore.listConversations(accountId);
+    let remaining = all;
+    if (cursor) {
+      remaining = all.filter((record) => {
+        const a = Date.parse(record.updatedAt);
+        const b = Date.parse(cursor.updatedAt);
+        if (a < b) return true;
+        if (a > b) return false;
+        return record.conversationId < cursor.conversationId;
+      });
+    }
+    const page = remaining.slice(0, limit);
+    const last = page.at(-1);
+    const hasMore = remaining.length > page.length;
+    return {
+      conversations: page.map(viewOf),
+      nextCursor: hasMore && last
+        ? encodeCursor({ updatedAt: last.updatedAt, conversationId: last.conversationId })
+        : null,
+    };
+  }
+
+  async function getConversation(conversationId, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    const record = await conversationStore.getConversation(accountId, conversationId);
+    if (!record) throw notFound();
+    return viewOf(record);
+  }
+
+  async function renameConversation(conversationId, body, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
+    const keys = Object.keys(body);
+    if (keys.length !== 1 || keys[0] !== "title") throw invalid("only title can be updated");
+    const title = validateTitle(body.title);
+    try {
+      const record = await conversationStore.updateConversation(accountId, conversationId, {
+        title,
+        updatedAt: clock().toISOString(),
+      });
+      return viewOf(record);
+    } catch (error) {
+      throw mapStoreError(error);
+    }
+  }
+
+  async function deleteConversation(conversationId, query = {}, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    const cascade = query.cascade;
+    if (cascade !== undefined && cascade !== "memory") {
+      throw invalid("cascade must be memory when present");
+    }
+    const result = await conversationStore.deleteConversation(accountId, conversationId);
+    if (!result.deleted) throw notFound();
+    for (const runId of result.runIds) {
+      if (!isValidAskRunId(runId)) continue;
+      try {
+        await ask.deleteRun(runId, { accountId });
+      } catch (error) {
+        logger.warn?.(`conversation: ask run cleanup failed (${error?.name ?? "Error"})`);
+      }
+    }
+    if (cascade === "memory") {
+      await memoryStore.deleteBySourceConversation(accountId, conversationId);
+    } else {
+      await memoryStore.detachSourceConversation(accountId, conversationId);
+    }
+    return { conversationId, deleted: true };
+  }
+
+  async function listMessages(conversationId, query = {}, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    const limit = parseLimit(query.limit, CONVERSATION_LIMITS.defaultMessageLimit, CONVERSATION_LIMITS.maxMessageLimit);
+    const before = parseBefore(query.before);
+    try {
+      return await conversationStore.readMessages(accountId, conversationId, { limit, before });
+    } catch (error) {
+      throw mapStoreError(error);
+    }
+  }
+
+  function validateAppendBody(body) {
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
+    const content = validateContent(body.content);
+    const maxOutputTokens = body.maxOutputTokens === undefined
+      ? CONVERSATION_LIMITS.defaultMaxOutputTokens
+      : body.maxOutputTokens;
+    if (
+      !Number.isInteger(maxOutputTokens) ||
+      maxOutputTokens < 1 ||
+      maxOutputTokens > CONVERSATION_LIMITS.maxOutputTokens
+    ) {
+      throw invalid(`maxOutputTokens must be an integer between 1 and ${CONVERSATION_LIMITS.maxOutputTokens}`);
+    }
+    let clientRequestId;
+    if (body.clientRequestId !== undefined) {
+      if (
+        typeof body.clientRequestId !== "string" ||
+        body.clientRequestId.length === 0 ||
+        body.clientRequestId.length > CONVERSATION_LIMITS.maxClientRequestIdChars
+      ) {
+        throw invalid("clientRequestId is invalid");
+      }
+      clientRequestId = body.clientRequestId;
+    }
+    return { content, maxOutputTokens, clientRequestId };
+  }
+
+  async function historyAndCounts(accountId, conversationId) {
+    const { messages } = await conversationStore.readMessages(accountId, conversationId, {
+      limit: CONVERSATION_LIMITS.maxMessageLimit * 100,
+    });
+    const history = messages
+      .filter((message) => {
+        if (message.role === "user") return true;
+        return TERMINAL_ASSISTANT.has(message.status) && message.content.length > 0;
+      })
+      .map((message) => ({ role: message.role, content: message.content }));
+    return {
+      history,
+      terminalAssistantCount: messages.filter(
+        (message) => message.role === "assistant" && TERMINAL_ASSISTANT.has(message.status),
+      ).length,
+      userCount: messages.filter((message) => message.role === "user").length,
+    };
+  }
+
+  async function activeRunState(accountId, conversationId, record) {
+    if (!record.activeRunId) return null;
+    if (record.activeRunId === "pending") return "pending";
+    let run = null;
+    try {
+      run = await ask.get(record.activeRunId, { accountId });
+      if (run && !askTerminal(run.status)) return "running";
+    } catch {
+      // A deleted/expired run no longer blocks the conversation.
+    }
+    if (run) {
+      // Close the tiny window where the ask run is terminal but the settle hook
+      // has not persisted the assistant message yet, so the next turn sees it.
+      const related = await conversationStore.findMessagesByRunId(accountId, conversationId, run.runId);
+      const assistant = related.find((message) => message.role === "assistant" && message.status === "running");
+      if (assistant) {
+        const status = run.status === "done"
+          ? CONVERSATION_STATUS.DONE
+          : run.status === "cancelled"
+            ? CONVERSATION_STATUS.CANCELLED
+            : CONVERSATION_STATUS.ERROR;
+        await conversationStore.updateMessage(accountId, conversationId, assistant.messageId, {
+          content: typeof run.answer === "string" ? run.answer : "",
+          status,
+          runId: run.runId,
+        });
+      }
+    }
+    const { terminalAssistantCount } = await historyAndCounts(accountId, conversationId);
+    await conversationStore.updateConversation(accountId, conversationId, {
+      activeRunId: null,
+      turnCount: terminalAssistantCount,
+      lastRunId: run?.runId ?? record.activeRunId,
+      updatedAt: clock().toISOString(),
+    });
+    return null;
+  }
+
+  async function appendMessage(conversationId, body, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    const input = validateAppendBody(body);
+    const record = await conversationStore.getConversation(accountId, conversationId);
+    if (!record) throw notFound();
+
+    const nowMs = clock().getTime();
+    pruneIdempotency(nowMs);
+    if (input.clientRequestId) {
+      const key = `${accountId}\u0000${input.clientRequestId}`;
+      const cached = idempotency.get(key);
+      if (cached) return { ...cached.view, reused: true };
+    }
+
+    const inFlight = await activeRunState(accountId, conversationId, record);
+    if (inFlight) throw conflict("the conversation already has an in-flight run");
+
+    const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
+    const memories = await memoryStore.recall(accountId, input.content, {
+      limit: contextConfig.memoryLimit,
+    });
+    const assembled = assembleConversationPrompt({
+      history,
+      memories: memories.map((entry) => ({ memoryId: entry.memoryId, content: entry.content })),
+      userContent: input.content,
+      options: contextConfig,
+    });
+
+    const createdAt = clock().toISOString();
+    const userMessage = await conversationStore.appendMessage({
+      accountId,
+      conversationId,
+      role: "user",
+      content: input.content,
+      status: CONVERSATION_STATUS.DONE,
+    });
+    const assistantMessage = await conversationStore.appendMessage({
+      accountId,
+      conversationId,
+      role: "assistant",
+      content: "",
+      status: CONVERSATION_STATUS.RUNNING,
+    });
+
+    await conversationStore.updateConversation(accountId, conversationId, {
+      activeRunId: "pending",
+      updatedAt: createdAt,
+      ...(record.title === "新会话" && userCount === 0
+        ? { title: deriveConversationTitle(input.content) }
+        : {}),
+    });
+
+    const memoryTool = createMemoryWriteTool({
+      memoryStore,
+      accountId,
+      sourceConversationId: conversationId,
+      sourceMessageId: userMessage.messageId,
+    });
+
+    let created;
+    try {
+      created = await ask.create(
+        {
+          prompt: assembled.prompt,
+          maxOutputTokens: input.maxOutputTokens,
+          ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
+        },
+        {
+          accountId,
+          assembled: true,
+          customTools: [memoryTool],
+          meta: {
+            conversationId,
+            turnIndex: terminalAssistantCount + 1,
+            contextTurns: assembled.contextTurns,
+            trimmed: assembled.trimmed,
+            memoryIdsUsed: assembled.memoryIdsUsed,
+          },
+          onTerminal: async (view) => {
+            try {
+              const status = view.status === "done"
+                ? CONVERSATION_STATUS.DONE
+                : view.status === "cancelled"
+                  ? CONVERSATION_STATUS.CANCELLED
+                  : CONVERSATION_STATUS.ERROR;
+              await conversationStore.updateMessage(accountId, conversationId, assistantMessage.messageId, {
+                content: typeof view.answer === "string" ? view.answer : "",
+                status,
+                runId: view.runId,
+              });
+              const current = await conversationStore.getConversation(accountId, conversationId);
+              if (current) {
+                const { terminalAssistantCount } = await historyAndCounts(accountId, conversationId);
+                await conversationStore.updateConversation(accountId, conversationId, {
+                  activeRunId: null,
+                  lastRunId: view.runId,
+                  turnCount: terminalAssistantCount,
+                  updatedAt: clock().toISOString(),
+                });
+              }
+            } catch (error) {
+              logger.warn?.(`conversation: settle persistence failed (${error?.name ?? "Error"})`);
+            }
+          },
+        },
+      );
+    } catch (error) {
+      await conversationStore.deleteMessage(accountId, conversationId, userMessage.messageId).catch(() => {});
+      await conversationStore.deleteMessage(accountId, conversationId, assistantMessage.messageId).catch(() => {});
+      await conversationStore
+        .updateConversation(accountId, conversationId, { activeRunId: null, updatedAt: clock().toISOString() })
+        .catch(() => {});
+      throw error;
+    }
+
+    if (created.reused) {
+      await conversationStore.deleteMessage(accountId, conversationId, userMessage.messageId).catch(() => {});
+      await conversationStore.deleteMessage(accountId, conversationId, assistantMessage.messageId).catch(() => {});
+      const existing = await conversationStore.findMessagesByRunId(accountId, conversationId, created.runId);
+      const priorUser = existing.find((message) => message.role === "user");
+      const priorAssistant = existing.find((message) => message.role === "assistant");
+      if (priorUser && priorAssistant) {
+        const view = {
+          conversationId,
+          userMessageId: priorUser.messageId,
+          assistantMessageId: priorAssistant.messageId,
+          runId: created.runId,
+          status: created.status,
+          eventsUrl: created.eventsUrl,
+          createdAt: priorUser.createdAt,
+        };
+        if (input.clientRequestId) {
+          idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
+        }
+        return { ...view, reused: true };
+      }
+    }
+
+    await conversationStore.updateMessage(accountId, conversationId, userMessage.messageId, {
+      runId: created.runId,
+    });
+    await conversationStore.updateMessage(accountId, conversationId, assistantMessage.messageId, {
+      runId: created.runId,
+    });
+    await conversationStore.updateConversation(accountId, conversationId, {
+      activeRunId: created.status && askTerminal(created.status) ? null : created.runId,
+      lastRunId: created.runId,
+      updatedAt: clock().toISOString(),
+    });
+
+    const view = {
+      conversationId,
+      userMessageId: userMessage.messageId,
+      assistantMessageId: assistantMessage.messageId,
+      runId: created.runId,
+      status: created.status,
+      eventsUrl: created.eventsUrl,
+      createdAt,
+    };
+    if (input.clientRequestId) {
+      idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
+    }
+    return { ...view, reused: false };
+  }
+
+  async function listMemory(query = {}, { accountId } = {}) {
+    const limit = parseLimit(query.limit, CONVERSATION_LIMITS.defaultMemoryLimit, CONVERSATION_LIMITS.maxMemoryLimit);
+    const records = await memoryStore.list(accountId);
+    return {
+      memory: records.slice(0, limit).map(toMemoryView),
+      count: Math.min(records.length, limit),
+      total: records.length,
+    };
+  }
+
+  async function deleteMemory(memoryId, { accountId } = {}) {
+    if (!isValidMemoryId(memoryId)) throw notFound();
+    const deleted = await memoryStore.remove(accountId, memoryId);
+    if (!deleted) throw notFound();
+    return { memoryId, deleted: true };
+  }
+
+  return {
+    createConversation,
+    listConversations,
+    getConversation,
+    renameConversation,
+    deleteConversation,
+    listMessages,
+    appendMessage,
+    listMemory,
+    deleteMemory,
+    // Exposed for the reproducible local two-turn + memory script.
+    assembleConversationPrompt,
+    deriveConversationTitle,
+  };
+}

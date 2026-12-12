@@ -95,6 +95,8 @@ async function readJsonBody(req, maxBodyBytes) {
  * @param {number} [options.askHeartbeatMs]
  * @param {number} [options.askIdempotencyWindowMs]
  * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
+ * @param {object} [options.conversation] prebuilt conversation/memory service (AGT-117)
+ * @param {object} [options.instanceAuth] instance short-ticket authenticator (AGT-117)
  * @param {object} [options.mcp] prebuilt MCP service (tests/composition)
  * @param {object} [options.application] prebuilt public application service
  * @param {object} [options.applicationIdentity] loaded instance identity
@@ -202,6 +204,8 @@ export function createManagementApi(options = {}) {
     logger,
     ask,
     requireAskAccountHeader,
+    conversation: options.conversation ?? null,
+    instanceAuth: options.instanceAuth ?? null,
   });
   const router = createApiRouter({ controller });
 
@@ -402,7 +406,9 @@ export function createManagementApi(options = {}) {
       // An Ask prompt may be up to 128KB; the JSON envelope needs a little
       // headroom. Every other control route keeps the small management limit.
       const askCreatePath = url.pathname === "/v1/ask" || url.pathname === "/v1/ask/";
-      const maxBodyBytes = askCreatePath
+      const conversationMessagePath =
+        req.method === "POST" && /^\/v1\/conversations\/[^/]+\/messages\/?$/.test(url.pathname);
+      const maxBodyBytes = askCreatePath || conversationMessagePath
         ? ASK_LIMITS.maxPromptBytes + 8 * 1024
         : API_LIMITS.maxBodyBytes;
       const body = req.method === "POST" || req.method === "PATCH" ? await readJsonBody(req, maxBodyBytes) : undefined;

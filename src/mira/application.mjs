@@ -16,6 +16,7 @@ import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises
 import { dirname, join, resolve } from "node:path";
 import { MCP_DEFAULTS } from "../mcp/config.mjs";
 import { buildMcpServiceDeclaration } from "../mcp/declaration.mjs";
+import { buildConversationServiceDeclaration } from "./conversation.mjs";
 import { createWindowRateLimiter } from "../api/rate-limit.mjs";
 
 export const MIRA_APPLICATION_MANIFEST_PATH = "/.well-known/mira-application";
@@ -42,7 +43,7 @@ export const APPLICATION_FIXED = Object.freeze({
   projectId: "cloud-pi",
   name: "Mira Cloud Pi",
   description: "自托管的 Mira 云 Agent 运行时",
-  manifestRevision: 1,
+  manifestRevision: 2,
   oauthClientId: "cloud-pi-6260381",
   oauthCallbackPath: "/oauth/callback",
 });
@@ -222,6 +223,7 @@ export function buildApplicationManifest({
   appId,
   publicOrigin = PUBLIC_ORIGIN,
   mcpDeclaration = buildMcpServiceDeclaration,
+  conversationDeclaration = buildConversationServiceDeclaration,
 } = {}) {
   if (!isValidApplicationId(appId)) throw new TypeError("appId is not a valid application id");
   const origin = exactHttpsOrigin(publicOrigin);
@@ -242,6 +244,7 @@ export function buildApplicationManifest({
     }),
     services: Object.freeze([
       mcpDeclaration({ publicOrigin: origin }),
+      conversationDeclaration({ publicOrigin: origin }),
     ]),
   });
 }

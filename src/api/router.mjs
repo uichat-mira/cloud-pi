@@ -9,6 +9,8 @@
  */
 import { RunStoreError } from "../research/index.mjs";
 import { SchedulerError } from "../scheduler/index.mjs";
+import { ConversationStoreError } from "../conversation/store.mjs";
+import { MemoryStoreError } from "../memory/store.mjs";
 import { API_ERROR, ApiError, apiErrorRecord } from "./contracts.mjs";
 
 function notFound(message = "route not found") {
@@ -129,6 +131,74 @@ const ROUTES = [
     successStatus: 202,
     run: (c, { params, headers }) => c.cancelAsk(params.runId, { headers }),
   },
+  {
+    name: "conversations.list",
+    method: "GET",
+    pattern: ["v1", "conversations"],
+    query: ["limit", "cursor"],
+    run: (c, { query, headers }) => c.listConversations(query, { headers }),
+  },
+  {
+    name: "conversations.create",
+    method: "POST",
+    pattern: ["v1", "conversations"],
+    successStatus: 201,
+    run: (c, { body, headers }) => c.createConversation(body, { headers }),
+  },
+  {
+    name: "conversations.get",
+    method: "GET",
+    pattern: ["v1", "conversations", ":conversationId"],
+    run: (c, { params, headers }) => c.getConversation(params.conversationId, { headers }),
+  },
+  {
+    name: "conversations.update",
+    method: "PATCH",
+    pattern: ["v1", "conversations", ":conversationId"],
+    run: (c, { params, body, headers }) => c.renameConversation(params.conversationId, body, { headers }),
+  },
+  {
+    name: "conversations.delete",
+    method: "DELETE",
+    pattern: ["v1", "conversations", ":conversationId"],
+    query: ["cascade"],
+    successStatus: 204,
+    empty: true,
+    run: async (c, { params, query, headers }) => {
+      await c.deleteConversation(params.conversationId, query, { headers });
+    },
+  },
+  {
+    name: "conversations.messages.list",
+    method: "GET",
+    pattern: ["v1", "conversations", ":conversationId", "messages"],
+    query: ["limit", "before"],
+    run: (c, { params, query, headers }) => c.listConversationMessages(params.conversationId, query, { headers }),
+  },
+  {
+    name: "conversations.messages.create",
+    method: "POST",
+    pattern: ["v1", "conversations", ":conversationId", "messages"],
+    successStatus: 202,
+    run: (c, { params, body, headers }) => c.appendConversationMessage(params.conversationId, body, { headers }),
+  },
+  {
+    name: "memory.list",
+    method: "GET",
+    pattern: ["v1", "memory"],
+    query: ["limit"],
+    run: (c, { query, headers }) => c.listMemory(query, { headers }),
+  },
+  {
+    name: "memory.delete",
+    method: "DELETE",
+    pattern: ["v1", "memory", ":memoryId"],
+    successStatus: 204,
+    empty: true,
+    run: async (c, { params, headers }) => {
+      await c.deleteMemory(params.memoryId, { headers });
+    },
+  },
 ];
 
 function decodeSegments(pathname) {
@@ -209,6 +279,13 @@ export function mapApiError(error) {
     }
   }
 
+  if (error instanceof ConversationStoreError || error instanceof MemoryStoreError) {
+    if (error.code === "not_found") {
+      return new ApiError(API_ERROR.NOT_FOUND, "not found", { cause: error });
+    }
+    return new ApiError(API_ERROR.INVALID_REQUEST, "invalid conversation or memory request", { cause: error });
+  }
+
   return new ApiError(API_ERROR.INTERNAL_ERROR, "internal error", { cause: error });
 }
 
@@ -252,12 +329,25 @@ export function createApiRouter({ controller }) {
           stream: data,
         };
       }
+      if (matched.route.empty) {
+        return {
+          status: matched.route.successStatus ?? 204,
+          route: routeName,
+          empty: true,
+          headers: { ...(matched.route.headers ?? {}) },
+        };
+      }
       const headersOut = { ...(matched.route.headers ?? {}) };
       if (matched.route.successStatus === 201 && data?.schedule?.scheduleId) {
         headersOut.location = `/v1/schedules/${data.schedule.scheduleId}`;
       }
+      // A replayed idempotent conversation message is a `200`, not a new `202`.
+      const status =
+        routeName === "conversations.messages.create" && data?.reused === true
+          ? 200
+          : (matched.route.successStatus ?? 200);
       return {
-        status: matched.route.successStatus ?? 200,
+        status,
         route: routeName,
         body: { ok: true, data },
         headers: headersOut,

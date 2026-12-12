@@ -961,6 +961,32 @@ export function createAskStore({
     });
   }
 
+  /**
+   * Permanently remove a run directory (metadata + event log). Idempotent: a
+   * missing run is `{ deleted: false }`, not an error, so conversation deletion
+   * can clean up a run that the retention path already removed.
+   */
+  async function deleteAskRun(accountId, runId) {
+    assertAccountId(accountId);
+    assertRunId(runId);
+    return withRunLock(accountId, runId, async () => {
+      const key = stateKey(accountId, runId);
+      const state = states.get(key);
+      if (state?.metaTimer) clearTimeout(state.metaTimer);
+      states.delete(key);
+      const dir = runDir(accountId, runId);
+      try {
+        await rm(dir, { recursive: true, force: true });
+        return { accountId, runId, deleted: true };
+      } catch (error) {
+        if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+          return { accountId, runId, deleted: false };
+        }
+        throw error;
+      }
+    });
+  }
+
   async function pruneEvents(accountId, runId) {
     if (accountId !== undefined || runId !== undefined) {
       assertAccountId(accountId);
@@ -1088,6 +1114,7 @@ export function createAskStore({
     readAskRun,
     readEvents,
     pruneEvents,
+    deleteAskRun,
     recoverInterruptedRuns,
     flush,
   };
