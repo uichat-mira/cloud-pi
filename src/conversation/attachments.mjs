@@ -56,6 +56,47 @@ export function isValidAttachmentId(value) {
   return typeof value === "string" && ATTACHMENT_ID_PATTERN.test(value);
 }
 
+/**
+ * Re-validate Pi `ImageContent` blocks at the model boundary.
+ *
+ * `resolveAttachments()` already refuses invalid uploads; this guard exists so
+ * a later regression fails loudly instead of letting an image disappear before
+ * the model sees it. It never rewrites, truncates or drops an image silently.
+ */
+export function assertImageBlocks(images) {
+  if (images === undefined || images === null) return;
+  if (!Array.isArray(images)) {
+    throw Object.assign(new TypeError("images must be an array of ImageContent blocks"), {
+      code: "invalid_image",
+    });
+  }
+  if (images.length > ATTACHMENT_LIMITS.maxImagesPerMessage) {
+    throw Object.assign(
+      new Error(`a message may reference at most ${ATTACHMENT_LIMITS.maxImagesPerMessage} images`),
+      { code: "too_many_images" },
+    );
+  }
+  let totalBytes = 0;
+  for (const image of images) {
+    if (!image || typeof image !== "object" || image.type !== "image") {
+      throw Object.assign(new Error('image block must have type "image"'), { code: "invalid_image" });
+    }
+    if (typeof image.data !== "string" || image.data.length === 0) {
+      throw Object.assign(new Error("image block is missing base64 data"), { code: "invalid_image" });
+    }
+    if (!IMAGE_TYPES.has(image.mimeType)) {
+      throw Object.assign(new Error("image block has an unsupported mime type"), { code: "invalid_image" });
+    }
+    totalBytes += Buffer.byteLength(image.data, "base64");
+  }
+  if (totalBytes > ATTACHMENT_LIMITS.maxImageTotalBytes) {
+    throw Object.assign(
+      new Error(`image attachments must not exceed ${ATTACHMENT_LIMITS.maxImageTotalBytes} bytes in total`),
+      { code: "image_too_large" },
+    );
+  }
+}
+
 function compactStamp(now) {
   return new Date(now).toISOString().replace(/[-:]/g, "").slice(0, 15);
 }

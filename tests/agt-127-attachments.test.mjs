@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,58 +16,20 @@ import { createAskService } from "../src/api/ask-service.mjs";
 import { createConversationService } from "../src/api/conversation-service.mjs";
 import { createManagementApi } from "../src/api/server.mjs";
 import { createOwnerGateway, loadOwnerGatewayConfig } from "../src/api/owner-gateway.mjs";
-import { createAskStore } from "../src/ask/store.mjs";
-import {
-  ATTACHMENT_LIMITS,
-  createAttachmentStore,
-} from "../src/conversation/attachments.mjs";
-import { createConversationStore } from "../src/conversation/store.mjs";
-import { createMemoryStore } from "../src/memory/store.mjs";
-import { createModelRegistry } from "../src/models/registry.mjs";
+import { ATTACHMENT_LIMITS } from "../src/conversation/attachments.mjs";
 import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
+import {
+  createVisionModelRegistry,
+  createVisionStores,
+  PNG_BYTES,
+  VISION_NOW_MS,
+} from "./helpers/vision-fixture.mjs";
 
-const NOW_MS = Date.parse("2026-12-13T06:00:00.000Z");
 const ACCOUNT_A = "acct_attach_a";
 const ACCOUNT_B = "acct_attach_b";
 const TOKENS = new Map([
   ["a.a.accta", ACCOUNT_A],
   ["a.a.acctb", ACCOUNT_B],
-]);
-
-const REGISTRY = {
-  defaultModelId: "vision",
-  models: [
-    {
-      id: "vision",
-      name: "Vision",
-      provider: "test",
-      modelId: "vision-model",
-      baseUrl: "https://models.example.test/v1",
-      apiKey: "test-key-vision",
-      contextWindow: 32_768,
-      maxOutputTokens: 4_096,
-      supportsVision: true,
-      enabled: true,
-    },
-    {
-      id: "text-only",
-      name: "Text only",
-      provider: "test",
-      modelId: "text-model",
-      baseUrl: "https://models.example.test/v1",
-      apiKey: "test-key-vision",
-      contextWindow: 32_768,
-      maxOutputTokens: 4_096,
-      supportsVision: false,
-      enabled: true,
-    },
-  ],
-};
-
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
 ]);
 
 function createFakeInstanceAuth() {
@@ -121,18 +83,18 @@ async function harness(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt127-"));
   useTempDir(t, dir);
   const stateDir = join(dir, "state");
-  const now = () => new Date(NOW_MS);
+  const now = () => new Date(VISION_NOW_MS);
   const logs = [];
   const logger = {
     info(message) { logs.push(String(message)); },
     warn(message) { logs.push(String(message)); },
   };
 
-  const askStore = createAskStore({ stateDir, env: {}, now });
-  const conversationStore = createConversationStore({ stateDir, env: {}, now });
-  const memoryStore = createMemoryStore({ stateDir, env: {}, now });
-  const attachmentStore = createAttachmentStore({ stateDir, env: {}, now });
-  const modelRegistry = createModelRegistry({ env: {}, document: REGISTRY });
+  const { askStore, conversationStore, memoryStore, attachmentStore } = createVisionStores({
+    stateDir,
+    now,
+  });
+  const modelRegistry = createVisionModelRegistry();
   const runtime = createFakeRuntime();
   const askService = createAskService({ store: askStore, runtime, now, quota: false, logger });
   const conversation = createConversationService({
@@ -262,6 +224,15 @@ test("AGT-127 a vision model receives an uploaded image and answers about it", a
   const events = await h.askStore.readEvents(ACCOUNT_A, run.runId, 1);
   const meta = events.find((event) => event.type === "meta").data;
   assert.deepEqual(meta.attachmentIds, [attachment.attachmentId]);
+  assert.equal(meta.imageCount, 1);
+  // Image bytes go to the model only; the run snapshot, event log and
+  // application logs must never persist the base64 payload.
+  const encoded = PNG_BYTES.toString("base64");
+  for (const filename of ["run.json", "events.jsonl"]) {
+    const persisted = await readFile(join(h.stateDir, "ask", ACCOUNT_A, run.runId, filename), "utf8");
+    assert.equal(persisted.includes(encoded), false, `${filename} must not contain image base64`);
+  }
+  assert.equal(h.logs.some((line) => line.includes(encoded)), false, "logs must not contain image base64");
   const settled = (await h.messages(conversationId)).filter((message) => message.role === "assistant").at(-1);
   assert.equal(settled.content, "image-answer");
 });
@@ -424,8 +395,8 @@ test("AGT-127 a model without vision rejects images instead of silently dropping
     token: h.tokenA,
     body: { content: "看图", attachmentIds: [uploaded.body.data.attachmentId] },
   });
-  assert.equal(appended.status, 400, JSON.stringify(appended.body));
-  assert.equal(appended.body.error.code, "invalid_request");
+  assert.equal(appended.status, 422, JSON.stringify(appended.body));
+  assert.equal(appended.body.error.code, "unprocessable_entity");
   assert.match(appended.body.error.message, /does not support image/i);
   assert.equal(h.runtime.calls.length, 0, "the model must not run with the image dropped");
   assert.deepEqual(await h.messages(conversationId), []);
