@@ -22,6 +22,7 @@ export const CONFIG_KEYS = Object.freeze({
   maxOutputTokens: "CLOUD_PI_MODEL_MAX_OUTPUT_TOKENS",
   runTimeoutMs: "CLOUD_PI_RUN_TIMEOUT_MS",
   maxToolCalls: "CLOUD_PI_MAX_TOOL_CALLS",
+  supportsVision: "CLOUD_PI_MODEL_SUPPORTS_VISION",
 });
 
 export const DEFAULT_LIMITS = Object.freeze({
@@ -31,7 +32,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxOutputTokens: 4_096,
   runTimeoutMs: 120_000,
   maxToolCalls: 8,
+  supportsVision: false,
 });
+
+const TRUE_FLAGS = Object.freeze(["1", "true", "yes", "on"]);
+const FALSE_FLAGS = Object.freeze(["0", "false", "no", "off"]);
 
 const BOUNDS = Object.freeze({
   contextWindow: { min: 1_024, max: 10_000_000 },
@@ -100,6 +105,21 @@ function parseInteger(raw, fallback, { name, min, max }, fields) {
 }
 
 /**
+ * Optional flag: absent keeps the fallback, an unrecognised value is a config
+ * error rather than a silent downgrade to text-only.
+ */
+function parseFlag(raw, fallback, name, fields) {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === "boolean") return raw;
+  const value = present(raw).toLowerCase();
+  if (!value) return fallback;
+  if (TRUE_FLAGS.includes(value)) return true;
+  if (FALSE_FLAGS.includes(value)) return false;
+  fields.push(name);
+  return undefined;
+}
+
+/**
  * Build and validate the runtime configuration from an environment-like object.
  *
  * Throws `ConfigError` listing every offending variable name (never values).
@@ -148,6 +168,12 @@ export function loadConfig(env = process.env) {
     { name: CONFIG_KEYS.maxToolCalls, ...BOUNDS.maxToolCalls },
     fields,
   );
+  const supportsVision = parseFlag(
+    env[CONFIG_KEYS.supportsVision],
+    DEFAULT_LIMITS.supportsVision,
+    CONFIG_KEYS.supportsVision,
+    fields,
+  );
 
   if (fields.length > 0) {
     throw new ConfigError(fields, describeConfigProblem(fields, env));
@@ -164,6 +190,7 @@ export function loadConfig(env = process.env) {
     maxOutputTokens,
     runTimeoutMs,
     maxToolCalls,
+    supportsVision,
   });
 }
 
@@ -182,6 +209,8 @@ function describeConfigProblem(fields, env) {
         return `${field} must be a positive integer no larger than ${CONFIG_KEYS.contextWindow}`;
       case CONFIG_KEYS.modelId:
         return `${field} must be a non-empty string no longer than 200 characters`;
+      case CONFIG_KEYS.supportsVision:
+        return `${field} must be one of: true, false, 1, 0, yes, no, on, off`;
       default:
         return `${field} must be an integer within ${BOUNDS[fieldKey(field)]?.min ?? 0}..${BOUNDS[fieldKey(field)]?.max ?? "?"}`;
     }
@@ -215,6 +244,7 @@ export function normalizeConfig(config) {
     [CONFIG_KEYS.maxOutputTokens]: value(config.maxOutputTokens),
     [CONFIG_KEYS.runTimeoutMs]: value(config.runTimeoutMs),
     [CONFIG_KEYS.maxToolCalls]: value(config.maxToolCalls),
+    [CONFIG_KEYS.supportsVision]: value(config.supportsVision),
   });
 }
 
