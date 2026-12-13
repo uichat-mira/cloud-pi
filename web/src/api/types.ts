@@ -77,6 +77,34 @@ export interface SessionView {
   [key: string]: unknown;
 }
 
+export interface ImBindingView {
+  platform: string;
+  bindingId: string | null;
+  status: "bound" | "unbound";
+  externalUserIdMasked: string | null;
+  boundAt: string | null;
+  lastActiveAt: string | null;
+  conversationId: string | null;
+}
+
+export interface ImBindingsView {
+  platforms: ImBindingView[];
+  supported: string[];
+  deferred: string[];
+  bindingPage: string | null;
+  feishuAppLink: string | null;
+}
+
+export interface ImBindTokenView {
+  platform: string;
+  token: string;
+  expiresAt: string;
+  command: string;
+  appLink: string | null;
+  bindingPage: string | null;
+  instructions: string[];
+}
+
 export interface AskEventMeta {
   v?: number;
   runId?: string;

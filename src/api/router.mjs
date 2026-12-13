@@ -199,6 +199,28 @@ const ROUTES = [
       await c.deleteMemory(params.memoryId, { headers });
     },
   },
+  {
+    name: "im.bindings.list",
+    method: "GET",
+    pattern: ["v1", "im", "bindings"],
+    run: (c, { headers }) => c.listImBindings({}, { headers }),
+  },
+  {
+    name: "im.bindings.token",
+    method: "POST",
+    pattern: ["v1", "im", "bindings", "token"],
+    run: (c, { body, headers }) => c.createImBindToken(body, { headers }),
+  },
+  {
+    name: "im.bindings.delete",
+    method: "DELETE",
+    pattern: ["v1", "im", "bindings", ":platform"],
+    successStatus: 204,
+    empty: true,
+    run: async (c, { params, headers }) => {
+      await c.deleteImBinding(params.platform, { headers });
+    },
+  },
 ];
 
 function decodeSegments(pathname) {

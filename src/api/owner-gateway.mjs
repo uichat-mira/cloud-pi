@@ -351,6 +351,18 @@ function authorizedPath(method, raw) {
     }
     return null;
   }
+  if (parts[1] === "im") {
+    if (parts.length === 3 && parts[2] === "bindings" && method === "GET" && !u.search) {
+      return "/v1/im/bindings";
+    }
+    if (parts.length === 4 && parts[2] === "bindings" && parts[3] === "token" && method === "POST" && !u.search) {
+      return "/v1/im/bindings/token";
+    }
+    if (parts.length === 4 && parts[2] === "bindings" && method === "DELETE" && !u.search && ID.test(parts[3])) {
+      return "/v1/im/bindings/" + parts[3];
+    }
+    return null;
+  }
   if (parts[1] === "runs" && method === "GET") {
     if (parts.length === 2) {
       const params = u.searchParams;
@@ -389,6 +401,7 @@ function isDelegatedPath(path) {
   const clean = path.split("?")[0];
   if (clean.startsWith("/v1/conversations")) return true;
   if (clean === "/v1/memory" || clean.startsWith("/v1/memory/")) return true;
+  if (clean === "/v1/im/bindings" || clean.startsWith("/v1/im/bindings/")) return true;
   if (clean.startsWith("/v1/ask/")) return true;
   return false;
 }

@@ -8,6 +8,8 @@ import type {
   ConversationListPage,
   ConversationMessage,
   ConversationSummary,
+  ImBindingsView,
+  ImBindTokenView,
   MemoryListPage,
   MessageListPage,
   RunView,
@@ -203,6 +205,18 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const params = new URLSearchParams();
       params.set("limit", String(limit));
       return request<MemoryListPage>("GET", `/v1/memory?${params.toString()}`);
+    },
+
+    listImBindings() {
+      return request<ImBindingsView>("GET", "/v1/im/bindings");
+    },
+
+    createImBindToken(platform = "feishu") {
+      return request<ImBindTokenView>("POST", "/v1/im/bindings/token", { platform });
+    },
+
+    deleteImBinding(platform: string) {
+      return request<void>("DELETE", `/v1/im/bindings/${encodeURIComponent(platform)}`);
     },
 
     deleteMemory(memoryId: string) {
