@@ -162,6 +162,9 @@ function legacyDocument(env) {
         apiKey,
         contextWindow: present(env[CONFIG_KEYS.contextWindow]) || undefined,
         maxOutputTokens: present(env[CONFIG_KEYS.maxOutputTokens]) || undefined,
+        // Optional: the legacy single-model environment may still describe a
+        // vision-capable model, otherwise it stays text-only.
+        supportsVision: /^(1|true|yes|on)$/i.test(present(env[CONFIG_KEYS.supportsVision])),
         enabled: true,
         default: true,
       },
