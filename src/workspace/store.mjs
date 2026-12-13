@@ -528,7 +528,7 @@ export function createWorkspaceStore({
       fail(WORKSPACE_ERROR.UNSUPPORTED_TYPE, `unsupported file type; allowed: ${allowedExtensionsLabel()}`);
     }
     if (typeof content !== "string") fail(WORKSPACE_ERROR.INVALID_ARGUMENT, "content must be a string");
-    if (overwrite !== undefined && typeof overwrite !== "boolean") {
+    if (typeof overwrite !== "boolean") {
       fail(WORKSPACE_ERROR.INVALID_ARGUMENT, "overwrite must be a boolean");
     }
     const data = Buffer.from(content, "utf8");
