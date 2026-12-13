@@ -270,39 +270,22 @@ function ErrorNotice({ info, onRetry }: { info: ErrorInfo; onRetry?: () => void 
   );
 }
 
-function SiteFooter() {
+function WebClipButton() {
   const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
   const isIOS = detectWebClipPlatform(userAgent) === "ios";
   return (
-    <footer className="app-footer">
-      <div className="footer-webclip">
-        <span className="footer-title">iOS 主屏入口</span>
-        {isIOS ? (
-          <a
-            className="secondary small"
-            href={WEB_CLIP_DOWNLOAD_HREF}
-            download={WEB_CLIP_FILE}
-          >
-            下载 iOS 描述文件（.mobileconfig）
-          </a>
-        ) : (
-          <span className="muted small">仅 iOS 可安装 Web Clip，其他平台请直接收藏本页。</span>
-        )}
-        <details className="footer-help">
-          <summary>安装说明</summary>
-          <ol>
-            <li>用 Safari 打开本页并下载描述文件。</li>
-            <li>打开「设置」→「已下载的描述文件」→「安装」。</li>
-            <li>回到主屏即可看到「云 Pi」图标，点击打开本页。</li>
-          </ol>
-          <p className="muted small">
-            该文件只负责在主屏创建图标，不包含登录凭证、账号或密码；安装后打开仍需使用 Mira ID
-            登录。可随时在「设置」→「通用」→「VPN 与设备管理」中删除描述文件以移除图标。
-            受 iOS 版本差异影响，主屏入口与 Safari 的登录状态可能不共享，首次从主屏打开可能需要重新登录。
-          </p>
-        </details>
-      </div>
-    </footer>
+    <a
+      className="button secondary small"
+      href={WEB_CLIP_DOWNLOAD_HREF}
+      download={WEB_CLIP_FILE}
+      title={
+        isIOS
+          ? "下载 iOS 描述文件（.mobileconfig）"
+          : "仅 iOS 可安装 Web Clip；其他平台请直接收藏本页"
+      }
+    >
+      iOS 描述文件下载
+    </a>
   );
 }
 
@@ -1627,13 +1610,13 @@ export default function App() {
   if (session === "checking") {
     return (
       <div className="app-shell">
+        <div className="app-topbar"><WebClipButton /></div>
         <main className="centered">
           <div className="card">
             <h1>Mira Cloud Pi</h1>
             <p className="muted">正在检查登录状态…</p>
           </div>
         </main>
-        <SiteFooter />
       </div>
     );
   }
@@ -1641,6 +1624,7 @@ export default function App() {
   if (session === "anonymous") {
     return (
       <div className="app-shell">
+        <div className="app-topbar"><WebClipButton /></div>
         <main className="centered">
           <div className="card">
             <h1>Mira Cloud Pi</h1>
@@ -1650,7 +1634,6 @@ export default function App() {
             </a>
           </div>
         </main>
-        <SiteFooter />
       </div>
     );
   }
@@ -1658,6 +1641,7 @@ export default function App() {
   if (session === "offline") {
     return (
       <div className="app-shell">
+        <div className="app-topbar"><WebClipButton /></div>
         <main className="centered">
           <div className="card">
             <h1>Mira Cloud Pi</h1>
@@ -1667,7 +1651,6 @@ export default function App() {
             </button>
           </div>
         </main>
-        <SiteFooter />
       </div>
     );
   }
@@ -1708,6 +1691,7 @@ export default function App() {
           >
             IM 绑定
           </button>
+          <WebClipButton />
           <button type="button" className="secondary small" onClick={() => void logout()}>
             退出登录
           </button>
@@ -2504,7 +2488,6 @@ export default function App() {
         </section>
       </div>
       )}
-      <SiteFooter />
     </div>
   );
 }
