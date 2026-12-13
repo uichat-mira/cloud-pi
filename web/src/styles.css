@@ -529,6 +529,144 @@ button.full {
   gap: 0.4rem;
 }
 
+.attachment-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.55rem 0.9rem;
+  border-radius: 9px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  user-select: none;
+  cursor: pointer;
+}
+
+.attachment-trigger.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.chat-model-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.3rem;
+}
+
+.model-select {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: inherit;
+  padding: 0.25rem 0.45rem;
+  font-size: 0.85rem;
+  max-width: 100%;
+}
+
+.attachment-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.attachment-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  font-size: 0.82rem;
+  max-width: 100%;
+}
+
+.message-user .attachment-chip {
+  background: #1d3a5b;
+  border-color: #2f5580;
+}
+
+.attachment-chip-error {
+  border-color: #614040;
+}
+
+.attachment-thumb {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0f1419;
+}
+
+.attachment-thumb-link {
+  display: inline-flex;
+}
+
+.attachment-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0f1419;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.attachment-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-error-text {
+  color: #f0a3a3;
+}
+
+.attachment-progress {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 90px;
+  height: 10px;
+  border-radius: 999px;
+  background: #0f1419;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.attachment-progress-bar {
+  height: 100%;
+  background: #3f8f63;
+  transition: width 0.2s ease;
+}
+
+.attachment-progress-text {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  line-height: 1;
+}
+
 .notice {
   display: flex;
   align-items: center;
