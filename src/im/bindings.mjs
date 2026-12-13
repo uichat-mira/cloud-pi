@@ -725,6 +725,16 @@ export function createImBindingService({
     return false;
   }
 
+  async function maybeStopSidecar() {
+    if (!lifecycle) return;
+    try {
+      const active = (await hasAnyQrBinding()) || (await hasPendingQrSession());
+      await lifecycle.stopIfIdle({ hasBindings: active });
+    } catch {
+      logger.warn?.("im: octop sidecar stop failed");
+    }
+  }
+
   async function startQrBind({ accountId, platform } = {}) {
     assertAccountId(accountId);
     assertQrPlatform(platform);
