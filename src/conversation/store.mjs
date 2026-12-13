@@ -493,6 +493,29 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
     return records.filter((message) => message.runId === runId).map(clone);
   }
 
+  /**
+   * Count conversations that pinned `modelId` explicitly across every account.
+   * Used by model administration to refuse deleting an in-use model instead of
+   * silently breaking existing conversations.
+   */
+  async function countConversationsUsingModel(modelId) {
+    if (typeof modelId !== "string" || modelId.length === 0) return 0;
+    let accountEntries;
+    try {
+      accountEntries = await readdir(rootDir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return 0;
+      throw error;
+    }
+    let count = 0;
+    for (const entry of accountEntries) {
+      if (!entry.isDirectory() || !isValidAccountId(entry.name)) continue;
+      const records = await listConversations(entry.name);
+      count += records.filter((record) => record.modelId === modelId).length;
+    }
+    return count;
+  }
+
   async function deleteConversation(accountId, conversationId) {
     assertAccountId(accountId);
     if (!isValidConversationId(conversationId)) return { deleted: false, runIds: [] };
@@ -522,5 +545,6 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
     deleteMessage,
     findMessagesByRunId,
     deleteConversation,
+    countConversationsUsingModel,
   };
 }

@@ -504,7 +504,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         log,
         chatRuns,
       });
-      const modelRegistry = collaborators.createModelRegistry({ env });
+      const modelRegistry = collaborators.createModelRegistry({ env, stateDir: appConfig.stateDir });
       log({
         level: "info",
         event: "cloud_agent_models_ready",
@@ -684,6 +684,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         instanceAuth,
         imBindings,
         accountSchedules,
+        ownerAccountId: present(env.CLOUD_AGENT_OWNER_ACCOUNT_ID) || undefined,
         stateDir: appConfig.stateDir,
         applicationIdentity,
       });

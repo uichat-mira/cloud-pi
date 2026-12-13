@@ -54,10 +54,13 @@ export {
   MODEL_REGISTRY_DEFAULTS,
   MODEL_REGISTRY_ENV,
   MODEL_REGISTRY_ERROR,
+  MODEL_REGISTRY_STATE_FILE,
+  MODEL_ID_PATTERN,
   ModelRegistryError,
   SUPPORTED_MODEL_APIS,
   createModelRegistry,
   readModelRegistryDocument,
+  resolveModelRegistryStateFile,
 } from "../models/registry.mjs";
 export {
   CONVERSATION_SERVICE_ID,

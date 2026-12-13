@@ -24,6 +24,55 @@ export interface ModelListPage {
   defaultModelId: string | null;
 }
 
+export interface AdminModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  modelId: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  supportsVision: boolean;
+  enabled: boolean;
+  isDefault: boolean;
+  hasApiKey: boolean;
+}
+
+export interface AdminModelListPage {
+  models: AdminModelInfo[];
+  defaultModelId: string | null;
+}
+
+export interface AdminModelResponse {
+  model: AdminModelInfo;
+}
+
+export interface ModelCreateInput {
+  id: string;
+  name?: string;
+  provider?: string;
+  modelId?: string;
+  baseUrl: string;
+  apiKey: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsVision?: boolean;
+  enabled?: boolean;
+  default?: boolean;
+}
+
+export interface ModelUpdateInput {
+  name?: string;
+  provider?: string;
+  modelId?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsVision?: boolean;
+  enabled?: boolean;
+  default?: boolean;
+}
+
 export type AttachmentKind = "image" | "text";
 
 export interface AttachmentView {

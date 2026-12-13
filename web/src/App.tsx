@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { createApiClient, HttpError } from "./api/client";
 import type {
+  AdminModelInfo,
   AskEventMeta,
   AttachmentKind,
   ConversationMessage,
@@ -9,6 +11,7 @@ import type {
   ImBindTokenView,
   ImQrBindView,
   MemoryEntry,
+  ModelCreateInput,
   ModelListPage,
   ToolStepView,
   TurnPhase,
@@ -98,6 +101,36 @@ interface PendingAttachment extends DisplayAttachment {
   progress: number;
   attachmentId: string | null;
   error: ErrorInfo | null;
+}
+
+interface ModelFormState {
+  id: string;
+  name: string;
+  provider: string;
+  modelId: string;
+  baseUrl: string;
+  apiKey: string;
+  contextWindow: string;
+  maxOutputTokens: string;
+  supportsVision: boolean;
+  enabled: boolean;
+  isDefault: boolean;
+}
+
+function emptyModelForm(): ModelFormState {
+  return {
+    id: "",
+    name: "",
+    provider: "",
+    modelId: "",
+    baseUrl: "",
+    apiKey: "",
+    contextWindow: "",
+    maxOutputTokens: "",
+    supportsVision: false,
+    enabled: true,
+    isDefault: false,
+  };
 }
 
 function revokePreview(url: string | null): void {
@@ -304,6 +337,15 @@ export default function App() {
   const [modelsError, setModelsError] = useState<ErrorInfo | null>(null);
   const [switchingModel, setSwitchingModel] = useState(false);
 
+  const [modelManagerOpen, setModelManagerOpen] = useState(false);
+  const [adminModels, setAdminModels] = useState<AdminModelInfo[]>([]);
+  const [adminModelsLoading, setAdminModelsLoading] = useState(false);
+  const [adminModelsError, setAdminModelsError] = useState<ErrorInfo | null>(null);
+  const [adminModelNotice, setAdminModelNotice] = useState<string | null>(null);
+  const [modelForm, setModelForm] = useState<ModelFormState>(emptyModelForm);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [modelSaving, setModelSaving] = useState(false);
+
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentHistory, setAttachmentHistory] = useState<Record<string, DisplayAttachment[]>>({});
@@ -457,6 +499,191 @@ export default function App() {
       if (!isAbort(error)) setModelsError(errorInfo(error));
     } finally {
       if (mountedRef.current) setModelsLoading(false);
+    }
+  }
+
+
+  async function loadAdminModels() {
+    setAdminModelsLoading(true);
+    setAdminModelsError(null);
+    try {
+      const page = await api.listAdminModels();
+      if (!mountedRef.current) return;
+      setAdminModels(page.models);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setAdminModelsLoading(false);
+    }
+  }
+
+  function openModelManager() {
+    setModelManagerOpen(true);
+    setEditingModelId(null);
+    setModelForm(emptyModelForm());
+    setAdminModelNotice(null);
+    void loadAdminModels();
+  }
+
+  function beginEditModel(model: AdminModelInfo) {
+    setEditingModelId(model.id);
+    setAdminModelNotice(null);
+    setModelForm({
+      id: model.id,
+      name: model.name,
+      provider: model.provider,
+      modelId: model.modelId,
+      baseUrl: "",
+      apiKey: "",
+      contextWindow: String(model.contextWindow),
+      maxOutputTokens: String(model.maxOutputTokens),
+      supportsVision: model.supportsVision,
+      enabled: model.enabled,
+      isDefault: model.isDefault,
+    });
+  }
+
+  function optionalInteger(raw: string): number | undefined {
+    const value = raw.trim();
+    if (!value) return undefined;
+    const parsed = Number(value);
+    return Number.isInteger(parsed) ? parsed : Number.NaN;
+  }
+
+  async function submitModelForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (modelSaving) return;
+    setAdminModelsError(null);
+    setAdminModelNotice(null);
+    const contextWindow = optionalInteger(modelForm.contextWindow);
+    const maxOutputTokens = optionalInteger(modelForm.maxOutputTokens);
+    if (Number.isNaN(contextWindow) || Number.isNaN(maxOutputTokens)) {
+      setAdminModelsError({
+        code: "invalid_request",
+        kind: "invalid",
+        title: "参数格式不正确",
+        detail: "上下文与输出上限必须是整数。",
+        action: null,
+        retryable: false,
+      });
+      return;
+    }
+    setModelSaving(true);
+    try {
+      if (editingModelId) {
+        await api.updateModel(editingModelId, {
+          name: modelForm.name.trim() || undefined,
+          provider: modelForm.provider.trim() || undefined,
+          modelId: modelForm.modelId.trim() || undefined,
+          baseUrl: modelForm.baseUrl.trim() || undefined,
+          apiKey: modelForm.apiKey.trim() || undefined,
+          contextWindow,
+          maxOutputTokens,
+          supportsVision: modelForm.supportsVision,
+          enabled: modelForm.enabled,
+          ...(modelForm.isDefault ? { default: true } : {}),
+        });
+        setAdminModelNotice("模型已更新，后续对话立即生效。");
+      } else {
+        if (!modelForm.id.trim() || !modelForm.baseUrl.trim() || !modelForm.apiKey.trim()) {
+          setAdminModelsError({
+            code: "invalid_request",
+            kind: "invalid",
+            title: "缺少必填项",
+            detail: "新增模型需要 id、baseUrl 与密钥。",
+            action: null,
+            retryable: false,
+          });
+          return;
+        }
+        const input: ModelCreateInput = {
+          id: modelForm.id.trim(),
+          name: modelForm.name.trim() || undefined,
+          provider: modelForm.provider.trim() || undefined,
+          modelId: modelForm.modelId.trim() || undefined,
+          baseUrl: modelForm.baseUrl.trim(),
+          apiKey: modelForm.apiKey.trim(),
+          contextWindow,
+          maxOutputTokens,
+          supportsVision: modelForm.supportsVision,
+          enabled: modelForm.enabled,
+          ...(modelForm.isDefault ? { default: true } : {}),
+        };
+        await api.createModel(input);
+        setAdminModelNotice("模型已新增，可直接在建会话时选中。");
+      }
+      setEditingModelId(null);
+      setModelForm(emptyModelForm());
+      await loadAdminModels();
+      await loadModels();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setModelSaving(false);
+    }
+  }
+
+  async function toggleModel(model: AdminModelInfo) {
+    setAdminModelsError(null);
+    setAdminModelNotice(null);
+    try {
+      await api.updateModel(model.id, { enabled: !model.enabled });
+      setAdminModelNotice(model.enabled ? "模型已停用，新会话不可再选择。" : "模型已启用。");
+      await loadAdminModels();
+      await loadModels();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
+    }
+  }
+
+  async function setDefaultModel(model: AdminModelInfo) {
+    setAdminModelsError(null);
+    setAdminModelNotice(null);
+    try {
+      await api.updateModel(model.id, { default: true });
+      setAdminModelNotice(`默认模型已切换为 ${model.name || model.id}。`);
+      await loadAdminModels();
+      await loadModels();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
+    }
+  }
+
+  async function removeModel(model: AdminModelInfo) {
+    if (!window.confirm(`确认删除模型「${model.name || model.id}」？`)) return;
+    setAdminModelsError(null);
+    setAdminModelNotice(null);
+    try {
+      await api.deleteModel(model.id);
+      setAdminModelNotice("模型已删除。");
+      if (editingModelId === model.id) {
+        setEditingModelId(null);
+        setModelForm(emptyModelForm());
+      }
+      await loadAdminModels();
+      await loadModels();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
     }
   }
 
@@ -1742,6 +1969,201 @@ export default function App() {
           {actionError ? <ErrorNotice info={actionError} /> : null}
           {modelsError ? <ErrorNotice info={modelsError} onRetry={() => void loadModels()} /> : null}
 
+          {modelManagerOpen ? (
+            <section className="model-manager" aria-label="模型管理">
+              <div className="model-manager-head">
+                <h3>模型管理</h3>
+                <div className="model-manager-head-actions">
+                  <button type="button" className="secondary small" onClick={() => void loadAdminModels()} disabled={adminModelsLoading}>
+                    {adminModelsLoading ? "刷新中…" : "刷新"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary small"
+                    onClick={() => {
+                      setModelManagerOpen(false);
+                      setEditingModelId(null);
+                      setModelForm(emptyModelForm());
+                    }}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+              <p className="muted small">
+                密钥只保存在服务端，保存后仅显示“已配置”。停用或删除默认模型前需先指定新的默认模型。
+              </p>
+              {adminModelNotice ? (
+                <div className="notice notice-success" role="status">
+                  <span>{adminModelNotice}</span>
+                </div>
+              ) : null}
+              {adminModelsError ? <ErrorNotice info={adminModelsError} /> : null}
+
+              <ul className="model-manager-list">
+                {adminModels.map((model) => (
+                  <li key={model.id} className={`model-manager-item${model.enabled ? "" : " model-manager-item-disabled"}`}>
+                    <div className="model-manager-meta">
+                      <strong>{model.name || model.id}</strong>
+                      <span className="muted small">
+                        {model.id} · {model.provider}/{model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxOutputTokens}
+                      </span>
+                      <span className="model-badges">
+                        {model.isDefault ? <span className="model-badge">默认</span> : null}
+                        {model.enabled ? <span className="model-badge">已启用</span> : <span className="model-badge model-badge-off">已停用</span>}
+                        {model.supportsVision ? <span className="model-badge">支持图片</span> : null}
+                        <span className={`model-badge${model.hasApiKey ? "" : " model-badge-off"}`}>
+                          {model.hasApiKey ? "已配置密钥" : "未配置密钥"}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="model-manager-actions">
+                      <button type="button" className="secondary small" onClick={() => beginEditModel(model)}>
+                        编辑
+                      </button>
+                      {!model.isDefault ? (
+                        <button type="button" className="secondary small" onClick={() => void setDefaultModel(model)}>
+                          设为默认
+                        </button>
+                      ) : null}
+                      <button type="button" className="secondary small" onClick={() => void toggleModel(model)}>
+                        {model.enabled ? "停用" : "启用"}
+                      </button>
+                      <button type="button" className="danger small" onClick={() => void removeModel(model)}>
+                        删除
+                      </button>
+                    </div>
+                  </li>
+                ))}
+                {!adminModelsLoading && adminModels.length === 0 ? (
+                  <li className="muted small">还没有模型，使用下方表单新增。</li>
+                ) : null}
+              </ul>
+
+              <form className="model-form" onSubmit={(event) => void submitModelForm(event)}>
+                <h4>{editingModelId ? `编辑模型 ${editingModelId}` : "新增模型"}</h4>
+                <div className="model-form-grid">
+                  <label>
+                    <span className="muted small">模型 ID</span>
+                    <input
+                      value={modelForm.id}
+                      onChange={(event) => setModelForm((form) => ({ ...form, id: event.target.value }))}
+                      disabled={Boolean(editingModelId)}
+                      placeholder="例如 chat-small"
+                      maxLength={128}
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">展示名称</span>
+                    <input
+                      value={modelForm.name}
+                      onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
+                      placeholder="例如 Chat Small"
+                      maxLength={200}
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">Provider</span>
+                    <input
+                      value={modelForm.provider}
+                      onChange={(event) => setModelForm((form) => ({ ...form, provider: event.target.value }))}
+                      placeholder="留空使用模型 ID"
+                      maxLength={100}
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">上游模型 ID</span>
+                    <input
+                      value={modelForm.modelId}
+                      onChange={(event) => setModelForm((form) => ({ ...form, modelId: event.target.value }))}
+                      placeholder="留空使用模型 ID"
+                      maxLength={200}
+                    />
+                  </label>
+                  <label className="model-form-wide">
+                    <span className="muted small">Base URL</span>
+                    <input
+                      value={modelForm.baseUrl}
+                      onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
+                      placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
+                    />
+                  </label>
+                  <label className="model-form-wide">
+                    <span className="muted small">API 密钥</span>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={modelForm.apiKey}
+                      onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
+                      placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">上下文上限</span>
+                    <input
+                      inputMode="numeric"
+                      value={modelForm.contextWindow}
+                      onChange={(event) => setModelForm((form) => ({ ...form, contextWindow: event.target.value }))}
+                      placeholder="131072"
+                    />
+                  </label>
+                  <label>
+                    <span className="muted small">输出上限</span>
+                    <input
+                      inputMode="numeric"
+                      value={modelForm.maxOutputTokens}
+                      onChange={(event) => setModelForm((form) => ({ ...form, maxOutputTokens: event.target.value }))}
+                      placeholder="4096"
+                    />
+                  </label>
+                </div>
+                <div className="model-form-checks">
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={modelForm.supportsVision}
+                      onChange={(event) => setModelForm((form) => ({ ...form, supportsVision: event.target.checked }))}
+                    />
+                    支持图片
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={modelForm.enabled}
+                      onChange={(event) => setModelForm((form) => ({ ...form, enabled: event.target.checked }))}
+                    />
+                    启用
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={modelForm.isDefault}
+                      onChange={(event) => setModelForm((form) => ({ ...form, isDefault: event.target.checked }))}
+                    />
+                    设为默认
+                  </label>
+                </div>
+                <div className="model-form-actions">
+                  <button type="submit" className="primary small" disabled={modelSaving}>
+                    {modelSaving ? "保存中…" : editingModelId ? "保存修改" : "新增模型"}
+                  </button>
+                  {editingModelId ? (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => {
+                        setEditingModelId(null);
+                        setModelForm(emptyModelForm());
+                      }}
+                    >
+                      取消编辑
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            </section>
+          ) : null}
+
           {!conversation ? (
             <div className="empty-chat">
               <h2>开始一段多轮对话</h2>
@@ -1816,6 +2238,9 @@ export default function App() {
                           </span>
                         )}
                         {switchingModel ? <span className="muted small">切换中…</span> : null}
+                        <button type="button" className="secondary small" onClick={openModelManager}>
+                          管理模型
+                        </button>
                       </div>
                       {availableModels.length > 0 && !supportsVision ? (
                         <p className="muted small">当前模型不支持图片；插入图片已禁用，仍可插入文本类文件。</p>

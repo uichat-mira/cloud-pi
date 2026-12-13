@@ -14,8 +14,12 @@ import type {
   ImBindTokenView,
   ImQrBindView,
   MemoryListPage,
+  AdminModelListPage,
+  AdminModelResponse,
   MessageListPage,
+  ModelCreateInput,
   ModelListPage,
+  ModelUpdateInput,
   RunView,
   ScheduleCreateInput,
   ScheduleListPage,
@@ -201,6 +205,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     listModels() {
       return request<ModelListPage>("GET", "/v1/models");
+    },
+
+    listAdminModels() {
+      return request<AdminModelListPage>("GET", "/v1/models?includeDisabled=1");
+    },
+
+    createModel(input: ModelCreateInput) {
+      return request<AdminModelResponse>("POST", "/v1/models", input);
+    },
+
+    updateModel(modelId: string, patch: ModelUpdateInput) {
+      return request<AdminModelResponse>("PATCH", `/v1/models/${encodeURIComponent(modelId)}`, patch);
+    },
+
+    deleteModel(modelId: string) {
+      return request<void>("DELETE", `/v1/models/${encodeURIComponent(modelId)}`);
     },
 
     logout() {

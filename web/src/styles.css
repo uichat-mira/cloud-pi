@@ -970,3 +970,102 @@ button.full {
   flex: 1;
   min-width: 130px;
 }
+
+.model-manager {
+  margin: 0 0 1rem;
+  padding: 1rem;
+  border: 1px solid #2c3844;
+  border-radius: 12px;
+  background: #141b22;
+}
+.model-manager-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.model-manager-head h3 {
+  margin: 0;
+}
+.model-manager-head-actions,
+.model-manager-actions,
+.model-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.model-manager-list {
+  list-style: none;
+  margin: 0.75rem 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.model-manager-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #2c3844;
+  border-radius: 10px;
+}
+.model-manager-item-disabled {
+  opacity: 0.72;
+}
+.model-manager-meta {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.model-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.model-badge {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: #23303d;
+  color: #cfe0f0;
+}
+.model-badge-off {
+  background: #3a2626;
+  color: #ffb4b4;
+}
+.model-form {
+  border-top: 1px solid #2c3844;
+  padding-top: 0.75rem;
+}
+.model-form h4 {
+  margin: 0 0 0.6rem;
+}
+.model-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.6rem;
+}
+.model-form-grid label {
+  display: grid;
+  gap: 0.2rem;
+}
+.model-form-grid input,
+.model-form-grid select {
+  width: 100%;
+  padding: 0.45rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid #2c3844;
+  background: #0f1419;
+  color: inherit;
+}
+.model-form-wide {
+  grid-column: 1 / -1;
+}
+.model-form-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  margin: 0.6rem 0;
+}

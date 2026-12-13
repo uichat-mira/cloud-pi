@@ -135,7 +135,31 @@ const ROUTES = [
     name: "models.list",
     method: "GET",
     pattern: ["v1", "models"],
-    run: (c, { headers }) => c.listModels({ headers }),
+    query: ["includeDisabled"],
+    run: (c, { query, headers }) => c.listModels({ headers }, query),
+  },
+  {
+    name: "models.create",
+    method: "POST",
+    pattern: ["v1", "models"],
+    successStatus: 201,
+    run: (c, { body, headers }) => c.createModel(body, { headers }),
+  },
+  {
+    name: "models.update",
+    method: "PATCH",
+    pattern: ["v1", "models", ":modelId"],
+    run: (c, { params, body, headers }) => c.updateModel(params.modelId, body, { headers }),
+  },
+  {
+    name: "models.delete",
+    method: "DELETE",
+    pattern: ["v1", "models", ":modelId"],
+    successStatus: 204,
+    empty: true,
+    run: async (c, { params, headers }) => {
+      await c.deleteModel(params.modelId, { headers });
+    },
   },
   {
     name: "conversations.list",
