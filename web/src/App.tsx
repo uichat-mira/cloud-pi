@@ -2650,7 +2650,7 @@ export default function App() {
                 <textarea
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
-                  placeholder="输入消息，Enter 发送，Shift+Enter 换行；可用“插入”添加图片或文本文件"
+                  placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本类文件"
                   rows={3}
                   maxLength={32_768}
                   onKeyDown={(event) => {

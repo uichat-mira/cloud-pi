@@ -188,6 +188,15 @@ export function describeHttpError(
         "请检查内容后重试。",
         false,
       );
+    case 422:
+      return info(
+        code ?? "unprocessable_entity",
+        "invalid",
+        "当前模型不支持图片",
+        "所选模型不支持图片输入，图片无法送入模型。",
+        "请切换到支持视觉的模型后再发送图片。",
+        false,
+      );
     case 503:
       return info(
         code ?? "busy",

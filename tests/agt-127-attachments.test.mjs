@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -262,6 +262,15 @@ test("AGT-127 a vision model receives an uploaded image and answers about it", a
   const events = await h.askStore.readEvents(ACCOUNT_A, run.runId, 1);
   const meta = events.find((event) => event.type === "meta").data;
   assert.deepEqual(meta.attachmentIds, [attachment.attachmentId]);
+  assert.equal(meta.imageCount, 1);
+  // Image bytes go to the model only; the run snapshot, event log and
+  // application logs must never persist the base64 payload.
+  const encoded = PNG_BYTES.toString("base64");
+  for (const filename of ["run.json", "events.jsonl"]) {
+    const persisted = await readFile(join(h.stateDir, "ask", ACCOUNT_A, run.runId, filename), "utf8");
+    assert.equal(persisted.includes(encoded), false, `${filename} must not contain image base64`);
+  }
+  assert.equal(h.logs.some((line) => line.includes(encoded)), false, "logs must not contain image base64");
   const settled = (await h.messages(conversationId)).filter((message) => message.role === "assistant").at(-1);
   assert.equal(settled.content, "image-answer");
 });
@@ -424,8 +433,8 @@ test("AGT-127 a model without vision rejects images instead of silently dropping
     token: h.tokenA,
     body: { content: "看图", attachmentIds: [uploaded.body.data.attachmentId] },
   });
-  assert.equal(appended.status, 400, JSON.stringify(appended.body));
-  assert.equal(appended.body.error.code, "invalid_request");
+  assert.equal(appended.status, 422, JSON.stringify(appended.body));
+  assert.equal(appended.body.error.code, "unprocessable_entity");
   assert.match(appended.body.error.message, /does not support image/i);
   assert.equal(h.runtime.calls.length, 0, "the model must not run with the image dropped");
   assert.deepEqual(await h.messages(conversationId), []);

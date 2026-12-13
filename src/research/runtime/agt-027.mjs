@@ -6,7 +6,7 @@
  *
  *   AGT-027  createAgentRuntime({ config, customTools, allowedTools, cwd, extensionFactories })
  *            runtime.run(prompt, { signal, timeoutMs, onEvent }) 鈫?run record
- *   port     runAgent({ systemPrompt, prompt, customTools, limits, signal, onEvent })
+ *   port     runAgent({ systemPrompt, prompt, customTools, limits, signal, onEvent, images })
  *
  * The research system prompt is injected with Pi's `before_agent_start`
  * extension hook, so the runtime keeps owning prompt assembly.
@@ -115,7 +115,7 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
   }
   return {
     portVersion: RUNTIME_PORT_VERSION,
-    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model } = {}) {
+    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model, images } = {}) {
       const tools = Array.isArray(customTools) ? customTools : [];
       const names = tools.map((tool) => tool.name).filter((name) => typeof name === "string");
       // Research must not load a repository AGENTS.md into the model context.
@@ -162,6 +162,7 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
           const record = await runtime.run(prompt, {
             signal,
             ...(Number.isFinite(limits.timeoutMs) ? { timeoutMs: limits.timeoutMs } : {}),
+            ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
             onEvent,
           });
           // A rejected credential or a dead server must not turn into an answer
