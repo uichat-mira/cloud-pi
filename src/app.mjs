@@ -50,6 +50,12 @@ export const APP_ENV = Object.freeze({
   shutdownTimeoutMs: "CLOUD_AGENT_SHUTDOWN_TIMEOUT_MS",
   wecomSecrets: "CLOUD_AGENT_WECOM_SECRETS",
   /**
+   * Instance-level switch for conversation research tools. Enabled unless the
+   * operator sets it to a false-like value; tools still come only from the
+   * composition root's research tool layer.
+   */
+  conversationResearch: "CONVERSATION_RESEARCH_ENABLED",
+  /**
    * Opt out of the "the bot must have seen this conversation" pre-check.
    * The platform enforces the same rule on its side; the pre-check only turns an
    * opaque platform rejection into a clear `session_unknown` code, but the known
@@ -104,6 +110,12 @@ export function channelCredentialState(env = process.env) {
     feishu: Boolean(present(env.FEISHU_APP_ID) && present(env.FEISHU_APP_SECRET)),
     wecom: Boolean(present(env.WECOM_BOT_ID) && present(env.WECOM_BOT_SECRET)),
   };
+}
+
+/** Conversation research is on by default; only an explicit false disables it. */
+export function conversationResearchEnabled(env = process.env) {
+  const raw = present(env[APP_ENV.conversationResearch]).toLowerCase();
+  return !["0", "false", "no", "off"].includes(raw);
 }
 
 /**
@@ -485,6 +497,12 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         ask: askService,
         now,
         contextOptions: {},
+        // Tool set is decided here and never by the client. The same read-only
+        // search/page definitions the research path uses are wrapped per turn.
+        research: {
+          enabled: conversationResearchEnabled(env),
+          tools: Array.isArray(researchDeps?.toolLayer?.tools) ? researchDeps.toolLayer.tools : [],
+        },
         logger: { warn: () => {} },
       });
       const conversationAuthConfig = collaborators.loadConversationAuthConfig(env, {

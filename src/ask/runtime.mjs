@@ -30,11 +30,24 @@ export function mapAskRuntimeResult(record) {
 }
 
 /**
- * @param {{ runtimePort?: object }} [options]
+ * Turn budgets for an Ask run. A tool-bearing turn needs a few model/tool
+ * round-trips (search → read → answer); a plain ask stays single-turn.
+ */
+export const ASK_RUNTIME_LIMITS = Object.freeze({
+  maxTurnsWithTools: 7,
+  maxTurnsPlain: 1,
+});
+
+/**
+ * @param {{ runtimePort?: object, maxTurnsWithTools?: number, maxTurnsPlain?: number }} [options]
  *   `runtimePort` is the AgentRuntimePort already constructed by the unified
  *   composition root; no second provider client is created here.
  */
-export function createAskRuntimeAdapter({ runtimePort = null } = {}) {
+export function createAskRuntimeAdapter({
+  runtimePort = null,
+  maxTurnsWithTools = ASK_RUNTIME_LIMITS.maxTurnsWithTools,
+  maxTurnsPlain = ASK_RUNTIME_LIMITS.maxTurnsPlain,
+} = {}) {
   return {
     model: runtimePort?.model ?? null,
     async run(prompt, { signal, onEvent, customTools } = {}) {
@@ -42,12 +55,16 @@ export function createAskRuntimeAdapter({ runtimePort = null } = {}) {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });
       }
       const tools = Array.isArray(customTools) ? customTools : [];
+      const hasTools = tools.length > 0;
+      const maxTurns = hasTools ? maxTurnsWithTools : maxTurnsPlain;
       const result = await runtimePort.runAgent({
         systemPrompt: "",
         prompt,
         customTools: tools,
-        // A tool call needs an extra model turn; a plain ask stays single-turn.
-        limits: { maxTurns: tools.length > 0 ? 3 : 1 },
+        // The runtime has no native turn counter; each tool call consumes a
+        // turn, so the same number bounds tool-bearing round-trips. This keeps
+        // a failed/retried tool sequence from looping indefinitely.
+        limits: { maxTurns, ...(hasTools ? { maxToolCalls: maxTurns } : {}) },
         signal,
         onEvent,
         metadata: { purpose: "ask" },
