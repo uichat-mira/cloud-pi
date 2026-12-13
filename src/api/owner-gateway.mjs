@@ -41,6 +41,7 @@ export { WEB_CONTENT_SECURITY_POLICY };
 
 const SESSION = /^Bearer mcs_v1\.[A-Za-z0-9._-]{12,1024}$/;
 const ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
+const MODEL_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,200}$/;
 // Frozen Ask run id (`docs/architecture/ask-sse-v1.md` §5); also the guard
 // that keeps `..` and separators from reaching the loopback API.
 const ASK_RUN_ID = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
@@ -271,8 +272,23 @@ function authorizedPath(method, raw) {
   }
   const parts = u.pathname.split("/").filter(Boolean);
   if (parts[0] !== "v1") return null;
-  if (parts[1] === "models" && parts.length === 2 && method === "GET" && !u.search) {
-    return "/v1/models";
+  if (parts[1] === "models") {
+    if (parts.length === 2) {
+      if (method === "GET") {
+        const params = u.searchParams;
+        if ([...params.keys()].some((key) => key !== "includeDisabled")) return null;
+        if (params.has("includeDisabled") && !["1", "true"].includes(params.get("includeDisabled"))) {
+          return null;
+        }
+        return "/v1/models" + (params.has("includeDisabled") ? "?includeDisabled=1" : "");
+      }
+      if (method === "POST" && !u.search) return "/v1/models";
+      return null;
+    }
+    if (parts.length === 3 && MODEL_ID.test(parts[2]) && !u.search) {
+      if (method === "PATCH" || method === "DELETE") return "/v1/models/" + parts[2];
+    }
+    return null;
   }
   if (["health", "status"].includes(parts[1]) && method === "GET" && parts.length === 2 && !u.search) {
     return "/v1/" + parts[1];
@@ -421,7 +437,7 @@ function isStaticCandidate(pathname) {
  */
 function isDelegatedPath(path) {
   const clean = path.split("?")[0];
-  if (clean === "/v1/models") return true;
+  if (clean === "/v1/models" || clean.startsWith("/v1/models/")) return true;
   if (clean.startsWith("/v1/conversations")) return true;
   if (clean === "/v1/memory" || clean.startsWith("/v1/memory/")) return true;
   if (clean === "/v1/im/bindings" || clean.startsWith("/v1/im/bindings/")) return true;

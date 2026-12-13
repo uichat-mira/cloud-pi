@@ -88,6 +88,26 @@ function mapModelRegistryError(error) {
   return error;
 }
 
+/** Map model administration failures onto stable API errors. */
+function mapModelAdminError(error) {
+  if (!(error instanceof ModelRegistryError)) return error;
+  switch (error.code) {
+    case MODEL_REGISTRY_ERROR.UNKNOWN_MODEL:
+      return notFound("model not found");
+    case MODEL_REGISTRY_ERROR.MODEL_EXISTS:
+    case MODEL_REGISTRY_ERROR.DEFAULT_PROTECTED:
+    case MODEL_REGISTRY_ERROR.LAST_ENABLED:
+    case MODEL_REGISTRY_ERROR.MODEL_IN_USE:
+      return conflict(error.message);
+    case MODEL_REGISTRY_ERROR.MODEL_DISABLED:
+      return forbidden("model is not enabled");
+    default:
+      return new ApiError(API_ERROR.INVALID_REQUEST, error.message, {
+        details: error.fields ? { fields: [...error.fields] } : undefined,
+      });
+  }
+}
+
 function mapStoreError(error) {
   if (error instanceof ConversationStoreError || error instanceof MemoryStoreError) {
     if (error.code === "not_found") return notFound();
@@ -946,6 +966,50 @@ export function createConversationService({
     return { models: models.listPublic(), defaultModelId: models.defaultModelId };
   }
 
+  /** Maintainer-only list: includes disabled entries and `hasApiKey` only. */
+  async function listAdminModels() {
+    if (!models) return { models: [], defaultModelId: null };
+    return { models: models.listAdmin(), defaultModelId: models.defaultModelId };
+  }
+
+  async function createModel(body) {
+    if (!models) throw new ApiError(API_ERROR.BUSY, "model administration is not configured");
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
+    try {
+      return { model: await models.createModel(body) };
+    } catch (error) {
+      throw mapModelAdminError(error);
+    }
+  }
+
+  async function updateModel(modelId, body) {
+    if (!models) throw new ApiError(API_ERROR.BUSY, "model administration is not configured");
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
+    try {
+      return { model: await models.updateModel(modelId, body) };
+    } catch (error) {
+      throw mapModelAdminError(error);
+    }
+  }
+
+  async function deleteModel(modelId) {
+    if (!models) throw new ApiError(API_ERROR.BUSY, "model administration is not configured");
+    let references = 0;
+    if (typeof conversationStore.countConversationsUsingModel === "function") {
+      references = await conversationStore.countConversationsUsingModel(modelId);
+    }
+    if (references > 0) {
+      throw conflict(
+        `model ${modelId} is used by ${references} existing conversation(s); reassign them before deleting`,
+      );
+    }
+    try {
+      return await models.deleteModel(modelId);
+    } catch (error) {
+      throw mapModelAdminError(error);
+    }
+  }
+
   return {
     createConversation,
     listConversations,
@@ -958,6 +1022,10 @@ export function createConversationService({
     listMemory,
     deleteMemory,
     listModels,
+    listAdminModels,
+    createModel,
+    updateModel,
+    deleteModel,
     // Exposed for the reproducible local two-turn + memory script.
     assembleConversationPrompt,
     deriveConversationTitle,

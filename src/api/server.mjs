@@ -127,6 +127,7 @@ async function readRawBody(req, maxBodyBytes) {
  * @param {object|false} [options.askQuota] AGT-105 admission quota (durable when built with stateDir)
  * @param {object} [options.conversation] prebuilt conversation/memory service (AGT-117)
  * @param {object} [options.instanceAuth] instance short-ticket authenticator (AGT-117)
+ * @param {string} [options.ownerAccountId] maintainer account for model administration
  * @param {object} [options.mcp] prebuilt MCP service (tests/composition)
  * @param {object} [options.application] prebuilt public application service
  * @param {object} [options.applicationIdentity] loaded instance identity
@@ -297,6 +298,7 @@ export function createManagementApi(options = {}) {
     instanceAuth: options.instanceAuth ?? null,
     imBindings: options.imBindings ?? null,
     accountSchedules: options.accountSchedules ?? null,
+    ownerAccountId: options.ownerAccountId ?? null,
     browserSession,
     publicOrigin,
   });

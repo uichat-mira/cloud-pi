@@ -223,6 +223,7 @@ export function createApiController({
   browserSession = null,
   imBindings = null,
   accountSchedules = null,
+  ownerAccountId = null,
   publicOrigin = "https://pi.6260381.xyz",
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
@@ -298,6 +299,36 @@ export function createApiController({
 
   function conversationAccountFor(headers, write) {
     return conversationAccount(headers, { instanceAuth, browserSession, publicOrigin, write });
+  }
+
+  const configuredModelOwner =
+    (typeof ownerAccountId === "string" && ownerAccountId.trim()) ||
+    (typeof env.CLOUD_AGENT_OWNER_ACCOUNT_ID === "string" && env.CLOUD_AGENT_OWNER_ACCOUNT_ID.trim()) ||
+    null;
+
+  /**
+   * Model administration is a maintainer surface. It reuses the same verified
+   * browser session / instance ticket as conversations and only adds the owner
+   * comparison; it does not introduce a second authentication scheme. A direct
+   * loopback composition without an owner or authenticator stays open, matching
+   * the existing AGT-034 local-only API.
+   */
+  async function requireModelAdmin(headers, { write = true } = {}) {
+    // The owner gateway may forward a verified Cloud Session as its internal
+    // account header (the same trusted loopback header ask/schedules use); a
+    // direct loopback composition has no other credential. A ticket or browser
+    // cookie always wins so a request cannot downgrade to a header.
+    const hasCredential = headers?.authorization !== undefined || headers?.cookie !== undefined;
+    const accountId = hasCredential
+      ? await conversationAccountFor(headers, write)
+      : resolveAskAccount(headers, { required: false });
+    if (!accountId) {
+      throw unauthenticated("a valid Mira ID instance ticket, browser session or owner header is required");
+    }
+    if (configuredModelOwner && accountId !== configuredModelOwner) {
+      throw new ApiError(API_ERROR.FORBIDDEN, "maintainer identity is required for model administration");
+    }
+    return accountId;
   }
 
   return {
@@ -684,9 +715,29 @@ export function createApiController({
       return await requireConversation().listMemory(query, { accountId });
     },
 
-    async listModels({ headers = {} } = {}) {
+    async listModels({ headers = {} } = {}, query = {}) {
+      const includeDisabled = query?.includeDisabled === "1" || query?.includeDisabled === "true";
+      if (includeDisabled) {
+        await requireModelAdmin(headers, { write: false });
+        return await requireConversation().listAdminModels();
+      }
       await conversationAccountFor(headers, false);
       return await requireConversation().listModels();
+    },
+
+    async createModel(body, { headers = {} } = {}) {
+      await requireModelAdmin(headers, { write: true });
+      return await requireConversation().createModel(body);
+    },
+
+    async updateModel(modelId, body, { headers = {} } = {}) {
+      await requireModelAdmin(headers, { write: true });
+      return await requireConversation().updateModel(modelId, body);
+    },
+
+    async deleteModel(modelId, { headers = {} } = {}) {
+      await requireModelAdmin(headers, { write: true });
+      return await requireConversation().deleteModel(modelId);
     },
 
     async deleteMemory(memoryId, { headers = {} } = {}) {
