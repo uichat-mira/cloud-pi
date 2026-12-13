@@ -96,6 +96,10 @@ function selectedModelConfig(model, limits, env = process.env) {
     providerId: model.providerId,
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
+    // The registry is the single source of truth for image input support; if it
+    // is not forwarded, Pi degrades every image to a "model does not support
+    // images" note and the attachment never reaches the model.
+    supportsVision: model.supportsVision === true,
   };
   const runTimeoutMs = typeof env?.CLOUD_PI_RUN_TIMEOUT_MS === "string" ? env.CLOUD_PI_RUN_TIMEOUT_MS.trim() : "";
   if (runTimeoutMs) config.runTimeoutMs = runTimeoutMs;
