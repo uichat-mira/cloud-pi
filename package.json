@@ -32,6 +32,8 @@
     "conversation:demo": "node scripts/agt-117/conversation-memory-demo.mjs",
     "api:smoke": "node scripts/agt-034/api-smoke.mjs",
     "test:targets": "node --test \"tests/agt-035-*.test.mjs\"",
+    "test:octop": "node --test \"tests/agt-133-*.test.mjs\"",
+    "sidecar:check": "python3 -m py_compile deploy/octop-gateway/octop_gateway_bridge.py",
     "test:wecom": "node --test \"tests/agt-036-*.test.mjs\"",
     "start": "node --env-file-if-exists=.env src/entry/main.mjs",
     "start:feishu-only": "node --env-file-if-exists=.env src/entry/main.mjs --channels feishu",

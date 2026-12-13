@@ -361,6 +361,19 @@ function authorizedPath(method, raw) {
     if (parts.length === 4 && parts[2] === "bindings" && parts[3] === "token" && method === "POST" && !u.search) {
       return "/v1/im/bindings/token";
     }
+    if (parts.length === 4 && parts[2] === "bindings" && parts[3] === "qr" && method === "POST" && !u.search) {
+      return "/v1/im/bindings/qr";
+    }
+    if (
+      parts.length === 5 &&
+      parts[2] === "bindings" &&
+      parts[3] === "qr" &&
+      parts[4] === "poll" &&
+      method === "POST" &&
+      !u.search
+    ) {
+      return "/v1/im/bindings/qr/poll";
+    }
     if (parts.length === 4 && parts[2] === "bindings" && method === "DELETE" && !u.search && ID.test(parts[3])) {
       return "/v1/im/bindings/" + parts[3];
     }

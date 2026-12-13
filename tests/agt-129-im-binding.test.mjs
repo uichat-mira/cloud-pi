@@ -6,81 +6,31 @@
  * double and the Feishu transport is not opened (no real app credentials here).
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 
 import { createAskService } from "../src/api/ask-service.mjs";
 import { createConversationService } from "../src/api/conversation-service.mjs";
-import { createManagementApi } from "../src/api/server.mjs";
 import { createAskStore } from "../src/ask/store.mjs";
 import { createConversationStore } from "../src/conversation/store.mjs";
 import { createMemoryStore } from "../src/memory/store.mjs";
 import { createImBindingService } from "../src/im/bindings.mjs";
 import { BIND_REPLIES, createFeishuBindingRunner } from "../src/im/feishu-binding.mjs";
+import {
+  assertAccountIsolation,
+  startApi as startImApi,
+  startHarness as startImHarness,
+} from "./helpers/octop-fixture.mjs";
 
 const ACCOUNT_A = "acct_im_alice";
 const ACCOUNT_B = "acct_im_bob";
 const PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 
-function createClock(iso = "2026-12-13T02:00:00.000Z") {
-  let value = Date.parse(iso);
-  return {
-    now: () => new Date(value),
-    advance(ms) {
-      value += ms;
-    },
-  };
-}
-
-function createEchoRuntime() {
-  const calls = [];
-  return {
-    calls,
-    model: { providerId: "fake", modelId: "fake-model" },
-    async run(prompt, { onEvent } = {}) {
-      calls.push(prompt);
-      const text = prompt.includes("hello-b") ? "answer-for-b" : prompt.includes("hello-a") ? "answer-for-a" : "answer";
-      onEvent?.({ type: "text_delta", delta: text });
-      return {
-        status: "succeeded",
-        text,
-        stopReason: "stop",
-        durationMs: 1,
-        usage: { input: 10, output: text.length },
-      };
-    },
-  };
-}
-
-async function startHarness(t) {
-  const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt129-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const stateDir = join(dir, "state");
-  const clock = createClock();
-  const now = () => clock.now();
-  const runtime = createEchoRuntime();
-  const askStore = createAskStore({ stateDir, env: {}, now });
-  const conversationStore = createConversationStore({ stateDir, env: {}, now });
-  const memoryStore = createMemoryStore({ stateDir, env: {}, now });
-  const ask = createAskService({ store: askStore, runtime, now, quota: false, logger: { warn() {} } });
-  const conversation = createConversationService({
-    conversationStore,
-    memoryStore,
-    ask,
-    now,
-    logger: { warn() {} },
+function startHarness(t) {
+  return startImHarness(t, {
+    prefix: "cloud-pi-agt129-",
+    withOctop: false,
+    bindings: { tokenTtlMs: 600_000, feishuAppId: "cli_abcdef0123456789" },
   });
-  const bindings = createImBindingService({
-    stateDir,
-    env: {},
-    now,
-    tokenTtlMs: 600_000,
-    publicOrigin: PUBLIC_ORIGIN,
-    feishuAppId: "cli_abcdef0123456789",
-  });
-  return { dir, stateDir, clock, now, runtime, ask, conversation, bindings };
 }
 
 test("AGT-129 binding tokens are one-time, short-lived and revocable", async (t) => {
@@ -228,19 +178,7 @@ test("AGT-129 two bound accounts never share a conversation or an answer", async
   assert.equal(turnB.text, "answer-for-b");
   assert.notEqual(turnA.conversationId, turnB.conversationId);
 
-  const listA = await h.conversation.listConversations({}, { accountId: ACCOUNT_A });
-  const listB = await h.conversation.listConversations({}, { accountId: ACCOUNT_B });
-  assert.deepEqual(listA.conversations.map((item) => item.conversationId), [turnA.conversationId]);
-  assert.deepEqual(listB.conversations.map((item) => item.conversationId), [turnB.conversationId]);
-
-  await assert.rejects(
-    () => h.conversation.getConversation(turnA.conversationId, { accountId: ACCOUNT_B }),
-    /not found|NOT_FOUND|not_found/i,
-  );
-  await assert.rejects(
-    () => h.conversation.getConversation(turnB.conversationId, { accountId: ACCOUNT_A }),
-    /not found|NOT_FOUND|not_found/i,
-  );
+  await assertAccountIsolation(h, turnA, turnB, { accountA: ACCOUNT_A, accountB: ACCOUNT_B });
 
   const messagesB = await h.conversation.listMessages(turnB.conversationId, {}, { accountId: ACCOUNT_B });
   assert.equal(messagesB.messages.some((message) => message.content === "hello-a" || message.content === "answer-for-a"), false);
@@ -283,47 +221,11 @@ test("AGT-129 binding and its conversation survive a process restart", async (t)
   assert.equal(second.conversationId, first.conversationId, "a restart continues the same account conversation");
 });
 
-function cookieHeader(sessionId) {
-  return `cloud_pi_session=${sessionId}`;
-}
-
-async function startApi(t, h) {
-  const sessions = { sid_a: ACCOUNT_A, sid_b: ACCOUNT_B };
-  const browserSession = {
-    async authenticate(headers) {
-      const cookie = String(headers?.cookie ?? "");
-      for (const [sid, accountId] of Object.entries(sessions)) {
-        if (cookie.includes(`cloud_pi_session=${sid}`)) return { ok: true, accountId };
-      }
-      return { ok: false };
-    },
-  };
-  const api = createManagementApi({
-    scheduler: { async listSchedules() { return []; } },
-    host: "127.0.0.1",
-    port: 0,
+function startApi(t, h) {
+  return startImApi(t, h, {
+    sessions: { sid_a: ACCOUNT_A, sid_b: ACCOUNT_B },
     publicOrigin: PUBLIC_ORIGIN,
-    browserSession,
-    imBindings: h.bindings,
-    logger: { info() {}, warn() {} },
-    shutdownTimeoutMs: 300,
   });
-  const address = await api.start();
-  t.after(() => api.stop().catch(() => {}));
-  async function request(method, path, { sid, body, origin } = {}) {
-    const headers = { accept: "application/json" };
-    if (sid) headers.cookie = cookieHeader(sid);
-    if (origin) headers.origin = origin;
-    const init = { method, headers, signal: AbortSignal.timeout(5_000) };
-    if (body !== undefined) {
-      headers["content-type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    const response = await fetch(new URL(path, address.url), init);
-    const text = await response.text();
-    return { status: response.status, text, body: text ? JSON.parse(text) : null };
-  }
-  return { request };
 }
 
 test("AGT-129 Web binding API is authenticated, account-scoped and unbound immediately", async (t) => {
@@ -372,5 +274,5 @@ test("AGT-129 Web binding API is authenticated, account-scoped and unbound immed
     origin: PUBLIC_ORIGIN,
     body: { platform: "qq" },
   });
-  assert.equal(deferred.status, 400, "QQ/WeChat binding is not implemented in this card");
+  assert.equal(deferred.status, 400, "QQ uses the AGT-133 QR endpoint, not the Feishu token endpoint");
 });

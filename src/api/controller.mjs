@@ -222,10 +222,30 @@ export function createApiController({
   }
 
   function mapImBindingError(error) {
-    if (error?.code === "unsupported_platform") {
-      return new ApiError(API_ERROR.INVALID_REQUEST, "only Feishu IM binding is supported");
+    switch (error?.code) {
+      case "unsupported_platform":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "unsupported IM platform");
+      case "platform_not_token":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use one-time binding tokens");
+      case "platform_not_qr":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use QR binding");
+      case "already_bound":
+        return new ApiError(API_ERROR.CONFLICT, "this IM platform is already bound");
+      case "qr_not_found":
+        return new ApiError(API_ERROR.NOT_FOUND, "QR binding session not found");
+      case "invalid_task":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "a valid QR task id is required");
+      case "sidecar_unavailable":
+      case "sidecar_timeout":
+        return new ApiError(API_ERROR.BUSY, "the IM binding sidecar is unavailable");
+      case "sidecar_error":
+      case "invalid_response":
+      case "invalid_credentials":
+      case "qr_failed":
+        return new ApiError(API_ERROR.BUSY, "the IM binding sidecar could not complete the request");
+      default:
+        return error;
     }
-    return error;
   }
 
   /**
@@ -523,6 +543,34 @@ export function createApiController({
       const platform = body?.platform ?? "feishu";
       try {
         return await requireImBindings().createBindToken({ accountId, platform });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async startImQrBinding(body, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, true);
+      if (body !== undefined && body !== null && !isObject(body)) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
+      }
+      try {
+        return await requireImBindings().startQrBind({ accountId, platform: body?.platform });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async pollImQrBinding(body, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, true);
+      if (!isObject(body)) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
+      }
+      try {
+        return await requireImBindings().pollQrBind({
+          accountId,
+          platform: body.platform,
+          taskId: body.taskId,
+        });
       } catch (error) {
         throw mapImBindingError(error);
       }

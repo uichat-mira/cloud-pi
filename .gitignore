@@ -6,3 +6,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Python bytecode caches from the octop-gateway sidecar.
+__pycache__/
+*.pyc

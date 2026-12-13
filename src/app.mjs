@@ -38,6 +38,10 @@ import { createChatRunRecorder } from "./runs/chat-runs.mjs";
 import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
 import { createImBindingService } from "./im/bindings.mjs";
+import { createOctopBindingRunner } from "./im/octop-binding.mjs";
+import { createOctopBridgeServer } from "./im/octop-bridge.mjs";
+import { createOctopClient } from "./im/octop-client.mjs";
+import { createOctopLifecycle } from "./im/octop-lifecycle.mjs";
 import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
 import { createModelRegistry } from "./models/registry.mjs";
 
@@ -216,6 +220,10 @@ export const defaultAppDeps = {
   createConversationService,
   createModelRegistry,
   createImBindingService,
+  createOctopClient,
+  createOctopLifecycle,
+  createOctopBindingRunner,
+  createOctopBridgeServer,
   createInstanceTicketAuthenticator,
   loadConversationAuthConfig,
   async loadResearchDeps({ runsDir, env, log }) {
@@ -301,6 +309,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   let feishuSender = null;
   /** Account-bound Feishu private chat (AGT-129); always present in production. */
   let imBindings = null;
+  /** Optional octop-gateway QR sidecar client + inbound bridge (AGT-133). */
+  let octopClient = null;
+  let octopBridge = null;
   let conversation = null;
   let askService = null;
   /** Lazily bound WeCom delivery sender: the channel starts after the coordinator. */
@@ -323,6 +334,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       enabled: Boolean(delivering),
       feishuSender: Boolean(feishuSender),
       wecomSender: Boolean(channels[CHANNEL.WECOM]),
+    },
+    octop: {
+      sidecarConfigured: Boolean(octopClient),
+      bridge: octopBridge?.address ?? null,
     },
   });
 
@@ -535,12 +550,35 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       });
       // Account-scoped IM bindings (AGT-129). Durable under the shared state
       // directory, so a restart keeps both the binding and its conversation.
+      const octopUrl = present(env.CLOUD_AGENT_OCTOP_URL);
+      const octopSecret = present(env.CLOUD_AGENT_OCTOP_SECRET);
+      let octopLifecycle = null;
+      if (octopUrl) {
+        if (octopSecret.length < 16) {
+          throw new AppConfigError(
+            ["CLOUD_AGENT_OCTOP_SECRET"],
+            "CLOUD_AGENT_OCTOP_URL requires CLOUD_AGENT_OCTOP_SECRET (at least 16 characters)",
+          );
+        }
+        octopClient = collaborators.createOctopClient({
+          baseUrl: octopUrl,
+          secret: octopSecret,
+          logger: { warn: (message) => log({ level: "warn", event: "cloud_agent_octop_client", detail: message }) },
+        });
+        octopLifecycle = collaborators.createOctopLifecycle({
+          unit: present(env.CLOUD_AGENT_OCTOP_UNIT) || "cloud-pi-octop-gateway",
+          markerPath: present(env.CLOUD_AGENT_OCTOP_WAKE_FILE) || "/var/lib/cloud-pi/state/im/octop-sidecar.wake",
+          logger: { warn: (message) => log({ level: "warn", event: "cloud_agent_octop_lifecycle", detail: message }) },
+        });
+      }
       imBindings = collaborators.createImBindingService({
         stateDir: appConfig.stateDir,
         env,
         now,
         publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
         feishuAppId: present(env.FEISHU_APP_ID) || undefined,
+        octopClient,
+        octopLifecycle,
         logger: { info: () => {}, warn: () => {} },
       });
       const conversationAuthConfig = collaborators.loadConversationAuthConfig(env, {
@@ -575,6 +613,37 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       });
       await api.start();
 
+      // 5b. octop-gateway inbound bridge (AGT-133). It is a separate loopback
+      // listener, signed with the same local secret the sidecar uses, so IM
+      // messages never arrive through the public owner gateway.
+      if (octopClient) {
+        const bridgeHost = present(env.CLOUD_AGENT_OCTOP_BRIDGE_HOST) || "127.0.0.1";
+        const bridgePort =
+          parsePositiveInt("CLOUD_AGENT_OCTOP_BRIDGE_PORT", env.CLOUD_AGENT_OCTOP_BRIDGE_PORT, {
+            min: 0,
+            max: 65535,
+          }) ?? 8794;
+        const runner = collaborators.createOctopBindingRunner({
+          bindings: imBindings,
+          conversation,
+          ask: askService,
+          publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
+          log: (record) => log({ level: record.level ?? "info", event: record.event, code: record.code }),
+        });
+        octopBridge = collaborators.createOctopBridgeServer({
+          runner,
+          bindings: imBindings,
+          secret: octopSecret,
+          host: bridgeHost,
+          port: bridgePort,
+          logger: {
+            info: (message) => log({ level: "info", event: "cloud_agent_octop_bridge", detail: message }),
+            warn: (message) => log({ level: "warn", event: "cloud_agent_octop_bridge", detail: message }),
+          },
+        });
+        await octopBridge.start();
+      }
+
       // 6. channels, then the tick loop so recovered deliveries have a sender.
       setPhase("channels");
       await startChannels();
@@ -604,6 +673,15 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     log({ level: "info", event: "cloud_agent_stopping", reason, timeoutMs });
 
     const channelDrained = {};
+    // 0. stop the octop inbound bridge first: no new IM message may create work.
+    if (octopBridge) {
+      try {
+        await withTimeout(Promise.resolve(octopBridge.stop()), timeoutMs, "octop_bridge_stop_timeout");
+      } catch (error) {
+        logError(log, "cloud_agent_octop_bridge_stop_failed", error);
+      }
+      octopBridge = null;
+    }
     // 1. channels first: no new inbound message may create work from here on.
     for (const [name, service] of Object.entries(channels)) {
       try {
