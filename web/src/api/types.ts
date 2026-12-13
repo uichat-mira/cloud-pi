@@ -79,20 +79,39 @@ export interface SessionView {
 
 export interface ImBindingView {
   platform: string;
+  label?: string;
   bindingId: string | null;
-  status: "bound" | "unbound";
+  status: "bound" | "unbound" | "invalid";
   externalUserIdMasked: string | null;
   boundAt: string | null;
   lastActiveAt: string | null;
   conversationId: string | null;
+  error?: string;
 }
 
 export interface ImBindingsView {
   platforms: ImBindingView[];
   supported: string[];
   deferred: string[];
+  qrPlatforms: string[];
   bindingPage: string | null;
   feishuAppLink: string | null;
+}
+
+export type ImQrStatus = "pending" | "scanned" | "success" | "expired" | "failed";
+
+export interface ImQrBindView {
+  platform: string;
+  label?: string;
+  taskId: string;
+  status: ImQrStatus;
+  qrcodeUrl: string | null;
+  qrcodeImageUrl: string | null;
+  createdAt: string;
+  expiresAt: string;
+  scannedAt: string | null;
+  error?: string;
+  binding?: ImBindingView | null;
 }
 
 export interface ImBindTokenView {

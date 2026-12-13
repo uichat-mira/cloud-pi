@@ -1,0 +1,50 @@
+# Cloud Pi octop-gateway sidecar (AGT-133).
+#
+# Install as /etc/systemd/system/cloud-pi-octop-gateway.service.
+# The process listens only on the loopback address configured in its
+# EnvironmentFile; it still needs outbound HTTPS to reach QQ/WeChat APIs.
+# The portal/owner gateway must never proxy OCTOP_BRIDGE_PORT.
+[Unit]
+Description=Mira Cloud Pi octop-gateway QQ/WeChat sidecar
+Documentation=file:///opt/cloud-pi/deploy/octop-gateway/octop_gateway_bridge.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cloud-pi-octop
+Group=cloud-pi-octop
+EnvironmentFile=/opt/cloud-pi/secrets/octop-gateway.env
+WorkingDirectory=/opt/cloud-pi/octop-gateway
+ExecStart=/opt/cloud-pi/octop-gateway/.venv/bin/python /opt/cloud-pi/octop-gateway/octop_gateway_bridge.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+# Resource ceiling: this is a transport sidecar, not a general Python host.
+MemoryMax=384M
+CPUQuota=50%
+TasksMax=128
+LimitNOFILE=4096
+
+# Hardening. ProtectSystem=strict with ReadWritePaths for state only.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/cloud-pi/octop-gateway
+
+# Credentials never enter the journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

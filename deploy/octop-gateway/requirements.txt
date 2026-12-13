@@ -1,0 +1,4 @@
+# Locked sidecar dependency (AGT-133). Do not float this version silently.
+# Package: octop-gateway 1.0.7 — MIT — https://github.com/TencentCloud/octop-gateway
+# Requires Python >= 3.12. Upgrade only with a regression pass and a new lock.
+octop-gateway==1.0.7

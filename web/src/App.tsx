@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   ImBindingsView,
   ImBindTokenView,
+  ImQrBindView,
   MemoryEntry,
   TurnPhase,
 } from "./api/types";
@@ -41,6 +42,14 @@ import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
 type AppView = "chat" | "memory" | "im";
+
+const QR_STATUS_TEXT: Record<ImQrBindView["status"], string> = {
+  pending: "等待扫码",
+  scanned: "已扫码，请在手机确认",
+  success: "绑定成功",
+  expired: "二维码已过期，请重新生成",
+  failed: "绑定失败，请重新生成",
+};
 
 interface ActiveTurnView {
   runId: string;
@@ -181,6 +190,7 @@ export default function App() {
 
   const [imBindings, setImBindings] = useState<ImBindingsView | null>(null);
   const [imToken, setImToken] = useState<ImBindTokenView | null>(null);
+  const [imQr, setImQr] = useState<Partial<Record<"qq" | "wechat", ImQrBindView>>>({});
   const [imLoading, setImLoading] = useState(false);
   const [imBusy, setImBusy] = useState(false);
   const [imError, setImError] = useState<ErrorInfo | null>(null);
@@ -316,6 +326,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, view]);
 
+  useEffect(() => {
+    if (session !== "ready" || view !== "im") return undefined;
+    const active = (["qq", "wechat"] as const)
+      .map((platform) => imQr[platform])
+      .filter((item): item is ImQrBindView => Boolean(item) && (item?.status === "pending" || item?.status === "scanned"));
+    if (active.length === 0) return undefined;
+    const timer = window.setInterval(() => {
+      for (const item of active) {
+        void pollImQr(item.platform === "wechat" ? "wechat" : "qq");
+      }
+    }, 2_000);
+    return () => window.clearInterval(timer);
+    // Polling depends on the current QR tasks; the API client is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, view, imQr]);
+
   async function loadMoreConversations() {
     if (!nextCursor || listLoading) return;
     setListLoading(true);
@@ -408,6 +434,48 @@ export default function App() {
     }
   }
 
+  async function startImQr(platform: "qq" | "wechat") {
+    if (imBusy) return;
+    setImBusy(true);
+    setImError(null);
+    setImNotice(null);
+    try {
+      const qr = await api.startImQrBind(platform);
+      if (!mountedRef.current) return;
+      setImQr((current) => ({ ...current, [platform]: qr }));
+      setImNotice(platform === "qq" ? "请使用 QQ 扫码完成绑定。" : "请使用微信扫码完成 iLink 绑定。");
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setImBusy(false);
+    }
+  }
+
+  async function pollImQr(platform: "qq" | "wechat") {
+    const current = imQr[platform];
+    if (!current || (current.status !== "pending" && current.status !== "scanned")) return;
+    try {
+      const qr = await api.pollImQrBind(platform, current.taskId);
+      if (!mountedRef.current) return;
+      setImQr((value) => ({ ...value, [platform]: qr }));
+      if (qr.status === "success") {
+        setImNotice(platform === "qq" ? "QQ 绑定成功。" : "微信(iLink) 绑定成功。");
+        setImToken(null);
+        await loadImBindings();
+      }
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    }
+  }
+
   async function unbindImPlatform(platform: string) {
     if (imBusy) return;
     if (!window.confirm("确认解绑？解绑后该 IM 用户将立即无法继续与云 Pi 对话。")) return;
@@ -418,6 +486,9 @@ export default function App() {
       await api.deleteImBinding(platform);
       if (!mountedRef.current) return;
       setImToken(null);
+      if (platform === "qq" || platform === "wechat") {
+        setImQr((current) => ({ ...current, [platform]: undefined }));
+      }
       setImNotice("已解绑。该 IM 账号再发消息只会收到绑定引导。");
       await loadImBindings();
     } catch (error) {
@@ -871,6 +942,79 @@ export default function App() {
 
   const feishuBinding = imBindings?.platforms.find((item) => item.platform === "feishu") ?? null;
 
+  function renderQrCard(platform: "qq" | "wechat", title: string) {
+    const binding = imBindings?.platforms.find((item) => item.platform === platform) ?? null;
+    const qr = imQr[platform];
+    const bound = binding?.status === "bound";
+    const invalid = binding?.status === "invalid";
+    return (
+      <div className="memory-card" key={platform}>
+        <div className="memory-footer">
+          <div>
+            <strong>{title}</strong>
+            <p className="muted small">
+              使用你本人的 {title} 扫码，把该 IM 身份绑定到当前 Mira 账号。绑定后由你发起私聊才会得到回答；其他未绑定用户只会收到绑定引导。
+            </p>
+          </div>
+          <span className={bound ? "binding-status is-bound" : "binding-status"}>
+            {bound ? "已绑定" : invalid ? "需重新扫码" : "未绑定"}
+          </span>
+        </div>
+
+        {bound ? (
+          <div className="memory-meta muted small">
+            <span>绑定于 {binding?.boundAt ? relativeTime(binding.boundAt) : "未知"}</span>
+            <span>最近活跃 {binding?.lastActiveAt ? relativeTime(binding.lastActiveAt) : "暂无"}</span>
+            {binding?.externalUserIdMasked ? <span>IM 用户 {binding.externalUserIdMasked}</span> : null}
+          </div>
+        ) : null}
+
+        <div className="memory-footer">
+          {bound ? (
+            <button
+              type="button"
+              className="danger small"
+              onClick={() => void unbindImPlatform(platform)}
+              disabled={imBusy}
+            >
+              解绑{title}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary small"
+              onClick={() => void startImQr(platform)}
+              disabled={imBusy}
+            >
+              {imBusy ? "正在请求…" : qr ? "重新生成二维码" : "生成二维码"}
+            </button>
+          )}
+          {invalid ? <span className="muted small">原凭据已失效，请重新扫码。</span> : null}
+        </div>
+
+        {qr && !bound ? (
+          <div className="im-token">
+            <p className="muted small">
+              {QR_STATUS_TEXT[qr.status]}
+              {qr.status === "pending" || qr.status === "scanned"
+                ? `（${relativeTime(qr.expiresAt)} 过期）`
+                : ""}
+            </p>
+            {qr.qrcodeImageUrl ? (
+              <img className="im-qr" src={qr.qrcodeImageUrl} alt={`${title} 绑定二维码`} />
+            ) : null}
+            {qr.qrcodeUrl ? (
+              <a className="primary small button" href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
+                打开 {title} 二维码页面
+              </a>
+            ) : null}
+            {qr.error ? <p className="muted small">状态码：{qr.error}</p> : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   if (session === "checking") {
     return (
       <div className="app-shell">
@@ -961,7 +1105,7 @@ export default function App() {
               <div>
                 <h2>IM 绑定</h2>
                 <p className="muted small">
-                  绑定后可从飞书私聊直接与云 Pi 对话，消息归属当前 Mira 账号。QQ / 微信绑定涉及单独的合规与实现决策，本页暂不提供。
+                  绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书使用一次性绑定码；QQ 与微信(iLink) 使用扫码授权，二维码由独立 sidecar 生成。
                 </p>
               </div>
               <button
@@ -983,6 +1127,7 @@ export default function App() {
             {imLoading && !imBindings ? <p className="muted small">正在加载绑定状态…</p> : null}
 
             {imBindings ? (
+              <>
               <div className="memory-card">
                 <div className="memory-footer">
                   <div>
@@ -1053,6 +1198,9 @@ export default function App() {
                   </div>
                 ) : null}
               </div>
+              {renderQrCard("qq", "QQ")}
+              {renderQrCard("wechat", "微信(iLink)")}
+              </>
             ) : null}
           </section>
         </div>

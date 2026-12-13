@@ -651,3 +651,11 @@ button.full {
   font-size: 0.85rem;
   line-height: 1.55;
 }
+
+.im-qr {
+  width: 180px;
+  height: 180px;
+  border-radius: 8px;
+  background: #fff;
+  padding: 0.4rem;
+}
