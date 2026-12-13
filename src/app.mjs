@@ -45,6 +45,7 @@ import { createOctopClient } from "./im/octop-client.mjs";
 import { createOctopLifecycle } from "./im/octop-lifecycle.mjs";
 import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
 import { createModelRegistry } from "./models/registry.mjs";
+import { WORKSPACE_DEFAULTS, createWorkspaceStore } from "./workspace/store.mjs";
 
 /** Environment contract of the unified entry. Values are names only. */
 export const APP_ENV = Object.freeze({
@@ -70,6 +71,14 @@ export const APP_ENV = Object.freeze({
    * forgotten a conversation that the platform still accepts.
    */
   wecomAllowUnknownSession: "WECOM_DELIVERY_ALLOW_UNKNOWN_SESSION",
+  /** Per-account workspace quota (AGT-131). */
+  workspaceMaxBytes: "CLOUD_AGENT_WORKSPACE_MAX_BYTES",
+  workspaceMaxFiles: "CLOUD_AGENT_WORKSPACE_MAX_FILES",
+  /**
+   * Pending-write auto-approval threshold. Unset/0 keeps the safe default:
+   * every workspace write requires tool approval.
+   */
+  workspaceWriteAutoApproveMaxBytes: "CLOUD_AGENT_WORKSPACE_WRITE_AUTO_APPROVE_MAX_BYTES",
 });
 
 export const CHANNEL_MODE = Object.freeze({
@@ -193,6 +202,18 @@ export function loadAppConfig(env = process.env, { baseDir = process.cwd() } = {
     DEFAULTS.shutdownTimeoutMs;
   const apiHost = present(env[APP_ENV.apiHost]) || DEFAULTS.apiHost;
   const wecomSecretsPath = resolveUserPath(env[APP_ENV.wecomSecrets], baseDir);
+  const workspace = {
+    maxTotalBytes:
+      parsePositiveInt(APP_ENV.workspaceMaxBytes, env[APP_ENV.workspaceMaxBytes], { min: 1 }) ??
+      WORKSPACE_DEFAULTS.maxTotalBytes,
+    maxFiles:
+      parsePositiveInt(APP_ENV.workspaceMaxFiles, env[APP_ENV.workspaceMaxFiles], { min: 1 }) ??
+      WORKSPACE_DEFAULTS.maxFiles,
+    writeAutoApproveMaxBytes:
+      parsePositiveInt(APP_ENV.workspaceWriteAutoApproveMaxBytes, env[APP_ENV.workspaceWriteAutoApproveMaxBytes], {
+        min: 0,
+      }) ?? 0,
+  };
 
   return {
     channels,
@@ -202,6 +223,7 @@ export function loadAppConfig(env = process.env, { baseDir = process.cwd() } = {
     tickIntervalMs,
     shutdownTimeoutMs,
     wecomSecretsPath,
+    workspace,
     pid: process.pid,
   };
 }
@@ -220,6 +242,7 @@ export const defaultAppDeps = {
   createAttachmentStore,
   createMemoryStore,
   createConversationService,
+  createWorkspaceStore,
   createModelRegistry,
   createImBindingService,
   createOctopClient,
@@ -296,6 +319,13 @@ function withTimeout(promise, timeoutMs, code) {
 export function createCloudAgentApp({ env = process.env, log = () => {}, now = () => new Date(), baseDir = process.cwd(), config, deps = {} } = {}) {
   const collaborators = { ...defaultAppDeps, ...deps };
   const appConfig = config ?? loadAppConfig(env, { baseDir });
+  // Injected test configs may predate the workspace card; keep the safe defaults.
+  const workspaceConfig = {
+    maxTotalBytes: WORKSPACE_DEFAULTS.maxTotalBytes,
+    maxFiles: WORKSPACE_DEFAULTS.maxFiles,
+    writeAutoApproveMaxBytes: 0,
+    ...(appConfig.workspace ?? {}),
+  };
   const allowUnknownWecomSession = ["1", "true", "yes"].includes(
     present(env[APP_ENV.wecomAllowUnknownSession]).toLowerCase(),
   );
@@ -536,6 +566,13 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       });
       const memoryStore = collaborators.createMemoryStore({ stateDir: appConfig.stateDir, env, now });
       const attachmentStore = collaborators.createAttachmentStore({ stateDir: appConfig.stateDir, env, now });
+      const workspaceStore = collaborators.createWorkspaceStore({
+        stateDir: appConfig.stateDir,
+        env,
+        now,
+        maxTotalBytes: workspaceConfig.maxTotalBytes,
+        maxFiles: workspaceConfig.maxFiles,
+      });
       conversation = collaborators.createConversationService({
         conversationStore,
         memoryStore,
@@ -544,6 +581,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         contextOptions: {},
         modelRegistry,
         attachmentStore,
+        workspaceStore,
+        workspaceApproval: {
+          autoApproveMaxBytes: workspaceConfig.writeAutoApproveMaxBytes,
+        },
         // Tool set is decided here and never by the client. The same read-only
         // search/page definitions the research path uses are wrapped per turn.
         research: {

@@ -26,6 +26,7 @@
     "test:conversation": "node --test \"tests/agt-117-*.test.mjs\"",
     "test:models": "node --test \"tests/agt-126-*.test.mjs\"",
     "test:attachments": "node --test \"tests/agt-127-*.test.mjs\"",
+    "test:workspace": "node --test \"tests/agt-131-*.test.mjs\"",
     "test:web": "node --test \"tests/agt-118-*.test.mjs\"",
     "test:web-client": "node --test \"tests/agt-119-*.test.mjs\"",
     "test:web-memory": "node --test \"tests/agt-120-*.test.mjs\"",

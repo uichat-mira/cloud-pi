@@ -9,9 +9,10 @@
  * Identity (`accountId`) is supplied by the caller only after the instance
  * ticket was verified; no body or header field is consulted here.
  */
-import { isValidAskRunId } from "../ask/store.mjs";
+import { generateAskRunId, isValidAskRunId } from "../ask/store.mjs";
 import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
 import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
+import { createWorkspaceTools } from "../conversation/workspace-tools.mjs";
 import {
   createConversationResearchTools,
   CONVERSATION_RESEARCH_LIMITS,
@@ -296,6 +297,11 @@ function resolveResearchPolicy(research, accountId) {
  *   legacy single-model runtime configuration is used unchanged
  * @param {object} [options.attachmentStore] AGT-127 attachment storage; when
  *   omitted the upload/attachment-read endpoints report `busy`
+ * @param {object} [options.workspaceStore] AGT-131 per-account workspace; when
+ *   omitted no workspace tools are registered
+ * @param {object} [options.workspaceApproval] server-side write approval policy:
+ *   `{ autoApprove, autoApproveMaxBytes, approve({ accountId, path, bytes,
+ *   overwrite, runId }) }`
  * @param {object} [options.logger]
  */
 export function createConversationService({
@@ -307,6 +313,8 @@ export function createConversationService({
   research = null,
   modelRegistry = null,
   attachmentStore = null,
+  workspaceStore = null,
+  workspaceApproval = null,
   logger = {},
 } = {}) {
   if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
@@ -766,6 +774,16 @@ export function createConversationService({
           limits: researchPolicy.limits,
         })
       : [];
+    // Pre-generate the run id so every workspace write can audit the owning run.
+    const askRunId = generateAskRunId({ now: clock() });
+    const workspaceTools = workspaceStore
+      ? createWorkspaceTools({
+          workspaceStore,
+          accountId,
+          runId: askRunId,
+          approval: workspaceApproval,
+        })
+      : [];
 
     let created;
     try {
@@ -778,7 +796,8 @@ export function createConversationService({
         {
           accountId,
           assembled: true,
-          customTools: [...researchTools, memoryTool],
+          runId: askRunId,
+          customTools: [...researchTools, ...workspaceTools, memoryTool],
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {
