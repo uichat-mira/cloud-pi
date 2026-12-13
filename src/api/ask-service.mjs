@@ -548,7 +548,7 @@ export function createAskService({
     try {
       run = await store.createAskRun({
         accountId: ownerAccountId,
-        runId: generateAskRunId({ now: nowDate }),
+        runId: extras.runId ?? generateAskRunId({ now: nowDate }),
         prompt: input.prompt,
         maxOutputTokens: input.maxOutputTokens,
         clientRequestId: input.clientRequestId,
@@ -589,12 +589,13 @@ export function createAskService({
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
 
-  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, model, images, assembled = false } = {}) {
+  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, model, images, assembled = false, runId } = {}) {
     const ownerAccountId = accountFor(requestAccountId);
     const input = validateCreateBody(body, { assembled });
+    if (runId !== undefined && !isValidAskRunId(runId)) throw invalid("runId is invalid");
     const nowDate = clock();
     const nowMs = nowDate.getTime();
-    const extras = { meta, customTools, onTerminal, model, images };
+    const extras = { meta, customTools, onTerminal, model, images, runId };
     prune(nowMs);
 
     if (input.clientRequestId) {
