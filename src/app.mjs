@@ -28,6 +28,7 @@ import { createAskStore } from "./ask/store.mjs";
 import { createAskService } from "./api/ask-service.mjs";
 import { createConversationService } from "./api/conversation-service.mjs";
 import { createInstanceTicketAuthenticator, loadConversationAuthConfig } from "./api/instance-auth.mjs";
+import { createAttachmentStore } from "./conversation/attachments.mjs";
 import { createConversationStore } from "./conversation/store.mjs";
 import { createMemoryStore } from "./memory/store.mjs";
 import { createDeliveringScheduler } from "./delivery/scheduler.mjs";
@@ -216,6 +217,7 @@ export const defaultAppDeps = {
   createAskService,
   createAskRuntime: createAskRuntimeAdapter,
   createConversationStore,
+  createAttachmentStore,
   createMemoryStore,
   createConversationService,
   createModelRegistry,
@@ -533,6 +535,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         now,
       });
       const memoryStore = collaborators.createMemoryStore({ stateDir: appConfig.stateDir, env, now });
+      const attachmentStore = collaborators.createAttachmentStore({ stateDir: appConfig.stateDir, env, now });
       conversation = collaborators.createConversationService({
         conversationStore,
         memoryStore,
@@ -540,6 +543,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         now,
         contextOptions: {},
         modelRegistry,
+        attachmentStore,
         // Tool set is decided here and never by the client. The same read-only
         // search/page definitions the research path uses are wrapped per turn.
         research: {

@@ -71,6 +71,15 @@ export { createApiRouter, mapApiError } from "./router.mjs";
 export { toDeliveryView, toReportView, toRunView, toScheduleView, toSourceView, toTriggerView } from "./views.mjs";
 export { createManagementApi } from "./server.mjs";
 export {
+  ATTACHMENT_ID_PATTERN,
+  ATTACHMENT_KIND,
+  ATTACHMENT_LIMITS,
+  attachmentKindFor,
+  createAttachmentStore,
+  isValidAttachmentId,
+  renderTextAttachments,
+} from "../conversation/attachments.mjs";
+export {
   CONVERSATION_DEFAULTS,
   ConversationStoreError,
   createConversationStore,

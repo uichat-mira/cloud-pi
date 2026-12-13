@@ -377,7 +377,12 @@ export async function createAgentRuntime(options = {}) {
                 secrets,
               });
             } else {
-              const promptPromise = session.prompt(prompt).then(
+              const promptPromise = session.prompt(
+                prompt,
+                Array.isArray(runOptions.images) && runOptions.images.length > 0
+                  ? { images: runOptions.images }
+                  : undefined,
+              ).then(
                 () => undefined,
                 (error) => {
                   promptError = error;

@@ -189,6 +189,14 @@ const ROUTES = [
     run: (c, { params, body, headers }) => c.appendConversationMessage(params.conversationId, body, { headers }),
   },
   {
+    name: "conversations.attachments.create",
+    method: "POST",
+    pattern: ["v1", "conversations", ":conversationId", "attachments"],
+    successStatus: 201,
+    run: (c, { params, headers, rawBody, contentType }) =>
+      c.createConversationAttachment(params.conversationId, { rawBody, contentType }, { headers }),
+  },
+  {
     name: "memory.list",
     method: "GET",
     pattern: ["v1", "memory"],
@@ -336,7 +344,7 @@ export function createApiRouter({ controller }) {
   /**
    * @param {{ method: string, pathname: string, query?: Record<string,string>, body?: unknown, headers?: Record<string,string|string[]|undefined> }} request
    */
-  async function dispatch({ method, pathname, query = {}, body, headers = {} }) {
+  async function dispatch({ method, pathname, query = {}, body, headers = {}, rawBody, contentType }) {
     let routeName = "unmatched";
     try {
       const segments = decodeSegments(pathname);
@@ -361,6 +369,8 @@ export function createApiRouter({ controller }) {
         query,
         body,
         headers,
+        rawBody,
+        contentType,
       });
       if (matched.route.stream) {
         return {
