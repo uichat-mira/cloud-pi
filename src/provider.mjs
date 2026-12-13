@@ -26,7 +26,10 @@ export function providerRegistration(config) {
         id: config.modelId,
         name: config.modelId,
         api: config.api,
-        input: ["text"],
+        // Pi decides whether an image block reaches the model from `input`.
+        // Declaring "image" only for vision models keeps text-only models from
+        // silently receiving images, and lets vision models actually get them.
+        input: config.supportsVision === true ? ["text", "image"] : ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         reasoning: false,
         contextWindow: config.contextWindow,

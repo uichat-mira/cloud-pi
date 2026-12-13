@@ -14,6 +14,7 @@ import {
   isToolAllowed,
   loadConfig,
   normalizeConfig,
+  providerRegistration,
   redactSecrets,
 } from "../src/index.mjs";
 
@@ -141,6 +142,26 @@ describe("AGT-027 T1: model configuration", () => {
   test("a modelId failure gets a modelId hint, not an integer range", () => {
     const error = configError(() => loadConfig(env({ CLOUD_PI_MODEL_ID: "x".repeat(201) })));
     assert.match(error.message, /CLOUD_PI_MODEL_ID must be a non-empty string/);
+  });
+
+  test("vision support is off by default and can be enabled explicitly", () => {
+    assert.equal(loadConfig(env()).supportsVision, false);
+    assert.equal(loadConfig(env({ CLOUD_PI_MODEL_SUPPORTS_VISION: "true" })).supportsVision, true);
+    assert.equal(loadConfig(env({ CLOUD_PI_MODEL_SUPPORTS_VISION: "0" })).supportsVision, false);
+    assert.equal(
+      normalizeConfig({ baseUrl: BASE_ENV.CLOUD_PI_MODEL_BASE_URL, apiKey: "k", modelId: "m", supportsVision: true })
+        .supportsVision,
+      true,
+    );
+    const error = configError(() => loadConfig(env({ CLOUD_PI_MODEL_SUPPORTS_VISION: "maybe" })));
+    assert.ok(error.fields.includes(CONFIG_KEYS.supportsVision));
+  });
+
+  test("the Pi provider registration declares image input only for vision models", () => {
+    const textOnly = providerRegistration(loadConfig(env()));
+    assert.deepEqual(textOnly.models[0].input, ["text"]);
+    const vision = providerRegistration(loadConfig(env({ CLOUD_PI_MODEL_SUPPORTS_VISION: "true" })));
+    assert.deepEqual(vision.models[0].input, ["text", "image"]);
   });
 });
 

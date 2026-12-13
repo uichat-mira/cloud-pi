@@ -186,3 +186,38 @@ test("AGT-137 the AGT-027 port omits images for a text-only run", async () => {
   assert.equal(runs.length, 1);
   assert.equal("images" in runs[0].options, false);
 });
+
+test("AGT-137 the AGT-027 port forwards the registry vision flag into the runtime config", async () => {
+  const created = [];
+  const module = {
+    async createAgentRuntime(options) {
+      created.push(options);
+      return {
+        async run() {
+          return { status: "succeeded", text: "ok", usage: {}, toolCalls: [], model: {} };
+        },
+        dispose() {},
+      };
+    },
+  };
+  const port = createAgt027RuntimePort({ module, env: {} });
+  const images = [{ type: "image", data: PNG_BASE64, mimeType: "image/png" }];
+  const descriptor = {
+    baseUrl: "https://vision.example.test/v1",
+    apiKey: "sk-test-0123456789abcdef",
+    modelId: "vision-model",
+    api: "openai-completions",
+    providerId: "test",
+    contextWindow: 131072,
+    maxOutputTokens: 4096,
+  };
+
+  await port.runAgent({ systemPrompt: "sys", prompt: "图里写了什么", model: { ...descriptor, supportsVision: true }, images });
+  await port.runAgent({ systemPrompt: "sys", prompt: "纯文本问题", model: { ...descriptor, supportsVision: false } });
+
+  assert.equal(created.length, 2);
+  // A dropped flag makes Pi degrade the image to a "model does not support
+  // images" note, which is how the attachment used to disappear.
+  assert.equal(created[0].config.supportsVision, true);
+  assert.equal(created[1].config.supportsVision, false);
+});
