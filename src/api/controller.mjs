@@ -311,6 +311,30 @@ export function createApiController({
             ...(summary ? { summary } : {}),
           },
         });
+      case "not_configured":
+        return new ApiError(API_ERROR.BUSY, "the native IM transport is not configured", {
+          details: {
+            imCode,
+            hint: "服务端未启用原生 QQ/微信扫码：请确认已安装原生依赖且 CLOUD_AGENT_IM_TRANSPORT=native。",
+            ...(summary ? { summary } : {}),
+          },
+        });
+      case "unreachable":
+        return new ApiError(API_ERROR.BUSY, "the IM platform QR service is unreachable", {
+          details: {
+            imCode,
+            hint: "无法连接 IM 平台扫码服务，请检查主机网络或代理后重试。",
+            ...(summary ? { summary } : {}),
+          },
+        });
+      case "upstream_rejected":
+        return new ApiError(API_ERROR.BUSY, "the IM platform rejected the QR request", {
+          details: {
+            imCode,
+            hint: "IM 平台拒绝了扫码请求，请稍后重试或重新生成二维码。",
+            ...(summary ? { summary } : {}),
+          },
+        });
       case "feishu_registration_unavailable":
         return new ApiError(API_ERROR.BUSY, "Feishu QR registration is not available", {
           details: { imCode, hint: "服务端未启用飞书扫码注册能力。" },

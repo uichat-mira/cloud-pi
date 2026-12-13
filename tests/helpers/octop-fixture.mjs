@@ -156,6 +156,7 @@ export async function startHarness(
     env: {},
     now,
     publicOrigin: PUBLIC_ORIGIN,
+    transport: "octop",
     ...(octop ? { octopClient: octop } : {}),
     ...bindingOptions,
   });
@@ -215,6 +216,7 @@ export function createLifecycleBindings({ dir, octop, lifecycle }) {
   return createImBindingService({
     stateDir: join(dir, "state"),
     env: {},
+    transport: "octop",
     octopClient: octop,
     octopLifecycle: lifecycle,
   });

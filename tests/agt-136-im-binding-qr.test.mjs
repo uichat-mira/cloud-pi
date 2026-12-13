@@ -54,16 +54,13 @@ function deferredRegisterApp({ expireIn = 300, url = FEISHU_QR_URL } = {}) {
   };
 }
 
-async function tick() {
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
-async function waitFor(predicate, { attempts = 50 } = {}) {
-  for (let index = 0; index < attempts; index += 1) {
+async function waitFor(predicate, { timeoutMs = 3_000, intervalMs = 5 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (await predicate()) return true;
-    await tick();
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  return false;
+  return Boolean(await predicate());
 }
 
 test("AGT-136 Feishu registration exposes a QR, is single-flight per account and returns credentials", async (t) => {
