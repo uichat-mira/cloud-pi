@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,6 +18,7 @@ import {
   createStreamingAgentProxy,
   loadOwnerGatewayConfig,
 } from "../src/api/owner-gateway.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const bearer = "Bearer mcs_v1.abcdefgh12345678";
 const config = loadOwnerGatewayConfig({ CLOUD_AGENT_OWNER_ACCOUNT_ID: "owner-account-1" });
@@ -27,7 +28,7 @@ const HTML = '<!doctype html><html><body><div id="root"></div><script type="modu
 
 async function createFixture(t) {
   const parent = await mkdtemp(join(tmpdir(), "cloud-pi-agt122-"));
-  t.after(() => rm(parent, { recursive: true, force: true }));
+  useTempDir(t, parent);
   const dist = join(parent, "dist");
   await mkdir(join(dist, "assets"), { recursive: true });
   await writeFile(join(dist, "index.html"), HTML);
@@ -63,7 +64,7 @@ test("AGT-122 SPA root and deep links return no-store HTML", async (t) => {
     requestAgent: async () => { throw new Error("static routes must not reach the API"); },
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   for (const path of ["/", "/c/c-20261212T120000-abc123"]) {
     const res = await fetch(base + path);
@@ -80,7 +81,7 @@ test("AGT-122 content-hashed assets are immutable and typed", async (t) => {
   const { dist } = await createFixture(t);
   const gateway = createOwnerGateway({ config, webRoot: dist, authorize: async () => 401 });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const res = await fetch(base + "/assets/index-abc12345.js");
   assert.equal(res.status, 200);
@@ -98,7 +99,7 @@ test("AGT-122 the iOS profile is served with the Apple configuration MIME type",
   const { dist } = await createFixture(t);
   const gateway = createOwnerGateway({ config, webRoot: dist, authorize: async () => 401 });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const res = await fetch(base + "/cloud-pi-webclip.mobileconfig");
   assert.equal(res.status, 200);
@@ -110,7 +111,7 @@ test("AGT-122 missing bundles are 404, not the SPA shell", async (t) => {
   const { dist } = await createFixture(t);
   const gateway = createOwnerGateway({ config, webRoot: dist, authorize: async () => 401 });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   for (const path of ["/assets/missing-abc12345.js", "/foo.js", "/main.css"]) {
     const res = await fetch(base + path);
@@ -123,7 +124,7 @@ test("AGT-122 static paths cannot escape the build root", async (t) => {
   const { dist } = await createFixture(t);
   const gateway = createOwnerGateway({ config, webRoot: dist, authorize: async () => 401 });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   for (const path of [
     "/../outside-secret.txt",
@@ -152,7 +153,7 @@ test("AGT-122 the static build does not shadow API, OAuth or public application 
     },
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   assert.equal((await fetch(base + "/.well-known/mira-application")).status, 200);
   assert.equal((await fetch(base + "/oauth/start", { redirect: "manual" })).status, 200);
@@ -182,7 +183,7 @@ test("AGT-122 SSE through the gateway keeps no-store, no-buffering headers and s
     res.write('id: 2\nevent: done\ndata: {"seq":2,"finishReason":"stop"}\n\n');
     res.end();
   });
-  t.after(() => upstream.close());
+  addCleanupStop(t, () => upstream.close());
 
   const { dist } = await createFixture(t);
   const gateway = createOwnerGateway({
@@ -192,7 +193,7 @@ test("AGT-122 SSE through the gateway keeps no-store, no-buffering headers and s
     requestAgentStream: createStreamingAgentProxy({ port: upstream.port }),
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const res = await fetch(base + ASK_EVENTS, { headers: { authorization: bearer } });
   assert.equal(res.status, 200);

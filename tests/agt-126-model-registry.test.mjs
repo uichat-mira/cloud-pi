@@ -7,7 +7,7 @@
  * provider key or network call is needed.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,7 @@ import {
   createModelRegistry,
 } from "../src/models/registry.mjs";
 import { createAgt027RuntimePort } from "../src/research/runtime/agt-027.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const NOW = new Date("2026-12-13T04:00:00.000Z");
 const ACCOUNT = "acct_model_switch";
@@ -138,7 +139,7 @@ async function waitForSettled(h, conversationId, timeoutMs = 2_000) {
 
 async function harness(t, overrides) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt126-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const stateDir = join(dir, "state");
   const env = {};
   const now = () => new Date(NOW);
@@ -431,7 +432,7 @@ test("AGT-126 GET /v1/models is delegated by the owner gateway for browser and t
     },
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const cookie = `${OAUTH_SESSION_COOKIE}=${"S".repeat(43)}`;
   const response = await fetch(`${base}/v1/models`, { headers: { cookie } });

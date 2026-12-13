@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -29,10 +29,11 @@ import {
   scriptedRuntimePort,
   slowPort,
 } from "./helpers/scheduler-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 async function tempRoot(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-sched-t2-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -503,7 +504,7 @@ test("T2 load() is refused while the tick loop runs and allowed after stop", asy
   const { scheduler } = await makeScheduler(t, clock, completedPort());
   await createDaily(scheduler, "reload-running-daily");
   await scheduler.start({ tickIntervalMs: 60_000 });
-  t.after(() => scheduler.stop({ abortActive: false }));
+  addCleanupStop(t, () => scheduler.stop({ abortActive: false }));
 
   await assert.rejects(scheduler.load(), (error) => {
     assert.ok(error instanceof SchedulerError);

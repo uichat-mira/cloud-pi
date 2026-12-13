@@ -10,13 +10,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createCloudAgentApp, loadAppConfig } from "../src/app.mjs";
 import { createManagementApi } from "../src/api/server.mjs";
 import { fakeAppDeps } from "./helpers/app-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const ACCOUNT_HEADER = "x-cloud-account-id";
 
@@ -62,7 +63,7 @@ function createHeldRuntimePort() {
 
 async function startApp(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt107-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
 
   const stateDir = join(dir, "state");
   const runsDir = join(dir, "runs");
@@ -89,7 +90,7 @@ async function startApp(t) {
     log: () => {},
   });
   await app.start();
-  t.after(async () => {
+  addCleanupStop(t, async () => {
     runtimePort.finishAll();
     await app.stop({ reason: "test" });
   });

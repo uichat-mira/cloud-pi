@@ -15,6 +15,7 @@ import {
   normalizeApiPort,
 } from "../src/api/index.mjs";
 import {
+  addCleanupStop,
   baseRequest,
   captureLogger,
   rawHttpRequest,
@@ -295,7 +296,7 @@ test("T1 internal errors and logs never echo secrets, paths or stacks", async (t
     shutdownTimeoutMs: 200,
   });
   const address = await api.start();
-  t.after(() => api.stop());
+  addCleanupStop(t, () => api.stop());
 
   const response = await fetch(`${address.url}/schedules`);
   const text = await response.text();

@@ -6,17 +6,20 @@
  * deterministic fixtures (the model/network boundary), exactly as the Issue
  * allows. No test replaces `startResearch`, the executor or the run store.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createManagementApi } from "../src/api/index.mjs";
 import { createScheduler } from "../src/scheduler/index.mjs";
 import { completedPort, createFakeClock, researchDeps } from "./helpers/scheduler-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
+
+export { addCleanupStop };
 
 export async function tempRoot(t, prefix = "cloud-pi-agt-034-") {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -118,7 +121,7 @@ export async function startApiHarness(
     await api.stop().catch(() => {});
     await scheduler.stop({ abortActive: true }).catch(() => {});
   };
-  t.after(cleanup);
+  addCleanupStop(t, cleanup);
 
   return {
     base,

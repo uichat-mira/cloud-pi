@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createManagementApi } from "../src/api/index.mjs";
-import { delay, startApiHarness, tempRoot } from "./agt-034-helpers.mjs";
+import { addCleanupStop, delay, startApiHarness, tempRoot } from "./agt-034-helpers.mjs";
 
 test("T-lifecycle: start/stop is idempotent and refuses restart after stop", async (t) => {
   const harness = await startApiHarness(t);
@@ -50,7 +50,7 @@ test("T-lifecycle: stop drains an in-flight short control request", async (t) =>
     shutdownTimeoutMs: 1_000,
   });
   const address = await api.start();
-  t.after(() => api.stop());
+  addCleanupStop(t, () => api.stop());
 
   const pending = fetch(`${address.url}/schedules`);
   await entered;
@@ -85,7 +85,7 @@ test("T-lifecycle: stop force-closes work that exceeds the drain bound", async (
     shutdownTimeoutMs: 120,
   });
   const address = await api.start();
-  t.after(() => api.stop());
+  addCleanupStop(t, () => api.stop());
 
   const pending = fetch(`${address.url}/schedules`).then(
     (response) => ({ responded: true, response }),
