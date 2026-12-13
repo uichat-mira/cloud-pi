@@ -10,6 +10,7 @@
  * that port's `runAgent(spec)` shape into the Ask service's `run()` shape. It
  * does not register providers, read credentials or assemble a second session.
  */
+import { assertImageBlocks } from "../conversation/attachments.mjs";
 import { buildAskSystemPrompt } from "./prompt.mjs";
 
 /** Map an Agent Runtime port result onto the Ask runtime result contract. */
@@ -51,18 +52,22 @@ export function createAskRuntimeAdapter({
 } = {}) {
   return {
     model: runtimePort?.model ?? null,
-    async run(prompt, { signal, onEvent, customTools, model } = {}) {
+    async run(prompt, { signal, onEvent, customTools, model, images } = {}) {
       if (!runtimePort || typeof runtimePort.runAgent !== "function") {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });
       }
       const tools = Array.isArray(customTools) ? customTools : [];
       const hasTools = tools.length > 0;
       const maxTurns = hasTools ? maxTurnsWithTools : maxTurnsPlain;
+      // Re-check the Pi image blocks at the model boundary. A malformed block
+      // must fail the run, never be dropped while the text prompt still sends.
+      assertImageBlocks(images);
       const result = await runtimePort.runAgent({
         systemPrompt: buildAskSystemPrompt({ tools }),
         prompt,
         customTools: tools,
         ...(model ? { model } : {}),
+        ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
         // The runtime has no native turn counter; each tool call consumes a
         // turn, so the same number bounds tool-bearing round-trips. This keeps
         // a failed/retried tool sequence from looping indefinitely.

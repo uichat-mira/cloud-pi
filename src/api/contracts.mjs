@@ -51,6 +51,7 @@ export const API_ERROR = Object.freeze({
   METHOD_NOT_ALLOWED: "method_not_allowed",
   UNSUPPORTED_MEDIA_TYPE: "unsupported_media_type",
   PAYLOAD_TOO_LARGE: "payload_too_large",
+  UNPROCESSABLE_ENTITY: "unprocessable_entity",
 });
 
 export const API_HTTP_STATUS = Object.freeze({
@@ -66,6 +67,7 @@ export const API_HTTP_STATUS = Object.freeze({
   [API_ERROR.METHOD_NOT_ALLOWED]: 405,
   [API_ERROR.UNSUPPORTED_MEDIA_TYPE]: 415,
   [API_ERROR.PAYLOAD_TOO_LARGE]: 413,
+  [API_ERROR.UNPROCESSABLE_ENTITY]: 422,
 });
 
 /** API error carrying a stable code and a caller-safe message. */

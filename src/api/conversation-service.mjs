@@ -741,7 +741,10 @@ export function createConversationService({
 
     const attachments = await resolveAttachments(accountId, conversationId, input.attachmentIds);
     if (attachments.images.length > 0 && selectedModel?.supportsVision !== true) {
-      throw invalid("the selected model does not support image attachments");
+      throw new ApiError(
+        API_ERROR.UNPROCESSABLE_ENTITY,
+        "the selected model does not support image attachments; switch to a vision-capable model",
+      );
     }
 
     const inFlight = await activeRunState(accountId, conversationId, record);
@@ -837,6 +840,7 @@ export function createConversationService({
               ? {
                   attachmentIds: attachments.attachmentIds,
                   truncatedAttachmentIds: attachments.truncatedAttachmentIds,
+                  imageCount: attachments.images.length,
                 }
               : {}),
             ...(selectedModel ? { model: selectedModel.id } : {}),
