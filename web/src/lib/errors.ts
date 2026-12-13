@@ -123,15 +123,24 @@ export function describeHttpError(
         "请使用 Mira ID 重新登录。",
         false,
       );
-    case 403:
+    case 403: {
+      // The owner gateway rejects browser writes for origin/CSRF reasons, while
+      // the agent rejects model administration for a non-maintainer account.
+      // Both arrive as 403, so the copy must follow the error code.
+      const denied = code === "forbidden" || code === "FORBIDDEN";
       return info(
         code ?? "forbidden",
         "auth",
-        "写操作被拒绝",
-        "登录信息、来源或 CSRF 校验未通过。",
-        "请刷新页面后重试；仍失败请重新登录。",
+        denied ? "没有操作权限" : "写操作被拒绝",
+        denied
+          ? "当前 Mira 账号不是这个云 Pi 实例的维护者，不能进行模型管理。"
+          : "登录信息、来源或 CSRF 校验未通过。",
+        denied
+          ? "如需授权，请让维护者把 CLOUD_AGENT_OWNER_ACCOUNT_ID 设为你的账号后重启服务。"
+          : "请刷新页面后重试；仍失败请重新登录。",
         false,
       );
+    }
     case 404:
       return info(
         code ?? "not_found",
