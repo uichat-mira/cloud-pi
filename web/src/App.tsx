@@ -280,14 +280,15 @@ function WebClipButton() {
       download={WEB_CLIP_FILE}
       title={
         isIOS
-          ? "涓嬭浇 iOS 鎻忚堪鏂囦欢锛?mobileconfig锛?
-          : "浠?iOS 鍙畨瑁?Web Clip锛涘叾浠栧钩鍙拌鐩存帴鏀惰棌鏈〉"
+          ? "下载 iOS 描述文件（.mobileconfig）"
+          : "仅 iOS 可安装 Web Clip；其他平台请直接收藏本页"
       }
     >
-      iOS 鎻忚堪鏂囦欢涓嬭浇
+      iOS 描述文件下载
     </a>
   );
 }
+
 export default function App() {
   const api = useMemo(() => createApiClient(), []);
 
