@@ -24,6 +24,7 @@ import {
   generateScheduleId,
   isScheduleStatus,
   isSupportedSchedulerContractVersion,
+  isValidScheduleAccountId,
   isValidScheduleId,
   normalizeDeliveryTargets,
 } from "./contracts.mjs";
@@ -257,9 +258,17 @@ function enumerateOccurrences(schedule, fromDate, toDate) {
  * @param {object} input
  * @param {{ now: Date }} options
  */
-export function normalizeScheduleInput(input, { now }) {
+export function normalizeScheduleInput(input, { now, minIntervalMs } = {}) {
   if (!isPlainObject(input)) fail("schedule input must be an object");
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) fail("now must be a valid date");
+
+  let accountId;
+  if (input.accountId !== undefined) {
+    if (!isValidScheduleAccountId(input.accountId)) {
+      fail("accountId must be one safe account identifier");
+    }
+    accountId = input.accountId;
+  }
 
   const scheduleId = input.scheduleId === undefined ? generateScheduleId(now) : input.scheduleId;
   if (!isValidScheduleId(scheduleId)) {
@@ -316,6 +325,14 @@ export function normalizeScheduleInput(input, { now }) {
     cron = input.cron.trim();
     const next = nextCronOccurrence(cron, timezone, now);
     if (!next) fail("cron expression has no future occurrence");
+    if (Number.isFinite(minIntervalMs) && minIntervalMs > 0) {
+      const following = nextCronOccurrence(cron, timezone, next);
+      if (!following || following.getTime() - next.getTime() < minIntervalMs) {
+        fail(
+          `cron interval must be at least ${Math.ceil(minIntervalMs / 1000)} seconds; use a less frequent schedule`,
+        );
+      }
+    }
     nextRunAt = next.toISOString();
   }
 
@@ -323,6 +340,7 @@ export function normalizeScheduleInput(input, { now }) {
   return {
     contractVersion: SCHEDULER_CONTRACT_VERSION,
     scheduleId,
+    ...(accountId === undefined ? {} : { accountId }),
     name,
     kind,
     timezone,
@@ -340,6 +358,9 @@ export function normalizeScheduleInput(input, { now }) {
     completedAt: null,
     lastRun: null,
     activeTrigger: null,
+    failureStreak: 0,
+    autoPauseReason: null,
+    autoPausedAt: null,
     triggers: [],
     stats: {
       triggers: 0,
@@ -374,6 +395,9 @@ export function assertScheduleShape(record, { expectScheduleId } = {}) {
     );
   }
   if (!isValidScheduleId(record.scheduleId)) invalid("missing or malformed scheduleId");
+  if (record.accountId !== undefined && !isValidScheduleAccountId(record.accountId)) {
+    invalid("malformed accountId");
+  }
   if (expectScheduleId && record.scheduleId !== expectScheduleId) {
     invalid(`scheduleId ${record.scheduleId} does not match file ${expectScheduleId}`);
   }
@@ -407,6 +431,17 @@ export function assertScheduleShape(record, { expectScheduleId } = {}) {
     invalid("activeTrigger must be null or an object");
   }
   if (!isPlainObject(record.stats)) invalid("missing stats");
+  if (record.failureStreak !== undefined && (!Number.isInteger(record.failureStreak) || record.failureStreak < 0)) {
+    invalid("failureStreak must be a non-negative integer");
+  }
+  if (record.autoPauseReason !== undefined && record.autoPauseReason !== null &&
+      typeof record.autoPauseReason !== "string") {
+    invalid("autoPauseReason must be a string or null");
+  }
+  if (record.autoPausedAt !== undefined && record.autoPausedAt !== null &&
+      (typeof record.autoPausedAt !== "string" || Number.isNaN(Date.parse(record.autoPausedAt)))) {
+    invalid("autoPausedAt must be an ISO timestamp or null");
+  }
   if (record.missedRunPolicy !== MISSED_RUN_POLICY.COALESCE_ONE) {
     invalid(`unknown missedRunPolicy ${JSON.stringify(record.missedRunPolicy)}`);
   }

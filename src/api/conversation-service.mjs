@@ -12,6 +12,7 @@
 import { generateAskRunId, isValidAskRunId } from "../ask/store.mjs";
 import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
 import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
+import { createScheduleCreateTool } from "../conversation/schedule-tool.mjs";
 import { createWorkspaceTools } from "../conversation/workspace-tools.mjs";
 import {
   createConversationResearchTools,
@@ -297,6 +298,8 @@ function resolveResearchPolicy(research, accountId) {
  *   legacy single-model runtime configuration is used unchanged
  * @param {object} [options.attachmentStore] AGT-127 attachment storage; when
  *   omitted the upload/attachment-read endpoints report `busy`
+ * @param {object} [options.schedules] AGT-130 account schedule service; when
+ *   omitted the model cannot create plans from a conversation
  * @param {object} [options.workspaceStore] AGT-131 per-account workspace; when
  *   omitted no workspace tools are registered
  * @param {object} [options.workspaceApproval] server-side write approval policy:
@@ -315,6 +318,7 @@ export function createConversationService({
   attachmentStore = null,
   workspaceStore = null,
   workspaceApproval = null,
+  schedules = null,
   logger = {},
 } = {}) {
   if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
@@ -784,6 +788,9 @@ export function createConversationService({
           approval: workspaceApproval,
         })
       : [];
+    const scheduleTools = schedules
+      ? [createScheduleCreateTool({ schedules, accountId, conversationId })]
+      : [];
 
     let created;
     try {
@@ -797,7 +804,7 @@ export function createConversationService({
           accountId,
           assembled: true,
           runId: askRunId,
-          customTools: [...researchTools, ...workspaceTools, memoryTool],
+          customTools: [...researchTools, ...workspaceTools, memoryTool, ...scheduleTools],
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {

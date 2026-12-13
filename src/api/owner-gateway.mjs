@@ -425,6 +425,9 @@ function isDelegatedPath(path) {
   if (clean.startsWith("/v1/conversations")) return true;
   if (clean === "/v1/memory" || clean.startsWith("/v1/memory/")) return true;
   if (clean === "/v1/im/bindings" || clean.startsWith("/v1/im/bindings/")) return true;
+  // AGT-130: every account manages its own plans, so these are delegated routes
+  // now; the gateway no longer applies the owner-only gate to them.
+  if (clean === "/v1/schedules" || clean.startsWith("/v1/schedules/")) return true;
   if (clean.startsWith("/v1/ask/")) return true;
   return false;
 }
@@ -850,7 +853,8 @@ export function createOwnerGateway({
             });
             return;
           }
-          const result = await requestAgent({ path, method, body, timeoutMs: 10_000, headers });
+          const timeoutMs = method === "POST" && path.endsWith("/run-now") ? 360_000 : 10_000;
+          const result = await requestAgent({ path, method, body, timeoutMs, headers });
           if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
           res.writeHead(result.status, {
             "content-type": "application/json; charset=utf-8",

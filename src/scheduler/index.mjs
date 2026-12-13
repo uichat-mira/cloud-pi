@@ -37,6 +37,8 @@
  * for every trigger; the scheduler never assembles a runtime or calls a model.
  */
 export {
+  ACCOUNT_LIMITS,
+  CONVERSATION_DELIVERY_TARGET_TYPES,
   DEFAULT_STATE_DIR,
   ENV,
   LIMITS,
@@ -53,12 +55,14 @@ export {
   SchedulerError,
   TRIGGER_STATUS,
   generateScheduleId,
+  isConversationDeliveryTargetType,
   isDeliveryTargetType,
   isFeishuDeliveryTargetType,
   isScheduleStatus,
   isSuccessfulTrigger,
   isTerminalTriggerStatus,
   isTriggerStatus,
+  isValidScheduleAccountId,
   isValidScheduleId,
   mapResearchStatusToTriggerStatus,
 } from "./contracts.mjs";
@@ -78,3 +82,4 @@ export {
 } from "./schedule.mjs";
 export { createScheduleStore, resolveStateDir } from "./store.mjs";
 export { createScheduler } from "./scheduler.mjs";
+export { createAccountScheduleService } from "./account-service.mjs";

@@ -25,6 +25,7 @@ import {
   startResearch,
 } from "../research/index.mjs";
 import {
+  ACCOUNT_LIMITS,
   LIMITS,
   SCHEDULE_KIND,
   SCHEDULE_STATUS,
@@ -32,6 +33,7 @@ import {
   TRIGGER_STATUS,
   SchedulerError,
   isTerminalTriggerStatus,
+  isValidScheduleAccountId,
   mapResearchStatusToTriggerStatus,
   normalizeDeliveryTargets,
 } from "./contracts.mjs";
@@ -132,6 +134,27 @@ class Scheduler {
       throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, "tickIntervalMs is below the minimum");
     }
 
+    this._defaultAccountId = options.defaultAccountId ?? "owner";
+    if (!isValidScheduleAccountId(this._defaultAccountId)) {
+      throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, "defaultAccountId is not a valid account id");
+    }
+    this._maxSchedulesPerAccount =
+      options.maxSchedulesPerAccount ?? ACCOUNT_LIMITS.maxSchedulesPerAccount;
+    this._minIntervalMs = options.minIntervalMs ?? ACCOUNT_LIMITS.minIntervalMs;
+    this._maxTokensPerRun = options.maxTokensPerRun ?? ACCOUNT_LIMITS.maxTokensPerRun;
+    this._autoPauseAfterFailures =
+      options.autoPauseAfterFailures ?? ACCOUNT_LIMITS.autoPauseAfterFailures;
+    for (const [name, value, min] of [
+      ["maxSchedulesPerAccount", this._maxSchedulesPerAccount, 1],
+      ["minIntervalMs", this._minIntervalMs, 0],
+      ["maxTokensPerRun", this._maxTokensPerRun, 1],
+      ["autoPauseAfterFailures", this._autoPauseAfterFailures, 1],
+    ]) {
+      if (!Number.isInteger(value) || value < min) {
+        throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, `${name} must be an integer >= ${min}`);
+      }
+    }
+
     this._schedules = new Map();
     this._running = false;
     this._timer = null;
@@ -170,8 +193,9 @@ class Scheduler {
     });
   }
 
-  listSchedules() {
+  listSchedules({ accountId } = {}) {
     return [...this._schedules.values()]
+      .filter((schedule) => accountId === undefined || this._accountOf(schedule) === accountId)
       .sort((a, b) => {
         const delta = Date.parse(a.createdAt) - Date.parse(b.createdAt);
         return delta !== 0 ? delta : a.scheduleId.localeCompare(b.scheduleId);
@@ -179,20 +203,40 @@ class Scheduler {
       .map((schedule) => cloneSchedule(schedule));
   }
 
-  getSchedule(scheduleId) {
-    return cloneSchedule(this._require(scheduleId));
+  getSchedule(scheduleId, { accountId } = {}) {
+    return cloneSchedule(this._require(scheduleId, accountId));
   }
 
   async createSchedule(input) {
     return this._withStateLock(async () => {
       this._assertUsable();
+      if (!isPlainObject(input)) {
+        throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, "schedule input must be an object");
+      }
+      const accountId = input.accountId ?? this._defaultAccountId;
+      if (!isValidScheduleAccountId(accountId)) {
+        throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, "accountId is not a valid account id");
+      }
       if (this._schedules.size >= LIMITS.maxSchedules) {
         throw new SchedulerError(
           SCHEDULER_ERROR.INVALID_REQUEST,
           `at most ${LIMITS.maxSchedules} schedules are supported by this POC`,
         );
       }
-      const record = normalizeScheduleInput(input, { now: this._now() });
+      const accountCount = [...this._schedules.values()].filter(
+        (schedule) => this._accountOf(schedule) === accountId,
+      ).length;
+      if (accountCount >= this._maxSchedulesPerAccount) {
+        throw new SchedulerError(
+          SCHEDULER_ERROR.INVALID_REQUEST,
+          `an account may have at most ${this._maxSchedulesPerAccount} schedules`,
+        );
+      }
+      const guarded = this._applyAccountPolicy({ ...input, accountId });
+      const record = normalizeScheduleInput(guarded, {
+        now: this._now(),
+        minIntervalMs: this._minIntervalMs,
+      });
       if (this._schedules.has(record.scheduleId)) {
         throw new SchedulerError(
           SCHEDULER_ERROR.CONFLICT,
@@ -226,7 +270,7 @@ class Scheduler {
    * @param {string} scheduleId
    * @param {object} patch
    */
-  async updateSchedule(scheduleId, patch) {
+  async updateSchedule(scheduleId, patch, { accountId } = {}) {
     if (!isPlainObject(patch)) {
       throw new SchedulerError(SCHEDULER_ERROR.INVALID_REQUEST, "update requires a JSON object");
     }
@@ -243,7 +287,7 @@ class Scheduler {
     }
     return this._withStateLock(async () => {
       this._assertUsable();
-      const current = this._require(scheduleId);
+      const current = this._require(scheduleId, accountId);
       if (current.activeTrigger) {
         throw new SchedulerError(
           SCHEDULER_ERROR.CONFLICT,
@@ -308,7 +352,7 @@ class Scheduler {
       let request = current.request;
       if ("request" in patch) {
         try {
-          request = normalizeResearchRequest(patch.request, { now: this._now() }).request;
+          request = normalizeResearchRequest(this._applyAccountPolicy({ request: patch.request }).request, { now: this._now() }).request;
         } catch (error) {
           throw new SchedulerError(
             SCHEDULER_ERROR.INVALID_REQUEST,
@@ -337,7 +381,10 @@ class Scheduler {
 
         let normalized;
         try {
-          normalized = normalizeScheduleInput(input, { now: this._now() });
+          normalized = normalizeScheduleInput(input, {
+            now: this._now(),
+            minIntervalMs: this._minIntervalMs,
+          });
         } catch (error) {
           if (error instanceof SchedulerError) throw error;
           throw new SchedulerError(
@@ -352,6 +399,7 @@ class Scheduler {
         candidate.onceAt = normalized.onceAt;
         candidate.onceAtUtc = normalized.onceAtUtc;
         candidate.request = normalized.request;
+        candidate.accountId = current.accountId;
         candidate.name = normalized.name;
         candidate.nextRunAt = normalized.nextRunAt;
         if (current.status === SCHEDULE_STATUS.COMPLETED) {
@@ -374,10 +422,10 @@ class Scheduler {
    *
    * @param {string} scheduleId
    */
-  async deleteSchedule(scheduleId) {
+  async deleteSchedule(scheduleId, { accountId } = {}) {
     return this._withStateLock(async () => {
       this._assertUsable();
-      const schedule = this._require(scheduleId);
+      const schedule = this._require(scheduleId, accountId);
       if (schedule.activeTrigger) {
         throw new SchedulerError(
           SCHEDULER_ERROR.CONFLICT,
@@ -397,9 +445,9 @@ class Scheduler {
     });
   }
 
-  async pause(scheduleId) {
+  async pause(scheduleId, { accountId } = {}) {
     return this._withStateLock(async () => {
-      const schedule = this._require(scheduleId);
+      const schedule = this._require(scheduleId, accountId);
       if (schedule.status === SCHEDULE_STATUS.COMPLETED) {
         throw new SchedulerError(
           SCHEDULER_ERROR.CONFLICT,
@@ -417,9 +465,9 @@ class Scheduler {
    * recorded as a single `missed` audit entry and are not replayed; the next
    * fire time is recomputed strictly after `now`.
    */
-  async enable(scheduleId) {
+  async enable(scheduleId, { accountId } = {}) {
     return this._withStateLock(async () => {
-      const schedule = this._require(scheduleId);
+      const schedule = this._require(scheduleId, accountId);
       if (schedule.status === SCHEDULE_STATUS.ACTIVE) return cloneSchedule(schedule);
       if (schedule.status === SCHEDULE_STATUS.COMPLETED) {
         throw new SchedulerError(
@@ -479,6 +527,11 @@ class Scheduler {
         }
       }
 
+      // Re-enabling is an explicit user decision: clear the failure streak and
+      // the auto-pause explanation so the next failure counts from zero.
+      schedule.failureStreak = 0;
+      schedule.autoPauseReason = null;
+      schedule.autoPausedAt = null;
       await this._save(schedule);
       return cloneSchedule(schedule);
     });
@@ -489,10 +542,10 @@ class Scheduler {
    * schedules because it is an explicit user action; it never consumes or
    * rewrites the schedule's next occurrence.
    */
-  async runNow(scheduleId) {
+  async runNow(scheduleId, { accountId } = {}) {
     const prepared = await this._withStateLock(async () => {
       this._assertUsable();
-      const schedule = this._require(scheduleId);
+      const schedule = this._require(scheduleId, accountId);
       if (schedule.activeTrigger) {
         throw new SchedulerError(
           SCHEDULER_ERROR.BUSY,
@@ -539,7 +592,8 @@ class Scheduler {
   }
 
   /** Cancel the active research run for one schedule, if any. */
-  cancel(scheduleId, reason = "cancelled by caller") {
+  cancel(scheduleId, reason = "cancelled by caller", { accountId } = {}) {
+    this._require(scheduleId, accountId);
     const controller = this._controllers.get(scheduleId);
     if (!controller) return false;
     controller.abort(reason instanceof Error ? reason : new Error(String(reason)));
@@ -650,12 +704,40 @@ class Scheduler {
     return this._clock();
   }
 
-  _require(scheduleId) {
+  _require(scheduleId, accountId) {
     const schedule = this._schedules.get(scheduleId);
-    if (!schedule) {
+    // A schedule from another account is indistinguishable from a missing one.
+    if (!schedule || (accountId !== undefined && this._accountOf(schedule) !== accountId)) {
       throw new SchedulerError(SCHEDULER_ERROR.NOT_FOUND, `schedule not found: ${scheduleId}`);
     }
     return schedule;
+  }
+
+  _accountOf(schedule) {
+    return typeof schedule.accountId === "string" ? schedule.accountId : this._defaultAccountId;
+  }
+
+  /**
+   * Inject the per-run token ceiling when the caller did not ask for one and
+   * refuse a request that explicitly exceeds it. This is applied before
+   * `normalizeResearchRequest` so the persisted request already carries the
+   * account policy instead of silently clamping it later.
+   */
+  _applyAccountPolicy(input) {
+    if (!isPlainObject(input) || !isPlainObject(input.request)) return input;
+    const request = { ...input.request };
+    const limits = isPlainObject(request.limits) ? { ...request.limits } : {};
+    const requested = limits.maxTotalTokens;
+    if (requested === undefined || requested === null) {
+      limits.maxTotalTokens = this._maxTokensPerRun;
+    } else if (!Number.isFinite(requested) || requested > this._maxTokensPerRun) {
+      throw new SchedulerError(
+        SCHEDULER_ERROR.INVALID_REQUEST,
+        `request.limits.maxTotalTokens must not exceed ${this._maxTokensPerRun}`,
+      );
+    }
+    request.limits = limits;
+    return { ...input, request };
   }
 
   async _save(schedule) {
@@ -874,12 +956,14 @@ class Scheduler {
       startedAt: trigger.claimedAt,
       finishedAt: trigger.finishedAt,
       durationMs: trigger.durationMs,
+      error: trigger.error,
     };
     bumpStat(schedule.stats, trigger.status);
     if (schedule.kind === SCHEDULE_KIND.ONCE && schedule.status === SCHEDULE_STATUS.ACTIVE) {
       schedule.status = SCHEDULE_STATUS.COMPLETED;
       schedule.completedAt ??= trigger.finishedAt;
     }
+    this._trackFailureOutcome(schedule, trigger.status, trigger.error, nowIso);
     await this._save(schedule);
     this._logger.info?.(
       `scheduler: trigger ${trigger.dedupeKey} finished as ${trigger.status} (research: ${trigger.researchStatus ?? "none"})`,
@@ -911,16 +995,48 @@ class Scheduler {
       startedAt: trigger.claimedAt,
       finishedAt: trigger.finishedAt,
       durationMs: trigger.durationMs,
+      error: trigger.error,
     };
     bumpStat(schedule.stats, trigger.status);
     if (schedule.kind === SCHEDULE_KIND.ONCE && schedule.status === SCHEDULE_STATUS.ACTIVE) {
       schedule.status = SCHEDULE_STATUS.COMPLETED;
       schedule.completedAt ??= trigger.finishedAt;
     }
+    this._trackFailureOutcome(schedule, trigger.status, trigger.error, nowIso);
     await this._save(schedule);
     this._logger.warn?.(
       `scheduler: trigger ${trigger.dedupeKey} finished as ${trigger.status}: ${trigger.error?.code}`,
     );
+  }
+
+  /**
+   * Maintain the consecutive-failure counter and pause a recurring schedule
+   * once the account policy threshold is reached. The reason is persisted so
+   * the Web surface can explain why the plan stopped instead of failing mute.
+   */
+  _trackFailureOutcome(schedule, status, error, nowIso) {
+    const failure = status === TRIGGER_STATUS.FAILED ||
+      status === TRIGGER_STATUS.TIMEOUT ||
+      status === TRIGGER_STATUS.INTERRUPTED;
+    if (failure) {
+      schedule.failureStreak = (schedule.failureStreak ?? 0) + 1;
+      if (schedule.failureStreak >= this._autoPauseAfterFailures &&
+          schedule.status === SCHEDULE_STATUS.ACTIVE &&
+          schedule.kind === SCHEDULE_KIND.RECURRING) {
+        schedule.status = SCHEDULE_STATUS.PAUSED;
+        schedule.autoPauseReason =
+          `连续 ${schedule.failureStreak} 次执行失败，已自动暂停` +
+          (error?.code ? `（${error.code}）` : "");
+        schedule.autoPausedAt = nowIso;
+        this._logger.warn?.(
+          `scheduler: schedule ${schedule.scheduleId} auto-paused after ${schedule.failureStreak} failures`,
+        );
+      }
+    } else if (status === TRIGGER_STATUS.SUCCEEDED || status === TRIGGER_STATUS.PARTIAL) {
+      schedule.failureStreak = 0;
+      schedule.autoPauseReason = null;
+      schedule.autoPausedAt = null;
+    }
   }
 
   /**
@@ -991,12 +1107,14 @@ class Scheduler {
           startedAt: trigger.claimedAt,
           finishedAt: nowIso,
           durationMs: null,
+          error,
         };
         bumpStat(schedule.stats, status);
         if (schedule.kind === SCHEDULE_KIND.ONCE) {
           schedule.status = SCHEDULE_STATUS.COMPLETED;
           schedule.completedAt ??= nowIso;
         }
+        this._trackFailureOutcome(schedule, status, error, nowIso);
         await this._save(schedule);
         this._logger.warn?.(
           `scheduler: recovered trigger ${trigger.dedupeKey} as ${status}${researchStatus ? ` (research: ${researchStatus})` : ""}`,

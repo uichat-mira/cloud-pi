@@ -113,6 +113,13 @@ function projectLastRun(lastRun) {
     startedAt: typeof lastRun.startedAt === "string" ? lastRun.startedAt : null,
     finishedAt: typeof lastRun.finishedAt === "string" ? lastRun.finishedAt : null,
     durationMs: typeof lastRun.durationMs === "number" ? lastRun.durationMs : null,
+    error: isObject(lastRun.error)
+      ? {
+          code: typeof lastRun.error.code === "string" ? lastRun.error.code : "internal_error",
+          message: safeText(lastRun.error.message),
+          at: typeof lastRun.error.at === "string" ? lastRun.error.at : null,
+        }
+      : null,
   };
 }
 
@@ -161,6 +168,11 @@ export function toScheduleView(schedule, { includeTriggers = false } = {}) {
     lastRun: projectLastRun(schedule.lastRun),
     activeTrigger: projectActiveTrigger(schedule.activeTrigger),
     stats: projectStats(schedule.stats),
+    failureStreak: Number.isInteger(schedule.failureStreak) && schedule.failureStreak >= 0
+      ? schedule.failureStreak
+      : 0,
+    autoPauseReason: typeof schedule.autoPauseReason === "string" ? safeText(schedule.autoPauseReason) : null,
+    autoPausedAt: typeof schedule.autoPausedAt === "string" ? schedule.autoPausedAt : null,
     triggerCount: triggers.length,
   };
   if (includeTriggers) {

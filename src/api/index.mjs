@@ -66,6 +66,7 @@ export {
   isInstanceTicketBearer,
   loadConversationAuthConfig,
 } from "./instance-auth.mjs";
+export { createAccountScheduleService } from "../scheduler/account-service.mjs";
 export { createApiController } from "./controller.mjs";
 export { createApiRouter, mapApiError } from "./router.mjs";
 export { toDeliveryView, toReportView, toRunView, toScheduleView, toSourceView, toTriggerView } from "./views.mjs";

@@ -90,9 +90,10 @@ test("W1: the scheduler contract is version 2 and version 1 stays readable", () 
   assert.throws(() => assertScheduleShape({ ...MINIMAL_SCHEDULE, contractVersion: 3 }), SchedulerError);
 });
 
-test("W1: the four target kinds are distinct and platform-namespaced", () => {
+test("W1: the target kinds are distinct and platform-namespaced", () => {
   assert.deepEqual(Object.values(DELIVERY_TARGET_TYPE).sort(), [
     "chat_id",
+    "conversation",
     "open_id",
     "wecom_chat",
     "wecom_user",

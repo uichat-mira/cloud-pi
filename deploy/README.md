@@ -120,8 +120,12 @@ account id as an internal `x-cloud-account-id` header for the loopback API.
 - `/v1/ask*` is open to **every active Cloud Account** and is streamed frame by
   frame (no whole-response buffering, no `content-length`), with a 10 minute
   idle timeout so the upstream 15s SSE heartbeat keeps a healthy stream alive.
-- `/v1/schedules*` and `/v1/runs*` stay **owner-only**: their account id must
-  equal the explicit `CLOUD_AGENT_OWNER_ACCOUNT_ID`.
+- `/v1/runs*` stays **owner-only**: their account id must equal the explicit
+  `CLOUD_AGENT_OWNER_ACCOUNT_ID`.
+- `/v1/schedules*` is **account-scoped** (AGT-130): any authenticated account
+  manages only its own plans; cross-account reads/writes are `404`, and results
+  default to that account's own "定时任务" conversation (plus optional bound IM
+  targets, which are not claimed until an IM binding is actually exercised).
 - Session results are cached for 45s keyed by `sha256(token)`, so revocation can
   lag by up to 45s.
 
