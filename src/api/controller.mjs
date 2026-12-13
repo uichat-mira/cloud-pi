@@ -253,27 +253,82 @@ export function createApiController({
   }
 
   function mapImBindingError(error) {
-    switch (error?.code) {
+    const imCode = typeof error?.code === "string" ? error.code : "";
+    const summary = typeof error?.summary === "string" && error.summary ? error.summary : undefined;
+    switch (imCode) {
       case "unsupported_platform":
-        return new ApiError(API_ERROR.INVALID_REQUEST, "unsupported IM platform");
+        return new ApiError(API_ERROR.INVALID_REQUEST, "unsupported IM platform", { details: { imCode } });
       case "platform_not_token":
-        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use one-time binding tokens");
+        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use one-time binding tokens", {
+          details: { imCode },
+        });
       case "platform_not_qr":
-        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use QR binding");
+        return new ApiError(API_ERROR.INVALID_REQUEST, "this IM platform does not use QR binding", {
+          details: { imCode },
+        });
+      case "invalid_app_id":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "appId must be a Feishu app id starting with cli_", {
+          details: { imCode, hint: "飞书应用 ID 必须以 cli_ 开头。" },
+        });
       case "already_bound":
-        return new ApiError(API_ERROR.CONFLICT, "this IM platform is already bound");
+        return new ApiError(API_ERROR.CONFLICT, "this IM platform is already bound", { details: { imCode } });
+      case "registration_in_progress":
+        return new ApiError(API_ERROR.CONFLICT, "a Feishu registration is already in progress", {
+          details: { imCode, hint: "已有进行中的飞书扫码注册，请完成或等待过期后再试。" },
+        });
       case "qr_not_found":
-        return new ApiError(API_ERROR.NOT_FOUND, "QR binding session not found");
+        return new ApiError(API_ERROR.NOT_FOUND, "QR binding session not found", { details: { imCode } });
       case "invalid_task":
-        return new ApiError(API_ERROR.INVALID_REQUEST, "a valid QR task id is required");
-      case "sidecar_unavailable":
-      case "sidecar_timeout":
-        return new ApiError(API_ERROR.BUSY, "the IM binding sidecar is unavailable");
-      case "sidecar_error":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "a valid QR task id is required", { details: { imCode } });
+      case "invalid_registration":
+        return new ApiError(API_ERROR.INVALID_REQUEST, "a valid registration id is required", {
+          details: { imCode, hint: "飞书扫码注册 ID 无效。" },
+        });
+      case "sidecar_not_configured":
+        return new ApiError(
+          API_ERROR.BUSY,
+          "the octop-gateway sidecar is not configured",
+          {
+            details: {
+              imCode,
+              hint: "服务端未配置 octop-gateway：需要设置 CLOUD_AGENT_OCTOP_URL 与 CLOUD_AGENT_OCTOP_SECRET，并部署 deploy/octop-gateway。",
+            },
+          },
+        );
+      case "sidecar_unreachable":
+        return new ApiError(API_ERROR.BUSY, "the octop-gateway sidecar is unreachable", {
+          details: {
+            imCode,
+            hint: "octop-gateway 已配置但连不上，请确认 sidecar 正在运行（检查 CLOUD_AGENT_OCTOP_URL）。",
+            ...(summary ? { summary } : {}),
+          },
+        });
+      case "sidecar_rejected":
+        return new ApiError(API_ERROR.BUSY, "the octop-gateway sidecar rejected the request", {
+          details: {
+            imCode,
+            hint: "octop-gateway 拒绝了请求，请检查 CLOUD_AGENT_OCTOP_SECRET 与 OCTOP_BRIDGE_SECRET 是否一致。",
+            ...(summary ? { summary } : {}),
+          },
+        });
+      case "feishu_registration_unavailable":
+        return new ApiError(API_ERROR.BUSY, "Feishu QR registration is not available", {
+          details: { imCode, hint: "服务端未启用飞书扫码注册能力。" },
+        });
       case "invalid_response":
       case "invalid_credentials":
       case "qr_failed":
-        return new ApiError(API_ERROR.BUSY, "the IM binding sidecar could not complete the request");
+      case "sidecar_error":
+        return new ApiError(API_ERROR.BUSY, "the IM binding sidecar could not complete the request", {
+          details: {
+            imCode: imCode === "sidecar_error" ? "sidecar_error" : imCode,
+            hint:
+              imCode === "invalid_credentials"
+                ? "平台返回的扫码结果缺少可用凭证，请重新扫码。"
+                : "sidecar 未能完成扫码请求，请稍后重试。",
+            ...(summary ? { summary } : {}),
+          },
+        });
       default:
         return error;
     }
@@ -696,6 +751,27 @@ export function createApiController({
           platform: body.platform,
           taskId: body.taskId,
         });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async startImFeishuQr(body, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, true);
+      if (body !== undefined && body !== null && !isObject(body)) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
+      }
+      try {
+        return await requireImBindings().startFeishuQr({ accountId, appId: body?.appId });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async getImFeishuQr(registrationId, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, false);
+      try {
+        return await requireImBindings().getFeishuQr({ accountId, registrationId });
       } catch (error) {
         throw mapImBindingError(error);
       }

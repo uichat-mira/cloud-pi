@@ -256,6 +256,18 @@ const ROUTES = [
     run: (c, { body, headers }) => c.startImQrBinding(body, { headers }),
   },
   {
+    name: "im.bindings.feishu.qr.start",
+    method: "POST",
+    pattern: ["v1", "im", "bindings", "feishu", "qr"],
+    run: (c, { body, headers }) => c.startImFeishuQr(body, { headers }),
+  },
+  {
+    name: "im.bindings.feishu.qr.status",
+    method: "GET",
+    pattern: ["v1", "im", "bindings", "feishu", "qr", ":registrationId"],
+    run: (c, { params, headers }) => c.getImFeishuQr(params.registrationId, { headers }),
+  },
+  {
     name: "im.bindings.qr.poll",
     method: "POST",
     pattern: ["v1", "im", "bindings", "qr", "poll"],

@@ -27,10 +27,11 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const SIDECAR_KIND = Object.freeze({ qq: "qq", wechat: "weixin" });
 
 export class OctopClientError extends Error {
-  constructor(code, message) {
+  constructor(code, message, summary = null) {
     super(message);
     this.name = "OctopClientError";
     this.code = code;
+    this.summary = summary;
   }
 }
 
@@ -39,13 +40,13 @@ export function assertLoopbackBaseUrl(raw) {
   try {
     url = new URL(String(raw));
   } catch {
-    throw new OctopClientError("sidecar_unavailable", "CLOUD_AGENT_OCTOP_URL is not a valid URL");
+    throw new OctopClientError("sidecar_not_configured", "CLOUD_AGENT_OCTOP_URL is not a valid URL");
   }
   if (url.protocol !== "http:") {
-    throw new OctopClientError("sidecar_unavailable", "CLOUD_AGENT_OCTOP_URL must use http on loopback");
+    throw new OctopClientError("sidecar_not_configured", "CLOUD_AGENT_OCTOP_URL must use http on loopback");
   }
   if (!LOOPBACK_HOSTS.has(url.hostname)) {
-    throw new OctopClientError("sidecar_unavailable", "CLOUD_AGENT_OCTOP_URL must point at loopback");
+    throw new OctopClientError("sidecar_not_configured", "CLOUD_AGENT_OCTOP_URL must point at loopback");
   }
   return url;
 }
@@ -83,6 +84,40 @@ function requiredString(value) {
   return cleaned || null;
 }
 
+const MAX_SUMMARY_LENGTH = 160;
+const LONG_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g;
+const URL_LIKE = /https?:\/\/[^\s]+/gi;
+const IPV4_LIKE = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g;
+const LOCAL_HOST = /\blocalhost(?::\d+)?\b/gi;
+
+/**
+ * Reduce a sidecar / upstream error string to a short, non-secret summary.
+ * URLs, loopback addresses and long token-like runs are redacted so a platform
+ * message can be shown to the user without echoing a bot secret or an internal
+ * address.
+ */
+export function sanitizeErrorSummary(value) {
+  const cleaned = text(value)
+    .replace(URL_LIKE, "[redacted]")
+    .replace(IPV4_LIKE, "[redacted]")
+    .replace(LOCAL_HOST, "[redacted]")
+    .replace(LONG_TOKEN, "[redacted]");
+  const collapsed = cleaned.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  return collapsed.slice(0, MAX_SUMMARY_LENGTH);
+}
+
+function extractErrorSummary(parsed) {
+  if (!parsed || typeof parsed !== "object") return "";
+  const error = parsed.error;
+  if (typeof error === "string") return sanitizeErrorSummary(error);
+  if (error && typeof error === "object") {
+    const summary = error.message ?? error.detail ?? error.summary ?? error.code;
+    return sanitizeErrorSummary(summary);
+  }
+  return sanitizeErrorSummary(parsed.message ?? parsed.detail);
+}
+
 function normalizeQrCode(platform, value) {
   if (!value || typeof value !== "object") {
     throw new OctopClientError("invalid_response", "the octop-gateway sidecar returned an invalid QR response");
@@ -114,10 +149,15 @@ function normalizePollResult(platform, value) {
   // Credential field mapping lives with the binding store, so the client only
   // validates the envelope and passes the one-time payload through.
   const externalUserId = requiredString(value.externalUserId ?? value.external_user_id);
+  const errorCode = requiredString(value.error ?? value.error_code);
+  const errorSummary = sanitizeErrorSummary(
+    value.errorMessage ?? value.error_message ?? value.message ?? value.detail ?? "",
+  );
   return {
     platform,
     status,
-    ...(value.error ? { error: String(value.error) } : {}),
+    ...(errorCode ? { error: errorCode } : {}),
+    ...(errorSummary ? { errorSummary } : {}),
     ...(value.credentials ? { credentials: value.credentials } : {}),
     ...(externalUserId ? { externalUserId } : {}),
   };
@@ -142,10 +182,10 @@ export function createOctopClient({
 } = {}) {
   const base = assertLoopbackBaseUrl(baseUrl);
   if (typeof secret !== "string" || secret.length < 16) {
-    throw new OctopClientError("sidecar_unavailable", "CLOUD_AGENT_OCTOP_SECRET must be at least 16 characters");
+    throw new OctopClientError("sidecar_not_configured", "CLOUD_AGENT_OCTOP_SECRET must be at least 16 characters");
   }
   if (typeof fetchImpl !== "function") {
-    throw new OctopClientError("sidecar_unavailable", "a fetch implementation is required");
+    throw new OctopClientError("sidecar_not_configured", "a fetch implementation is required");
   }
 
   async function call(method, path, payload) {
@@ -170,11 +210,25 @@ export function createOctopClient({
     } catch (error) {
       const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
       logger.warn?.(`octop: sidecar ${method} ${path} ${timedOut ? "timeout" : "unreachable"}`);
-      throw new OctopClientError(timedOut ? "sidecar_timeout" : "sidecar_unavailable", "the octop-gateway sidecar is unreachable");
+      throw new OctopClientError(
+        "sidecar_unreachable",
+        timedOut ? "the octop-gateway sidecar timed out" : "the octop-gateway sidecar is unreachable",
+        timedOut ? "sidecar_timeout" : "connection_refused",
+      );
     }
     if (!response.ok) {
+      let summary = "";
+      try {
+        summary = extractErrorSummary(await response.json());
+      } catch {
+        // A non-JSON error body still maps to a local sidecar rejection.
+      }
       logger.warn?.(`octop: sidecar ${method} ${path} -> ${response.status}`);
-      throw new OctopClientError("sidecar_error", "the octop-gateway sidecar rejected the request");
+      throw new OctopClientError(
+        "sidecar_rejected",
+        "the octop-gateway sidecar rejected the request",
+        summary || `sidecar_http_${response.status}`,
+      );
     }
     let parsed;
     try {

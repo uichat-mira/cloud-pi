@@ -1,6 +1,6 @@
 import { createSseParser, decodeAskEvent } from "../lib/sse";
 import { classifyAttachment } from "../lib/attachments";
-import { describeHttpError, describeSseError, type ErrorInfo } from "../lib/errors";
+import { describeHttpError, describeImBindingError, describeSseError, type ErrorInfo } from "../lib/errors";
 import { conversationPathId, memoryPathId, runPathId } from "../lib/ids";
 import { MEMORY_PAGE_SIZE } from "../lib/memory";
 import type {
@@ -12,6 +12,7 @@ import type {
   ConversationSummary,
   ImBindingsView,
   ImBindTokenView,
+  ImFeishuQrView,
   ImQrBindView,
   MemoryListPage,
   AdminModelListPage,
@@ -37,14 +38,27 @@ export class HttpError extends Error {
   readonly code: string;
   readonly retryAfterMs?: number;
   readonly info: ErrorInfo;
+  readonly imCode?: string;
+  readonly hint?: string;
+  readonly summary?: string;
 
-  constructor(status: number, code: string, message: string, info: ErrorInfo, retryAfterMs?: number) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    info: ErrorInfo,
+    retryAfterMs?: number,
+    extras: { imCode?: string; hint?: string; summary?: string } = {},
+  ) {
     super(message || info.title);
     this.name = "HttpError";
     this.status = status;
     this.code = code;
     this.retryAfterMs = retryAfterMs;
     this.info = info;
+    this.imCode = extras.imCode;
+    this.hint = extras.hint;
+    this.summary = extras.summary;
   }
 
   get isEventsExpired(): boolean {
@@ -77,7 +91,14 @@ function parseRetryAfterMs(headers: Headers, fallback?: unknown): number | undef
   return undefined;
 }
 
-function readErrorBody(text: string): { code?: string; message?: string; retryAfterMs?: number } {
+function readErrorBody(text: string): {
+  code?: string;
+  message?: string;
+  retryAfterMs?: number;
+  imCode?: string;
+  hint?: string;
+  summary?: string;
+} {
   if (!text) return {};
   try {
     const parsed: unknown = JSON.parse(text);
@@ -90,6 +111,9 @@ function readErrorBody(text: string): { code?: string; message?: string; retryAf
           code: typeof detail.code === "string" ? detail.code : undefined,
           message: typeof detail.message === "string" ? detail.message : undefined,
           retryAfterMs: typeof detail.retryAfterMs === "number" ? detail.retryAfterMs : undefined,
+          imCode: typeof detail.imCode === "string" ? detail.imCode : undefined,
+          hint: typeof detail.hint === "string" ? detail.hint : undefined,
+          summary: typeof detail.summary === "string" ? detail.summary : undefined,
         };
       }
       if (typeof error === "string") return { code: error, message: error };
@@ -105,11 +129,16 @@ function buildHttpErrorFromParts(status: number, headers: Headers, text: string)
   const body = readErrorBody(text);
   const retryAfterMs = parseRetryAfterMs(headers, body.retryAfterMs);
   const code = body.code ?? `http_${status}`;
-  const info =
-    status === 410 || code === "EVENTS_EXPIRED"
+  const info = body.imCode
+    ? describeImBindingError(body.imCode, { hint: body.hint, summary: body.summary })
+    : status === 410 || code === "EVENTS_EXPIRED"
       ? describeSseError("EVENTS_EXPIRED", { fallbackCode: code })
       : describeHttpError(status, code, { retryAfterMs });
-  return new HttpError(status, code, body.message ?? "", info, retryAfterMs);
+  return new HttpError(status, code, body.message ?? "", info, retryAfterMs, {
+    imCode: body.imCode,
+    hint: body.hint,
+    summary: body.summary,
+  });
 }
 
 function buildHttpError(response: Response, text: string): HttpError {
@@ -273,6 +302,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     pollImQrBind(platform: string, taskId: string) {
       return request<ImQrBindView>("POST", "/v1/im/bindings/qr/poll", { platform, taskId });
+    },
+
+    startImFeishuQr(appId?: string | null) {
+      return request<ImFeishuQrView>(
+        "POST",
+        "/v1/im/bindings/feishu/qr",
+        appId ? { appId } : {},
+      );
+    },
+
+    getImFeishuQr(registrationId: string) {
+      return request<ImFeishuQrView>(
+        "GET",
+        `/v1/im/bindings/feishu/qr/${encodeURIComponent(registrationId)}`,
+      );
     },
 
     deleteImBinding(platform: string) {

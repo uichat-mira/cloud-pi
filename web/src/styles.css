@@ -899,6 +899,25 @@ button.full {
   padding: 0.4rem;
 }
 
+.im-qr-wrap {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 0.5rem;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.im-fallback {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+
+.im-fallback > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .schedule-form {
   display: flex;
   flex-direction: column;
