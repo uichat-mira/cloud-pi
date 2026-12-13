@@ -104,11 +104,14 @@ function revokePreview(url: string | null): void {
   if (url) URL.revokeObjectURL(url);
 }
 
+let localAttachmentSeq = 0;
+
 function createLocalAttachmentId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  localAttachmentSeq += 1;
+  return `local-${Date.now()}-${localAttachmentSeq}`;
 }
 
 function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) {
