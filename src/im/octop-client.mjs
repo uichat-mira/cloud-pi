@@ -66,9 +66,12 @@ export function signOctopRequest({ secret, timestamp, method, path, body = "" })
 export function verifyOctopRequest({ secret, timestamp, method, path, body, signature, now = Date.now(), maxSkewMs = 300_000 }) {
   if (typeof secret !== "string" || secret.length < 16) return false;
   if (!/^\d{1,16}$/.test(String(timestamp))) return false;
-  const at = Number(timestamp);
-  // The sidecar signs with whole seconds (Python `time.time()`); `now` is ms.
-  if (!Number.isFinite(at) || Math.abs(Math.floor(now / 1000) - at) * 1000 > maxSkewMs) return false;
+  // The sidecar stamps whole seconds (Python `time.time()`), while callers and
+  // tests may still hand over millisecond epochs: normalise before comparing.
+  const raw = Number(timestamp);
+  if (!Number.isFinite(raw)) return false;
+  const atMs = String(timestamp).length > 10 ? raw : raw * 1_000;
+  if (Math.abs(now - atMs) > maxSkewMs) return false;
   if (typeof signature !== "string" || !/^[a-f0-9]{64}$/i.test(signature)) return false;
   const expected = signOctopRequest({ secret, timestamp, method, path, body: body ?? "" });
   const left = Buffer.from(expected, "hex");
