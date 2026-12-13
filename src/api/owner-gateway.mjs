@@ -269,6 +269,9 @@ function authorizedPath(method, raw) {
   }
   const parts = u.pathname.split("/").filter(Boolean);
   if (parts[0] !== "v1") return null;
+  if (parts[1] === "models" && parts.length === 2 && method === "GET" && !u.search) {
+    return "/v1/models";
+  }
   if (["health", "status"].includes(parts[1]) && method === "GET" && parts.length === 2 && !u.search) {
     return "/v1/" + parts[1];
   }
@@ -399,6 +402,7 @@ function isStaticCandidate(pathname) {
  */
 function isDelegatedPath(path) {
   const clean = path.split("?")[0];
+  if (clean === "/v1/models") return true;
   if (clean.startsWith("/v1/conversations")) return true;
   if (clean === "/v1/memory" || clean.startsWith("/v1/memory/")) return true;
   if (clean === "/v1/im/bindings" || clean.startsWith("/v1/im/bindings/")) return true;

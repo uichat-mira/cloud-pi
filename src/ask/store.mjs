@@ -245,6 +245,9 @@ export function assertAskRunShape(run, { expectAccountId, expectRunId } = {}) {
   if (run.cancelledBy !== null && (typeof run.cancelledBy !== "string" || !run.cancelledBy)) {
     fail("cancelledBy must be a non-empty string or null");
   }
+  if (run.model !== undefined && run.model !== null && (typeof run.model !== "string" || !run.model)) {
+    fail("model must be a non-empty string or null");
+  }
   if (!isIsoTimestamp(run.createdAt)) fail("createdAt must be an ISO timestamp");
   if (run.startedAt !== null && !isIsoTimestamp(run.startedAt)) {
     fail("startedAt must be an ISO timestamp or null");
@@ -275,7 +278,7 @@ function byteLength(text) {
   return Buffer.byteLength(text, "utf8");
 }
 
-function buildRunRecord({ accountId, runId, createdAt }) {
+function buildRunRecord({ accountId, runId, createdAt, model = null }) {
   return {
     runId,
     accountId,
@@ -283,6 +286,7 @@ function buildRunRecord({ accountId, runId, createdAt }) {
     answer: null,
     finishReason: null,
     usage: null,
+    model: typeof model === "string" && model.length > 0 ? model : null,
     lastEventSeq: 0,
     detachedAt: null,
     cancelledBy: null,
@@ -747,7 +751,7 @@ export function createAskStore({
       await rm(safeJoin(dir, ASK_ARTIFACT.EVENTS), { force: true }); // NOSONAR path-traversal: accountId/runId are validated single path segments; safeJoin() asserts the ask-root prefix
 
       const createdAt = nowIso();
-      const record = buildRunRecord({ accountId, runId, createdAt });
+      const record = buildRunRecord({ accountId, runId, createdAt, model: input?.model });
       assertAskRunShape(record, { expectAccountId: accountId, expectRunId: runId });
       await atomicWriteFile(
         safeJoin(dir, ASK_ARTIFACT.RUN),
