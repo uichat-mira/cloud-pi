@@ -389,6 +389,27 @@ function authorizedPath(method, raw) {
     if (
       parts.length === 5 &&
       parts[2] === "bindings" &&
+      parts[3] === "feishu" &&
+      parts[4] === "qr" &&
+      method === "POST" &&
+      !u.search
+    ) {
+      return "/v1/im/bindings/feishu/qr";
+    }
+    if (
+      parts.length === 6 &&
+      parts[2] === "bindings" &&
+      parts[3] === "feishu" &&
+      parts[4] === "qr" &&
+      method === "GET" &&
+      !u.search &&
+      /^[a-f0-9]{24,64}$/.test(parts[5] ?? "")
+    ) {
+      return "/v1/im/bindings/feishu/qr/" + parts[5];
+    }
+    if (
+      parts.length === 5 &&
+      parts[2] === "bindings" &&
       parts[3] === "qr" &&
       parts[4] === "poll" &&
       method === "POST" &&

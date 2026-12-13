@@ -28,6 +28,7 @@ import { readFile, readdir, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { isValidAccountId } from "../ask/store.mjs";
 import { atomicWriteFile } from "../fs/atomic.mjs";
+import { createFeishuRegistrationManager } from "./feishu-registration.mjs";
 
 export const IM_PLATFORMS = Object.freeze(["feishu", "qq", "wechat"]);
 
@@ -55,16 +56,18 @@ const MAX_QR_TTL_MS = 30 * 60_000;
 const EXTERNAL_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,200}$/;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,200}$/;
 const TASK_ID_PATTERN = /^[A-Za-z0-9._:@=+-]{1,512}$/;
+const FEISHU_APP_ID_PATTERN = /^cli_[A-Za-z0-9]+$/;
 const CREDENTIAL_FILE_MODE = 0o600;
 
 const QR_SESSION_STATUSES = Object.freeze(["pending", "scanned", "success", "expired", "failed"]);
 const TERMINAL_QR_STATUSES = new Set(["success", "expired", "failed"]);
 
 export class ImBindingError extends Error {
-  constructor(code, message) {
+  constructor(code, message, summary = null) {
     super(message);
     this.name = "ImBindingError";
     this.code = code;
+    this.summary = summary;
   }
 }
 
@@ -78,6 +81,10 @@ export function isQrImPlatform(platform) {
 
 export function isValidBindToken(token) {
   return typeof token === "string" && TOKEN_PATTERN.test(token);
+}
+
+export function isValidFeishuAppId(appId) {
+  return typeof appId === "string" && FEISHU_APP_ID_PATTERN.test(appId);
 }
 
 function isValidExternalUserId(value) {
@@ -265,10 +272,14 @@ export function createImBindingService({
   now = () => new Date(),
   tokenTtlMs,
   qrTtlMs,
+  feishuRegistrationTtlMs,
   publicOrigin,
   feishuAppId,
   octopClient = null,
   octopLifecycle = null,
+  feishuRegistration = null,
+  feishuRegisterApp = null,
+  onFeishuActivated = null,
   logger = {},
 } = {}) {
   const clock = typeof now === "function" ? now : () => new Date(now);
@@ -276,10 +287,11 @@ export function createImBindingService({
   const ttlMs = resolveTokenTtl(tokenTtlMs ?? env?.[IM_TOKEN_ENV]);
   const qrTtl = resolveQrTtl(qrTtlMs ?? env?.CLOUD_AGENT_IM_QR_TTL_MS);
   const origin = typeof publicOrigin === "string" && publicOrigin.trim() ? publicOrigin.trim() : null;
-  const appId = typeof feishuAppId === "string" && feishuAppId.trim() ? feishuAppId.trim() : null;
+  const envAppId = typeof feishuAppId === "string" && feishuAppId.trim() ? feishuAppId.trim() : null;
   const sidecar = octopClient;
   const lifecycle = octopLifecycle;
   const locks = new Map();
+  const configuredAppId = isValidFeishuAppId(envAppId) ? envAppId : null;
 
   function nowMs() {
     const value = clock();
@@ -320,7 +332,7 @@ export function createImBindingService({
     return safeJoin(root, "qr", accountId, `${platform}.json`);
   }
 
-  function appLink() {
+  function appLink(appId = configuredAppId) {
     return appId ? `https://applink.feishu.cn/client/bot/open?appId=${encodeURIComponent(appId)}` : null;
   }
 
@@ -365,6 +377,7 @@ export function createImBindingService({
       expiresAt: session.expiresAt,
       scannedAt: session.scannedAt ?? null,
       ...(session.error ? { error: session.error } : {}),
+      ...(session.errorSummary ? { errorSummary: session.errorSummary } : {}),
     };
   }
 
@@ -611,6 +624,72 @@ export function createImBindingService({
     });
   }
 
+  /**
+   * Persist the credentials produced by a successful Feishu QR registration and
+   * activate the account binding in one step. Called by the registration
+   * manager's `onCompleted`; the binding store stays the only writer of binding
+   * records.
+   */
+  async function completeFeishuRegistration({ accountId, appId, appSecret, externalUserId } = {}) {
+    assertAccountId(accountId);
+    if (!isValidFeishuAppId(appId)) {
+      throw new ImBindingError("invalid_credentials", "the Feishu registration did not include a valid app id");
+    }
+    const secret = text(appSecret);
+    if (!secret || /\s/.test(secret)) {
+      throw new ImBindingError("invalid_credentials", "the Feishu registration did not include a valid app secret");
+    }
+    assertExternalUserId(externalUserId);
+    return await withLock("platform:feishu", async () => {
+      const existing = await readIndex("feishu", externalUserId);
+      if (existing && existing.accountId !== accountId) {
+        throw new ImBindingError("identity_already_bound", "this Feishu identity is already bound to another account");
+      }
+      const accountBinding = await readBindingRecord(accountId, "feishu");
+      const boundAt = clock().toISOString();
+      await writeCredentials(accountId, "feishu", { kind: "feishu", appId, secret });
+      try {
+        const binding = bindingRecord({
+          accountId,
+          platform: "feishu",
+          externalUserId,
+          boundAt: accountBinding?.boundAt ?? boundAt,
+          lastActiveAt: boundAt,
+          conversationId: accountBinding?.conversationId,
+        });
+        await writeActiveBinding({
+          accountId,
+          platform: "feishu",
+          externalUserId,
+          binding,
+          previousExternalUserId: accountBinding?.externalUserId,
+        });
+        logger.info?.("im: Feishu QR binding created");
+        return { ok: true, binding: viewOf(binding) };
+      } catch (error) {
+        await removeCredentials(accountId, "feishu").catch(() => {});
+        throw error;
+      }
+    });
+  }
+
+  async function readFeishuAppId(accountId) {
+    const credentials = await readJson(credentialsPath(accountId, "feishu"));
+    const stored = credentials && typeof credentials === "object" ? text(credentials.appId) : "";
+    return isValidFeishuAppId(stored) ? stored : null;
+  }
+
+  async function feishuCapability(accountId) {
+    const storedAppId = await readFeishuAppId(accountId);
+    const appId = configuredAppId ?? storedAppId;
+    return {
+      configured: Boolean(appId),
+      appIdMasked: appId ? `${appId.slice(0, 8)}…` : null,
+      registrationAvailable: Boolean(registrar && typeof registrar.start === "function"),
+      requiredEnv: appId ? [] : ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
+    };
+  }
+
   async function hasAnyQrBinding() {
     let accounts;
     try {
@@ -660,7 +739,10 @@ export function createImBindingService({
     assertAccountId(accountId);
     assertQrPlatform(platform);
     if (!sidecar) {
-      throw new ImBindingError("sidecar_unavailable", "the octop-gateway sidecar is not configured");
+      throw new ImBindingError(
+        "sidecar_not_configured",
+        "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)",
+      );
     }
     return await withLock(`qr:${accountId}:${platform}`, async () => {
       const existing = await readBinding(accountId, platform);
@@ -672,7 +754,10 @@ export function createImBindingService({
         try {
           await lifecycle.ensureRunning();
         } catch {
-          throw new ImBindingError("sidecar_unavailable", "the octop-gateway sidecar could not be started");
+          throw new ImBindingError(
+            "sidecar_unreachable",
+            "the octop-gateway sidecar could not be started; deploy deploy/octop-gateway and check OCTOP_BRIDGE_*",
+          );
         }
       }
 
@@ -681,7 +766,11 @@ export function createImBindingService({
         result = await sidecar.fetchQrCode(platform);
       } catch (error) {
         await maybeStopSidecar();
-        throw new ImBindingError(sidecarErrorCode(error), "the octop-gateway sidecar could not create a QR code");
+        throw new ImBindingError(
+          sidecarErrorCode(error),
+          "the octop-gateway sidecar could not create a QR code",
+          error?.summary ?? null,
+        );
       }
       const taskId = text(result?.taskId ?? result?.task_id);
       const qrcodeUrl = text(result?.qrcodeUrl ?? result?.qrcode_url);
@@ -705,6 +794,7 @@ export function createImBindingService({
         scannedAt: null,
         bindingId: null,
         error: null,
+        errorSummary: null,
       };
       await atomicWriteFile(qrSessionPath(accountId, platform), `${JSON.stringify(session)}\n`, {
         mode: CREDENTIAL_FILE_MODE,
@@ -726,7 +816,10 @@ export function createImBindingService({
     assertQrPlatform(platform);
     if (!isValidTaskId(taskId)) throw new ImBindingError("invalid_task", "a valid QR task id is required");
     if (!sidecar) {
-      throw new ImBindingError("sidecar_unavailable", "the octop-gateway sidecar is not configured");
+      throw new ImBindingError(
+        "sidecar_not_configured",
+        "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)",
+      );
     }
     return await withLock(`qr:${accountId}:${platform}`, async () => {
       const session = await readJson(qrSessionPath(accountId, platform));
@@ -753,17 +846,24 @@ export function createImBindingService({
       try {
         result = await sidecar.pollQr(platform, taskId);
       } catch (error) {
-        // A transient transport failure must leave the QR usable; it must not
-        // fabricate success or permanently expire a scannable code.
-        if (sidecarErrorCode(error) === "sidecar_unavailable") {
-          throw new ImBindingError("sidecar_unavailable", "the octop-gateway sidecar is unreachable");
+        // Distinguish a broken sidecar from a scannable code with a transient
+        // error. Connection-level failures must surface as their own code so the
+        // Web page can tell "not configured" from "unreachable".
+        const code = sidecarErrorCode(error);
+        if (code === "sidecar_unreachable" || code === "sidecar_not_configured" || code === "sidecar_rejected") {
+          throw new ImBindingError(code, "the octop-gateway sidecar is unavailable", error?.summary ?? null);
         }
-        return qrView(await finishQrSession(session, accountId, platform, { error: sidecarErrorCode(error) }));
+        return qrView(
+          await finishQrSession(session, accountId, platform, {
+            error: code,
+            errorSummary: error?.summary ?? null,
+          }),
+        );
       }
 
       const status = text(result?.status).toLowerCase();
       if (status === "pending") {
-        const next = await finishQrSession(session, accountId, platform, { error: null });
+        const next = await finishQrSession(session, accountId, platform, { error: null, errorSummary: null });
         return qrView(next);
       }
       if (status === "scanned") {
@@ -771,6 +871,7 @@ export function createImBindingService({
           status: "scanned",
           scannedAt: session.scannedAt ?? clock().toISOString(),
           error: null,
+          errorSummary: null,
         });
         return qrView(next);
       }
@@ -784,6 +885,7 @@ export function createImBindingService({
           await finishQrSession(session, accountId, platform, {
             status: "failed",
             error: text(result?.error) || "qr_failed",
+            errorSummary: text(result?.errorSummary) || null,
           }),
         );
         await maybeStopSidecar();
@@ -890,11 +992,86 @@ export function createImBindingService({
     });
   }
 
+  const registrar =
+    feishuRegistration ??
+    createFeishuRegistrationManager({
+      now: clock,
+      ttlMs: feishuRegistrationTtlMs ?? env?.CLOUD_AGENT_IM_FEISHU_REG_TTL_MS,
+      registerApp: typeof feishuRegisterApp === "function" ? feishuRegisterApp : undefined,
+      logger,
+      onCompleted: async ({ accountId, clientId, clientSecret, openId }) => {
+        const result = await completeFeishuRegistration({
+          accountId,
+          appId: clientId,
+          appSecret: clientSecret,
+          externalUserId: openId,
+        });
+        if (typeof onFeishuActivated === "function") {
+          // The binding is already durable; a channel activation failure must be
+          // reported, not used to roll back a successful app registration.
+          try {
+            await onFeishuActivated({
+              accountId,
+              appId: clientId,
+              appSecret: clientSecret,
+              binding: result.binding,
+            });
+          } catch {
+            logger.warn?.("im: feishu channel activation failed");
+          }
+        }
+        return result;
+      },
+    });
+
+  /**
+   * Start a Feishu QR app registration. When the account already has a binding,
+   * re-scanning updates that app instead of creating a second one.
+   */
+  async function startFeishuQr({ accountId, appId } = {}) {
+    assertAccountId(accountId);
+    if (!registrar || typeof registrar.start !== "function") {
+      throw new ImBindingError("feishu_registration_unavailable", "Feishu QR registration is not available");
+    }
+    const requested = text(appId);
+    if (requested && !isValidFeishuAppId(requested)) {
+      throw new ImBindingError("invalid_app_id", "appId must be a Feishu app id starting with cli_");
+    }
+    const binding = await readBindingRecord(accountId, "feishu");
+    const targetAppId =
+      requested ||
+      (binding ? (await readFeishuAppId(accountId)) || configuredAppId : null);
+    if (targetAppId && !isValidFeishuAppId(targetAppId)) {
+      throw new ImBindingError("invalid_app_id", "the stored Feishu app id is invalid");
+    }
+    try {
+      return await registrar.start({ accountId, appId: targetAppId });
+    } catch (error) {
+      if (error?.code === "registration_in_progress") {
+        throw new ImBindingError("registration_in_progress", "a Feishu registration is already in progress");
+      }
+      throw error;
+    }
+  }
+
+  async function getFeishuQr({ accountId, registrationId } = {}) {
+    assertAccountId(accountId);
+    if (!registrar || typeof registrar.get !== "function") {
+      throw new ImBindingError("feishu_registration_unavailable", "Feishu QR registration is not available");
+    }
+    const view = registrar.get({ accountId, id: registrationId });
+    if (!view) throw new ImBindingError("qr_not_found", "this registration is not available");
+    return view;
+  }
+
   async function unbind({ accountId, platform = "feishu" } = {}) {
     assertAccountId(accountId);
     assertPlatform(platform);
     return await withLock(`platform:${platform}`, async () => {
       const binding = await readBindingRecord(accountId, platform);
+      if (platform === "feishu" && typeof registrar?.cancelAccount === "function") {
+        registrar.cancelAccount(accountId);
+      }
       await revokeActiveToken(accountId, platform);
       await rm(qrSessionPath(accountId, platform), { force: true });
       await rm(credentialsPath(accountId, platform), { force: true });
@@ -933,6 +1110,8 @@ export function createImBindingService({
       supported: [...IM_PLATFORMS],
       deferred: [...DEFERRED_IM_PLATFORMS],
       qrPlatforms: [...QR_IM_PLATFORMS],
+      sidecar: sidecar ? { configured: true } : { configured: false },
+      feishu: await feishuCapability(accountId),
       bindingPage: origin ? `${origin}/im` : null,
       feishuAppLink: appLink(),
     };
@@ -946,6 +1125,9 @@ export function createImBindingService({
     bindFromInbound,
     startQrBind,
     pollQrBind,
+    startFeishuQr,
+    getFeishuQr,
+    completeFeishuRegistration,
     resolveInbound,
     touchInbound,
     markBindingInvalid,
@@ -963,6 +1145,16 @@ export function createImBindingService({
 
 function sidecarErrorCode(error) {
   const code = typeof error?.code === "string" ? error.code : "";
-  if (code === "sidecar_unavailable" || code === "sidecar_timeout") return code;
-  return "sidecar_error";
+  switch (code) {
+    case "sidecar_not_configured":
+    case "sidecar_unreachable":
+    case "sidecar_rejected":
+    case "invalid_response":
+      return code;
+    case "sidecar_timeout":
+    case "sidecar_unavailable":
+      return "sidecar_unreachable";
+    default:
+      return "sidecar_error";
+  }
 }

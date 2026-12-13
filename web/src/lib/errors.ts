@@ -230,6 +230,136 @@ export function describeNetworkError(): ErrorInfo {
   );
 }
 
+export interface ImBindingErrorOptions {
+  hint?: string;
+  summary?: string;
+}
+
+function withSummary(detail: string, options: ImBindingErrorOptions): string {
+  return options.summary && !detail.includes(options.summary) ? `${detail}（平台返回：${options.summary}）` : detail;
+}
+
+/**
+ * Map an IM binding error code to copy that distinguishes "not configured"
+ * from "configured but unreachable" and from an upstream platform rejection.
+ * The Web page must never collapse these into a generic "服务暂时不可用".
+ */
+export function describeImBindingError(code: string, options: ImBindingErrorOptions = {}): ErrorInfo {
+  switch (code) {
+    case "sidecar_not_configured":
+      return info(
+        code,
+        "invalid",
+        "扫码服务未配置",
+        options.hint ?? "服务端尚未配置 octop-gateway sidecar，QQ 与微信无法生成二维码。",
+        "需要部署 deploy/octop-gateway 并配置 CLOUD_AGENT_OCTOP_URL / CLOUD_AGENT_OCTOP_SECRET。",
+        false,
+      );
+    case "sidecar_unreachable":
+      return info(
+        code,
+        "transient",
+        "扫码服务无法连接",
+        withSummary(options.hint ?? "octop-gateway 已配置，但当前无法连接。", options),
+        "请确认 sidecar 正在运行后重试。",
+        true,
+      );
+    case "sidecar_rejected":
+      return info(
+        code,
+        "transient",
+        "扫码服务拒绝了请求",
+        withSummary(options.hint ?? "octop-gateway 拒绝了本次请求。", options),
+        "请检查 sidecar 与本服务的共享密钥是否一致，然后重试。",
+        true,
+      );
+    case "invalid_credentials":
+      return info(
+        code,
+        "invalid",
+        "扫码结果缺少凭证",
+        withSummary(options.hint ?? "平台没有返回可用的机器人凭证。", options),
+        "请重新扫码。",
+        false,
+      );
+    case "qr_failed":
+    case "sidecar_error":
+    case "invalid_response":
+      return info(
+        code,
+        "transient",
+        "扫码流程未完成",
+        withSummary(options.hint ?? "sidecar 未能完成本次扫码请求。", options),
+        "请重新生成二维码后再试。",
+        true,
+      );
+    case "feishu_registration_unavailable":
+      return info(
+        code,
+        "invalid",
+        "飞书扫码注册不可用",
+        options.hint ?? "服务端未启用飞书扫码注册能力。",
+        "请让管理员检查服务端版本与飞书 SDK 配置。",
+        false,
+      );
+    case "registration_in_progress":
+      return info(
+        code,
+        "conflict",
+        "已有飞书扫码进行中",
+        options.hint ?? "同一账号同时只允许一个飞书扫码注册。",
+        "请完成当前扫码，或等待其过期后重新生成。",
+        false,
+      );
+    case "invalid_app_id":
+      return info(
+        code,
+        "invalid",
+        "飞书应用 ID 无效",
+        options.hint ?? "appId 必须以 cli_ 开头。",
+        "请清除后重新扫码创建应用。",
+        false,
+      );
+    case "identity_already_bound":
+      return info(
+        code,
+        "conflict",
+        "该 IM 账号已绑定其他 Mira 账号",
+        options.hint ?? "同一个 IM 身份不能被两个 Mira 账号同时占用。",
+        "请先在原账号解绑后再试。",
+        false,
+      );
+    case "missing_identity":
+    case "missing_user_openid":
+      return info(
+        code,
+        "invalid",
+        "平台未返回用户标识",
+        options.hint ?? "扫码结果缺少可路由的用户身份。",
+        "请重新扫码；若持续失败请检查应用权限。",
+        true,
+      );
+    case "channel_start_failed":
+      return info(
+        code,
+        "transient",
+        "机器人通道启动失败",
+        options.hint ?? "平台凭证已获取，但机器人长连接启动失败。",
+        "请重新扫码或稍后重试。",
+        true,
+      );
+    default:
+      return info(
+        code,
+        "unknown",
+        "IM 绑定失败",
+        withSummary("绑定请求未能完成。", options),
+        "请刷新后重试。",
+        true,
+      );
+  }
+}
+
 /** Memory deletion uses 404 to hide existence, so its copy must not imply retry. */
 export function describeMemoryDeleteFailure(status: number, code?: string | null): ErrorInfo {
   if (status === 404) {

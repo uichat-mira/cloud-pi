@@ -1,0 +1,130 @@
+# IM 绑定（飞书 / QQ / 微信 iLink）
+
+Status: 实现已落在 `feat/*` 分支。**真实飞书扫码、真实 QQ / 微信扫码与私聊往返在当前
+Worker 环境未验证**；离线 fixture 只证明状态机、持久化、错误码与 UI 分支，不证明真实
+平台授权或生产部署。
+
+本文覆盖 AGT-136 之后的绑定交互。历史背景见
+[AGT-133 octop-gateway](agt-133-octop-gateway.md)。
+
+## 绑定方式一览
+
+| 平台 | 主路径 | 兜底 | 前置条件 |
+| --- | --- | --- | --- |
+| 飞书 | 飞书 App 扫码创建/授权应用（官方 SDK `registerApp`） | 一次性 `/bind <token>` 绑定码 | 无预置应用凭证；扫码结果即为 `cli_*` 应用凭证 |
+| QQ | 官方扫码机器人 | 无 | 已部署 `deploy/octop-gateway` sidecar |
+| 微信 (iLink) | 官方 iLink 扫码 | 无 | 已部署 `deploy/octop-gateway` sidecar |
+
+QQ / 微信的二维码由 sidecar 调官方扫码接口生成，凭证是扫码产物，不需要预先申请机器人
+资质。飞书同样通过官方 SDK 扫码创建应用，不需要用户先去开放平台手工建应用。
+
+## Web 接口
+
+所有接口都要求已登录的 Mira 会话；写操作还需要精确的 `Origin`（和 CSRF cookie 存在时
+的 double-submit token）。绑定按 Cloud Auth 账号隔离。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| `GET` | `/v1/im/bindings` | 三平台绑定状态、sidecar / 飞书能力 |
+| `POST` | `/v1/im/bindings/feishu/qr` | 启动飞书扫码注册，返回 `registrationId` 与二维码 URL |
+| `GET` | `/v1/im/bindings/feishu/qr/{registrationId}` | 轮询飞书注册状态与剩余有效期 |
+| `POST` | `/v1/im/bindings/qr` | 启动 QQ / 微信扫码任务 |
+| `POST` | `/v1/im/bindings/qr/poll` | 轮询 QQ / 微信扫码任务 |
+| `POST` | `/v1/im/bindings/token` | 生成飞书一次性绑定码（兜底，非默认路径） |
+| `DELETE` | `/v1/im/bindings/{platform}` | 解绑，立即停止入站路由 |
+
+### 飞书扫码状态
+
+`pending → qr_ready → polling → success`，任一步可进入 `expired` / `failed`。
+
+- `qr_ready` / 轮询响应携带 `qrcodeUrl`（前端渲染为二维码，不经过第三方图片服务）。
+- SDK 返回 `slow_down` 时，状态视图带有 `pollIntervalMs`，Web 端按该间隔退避轮询。
+- 同一账号同时只允许一个进行中的注册（`registration_in_progress`）。
+- 默认 `createOnly`，避免误绑或覆盖已有应用的 webhook 配置；当账号已有绑定或显式传入
+  `appId` 时，重新扫码走“更新该应用配置”。
+- 成功后服务端把 `client_id` / `client_secret` 写入
+  `im/credentials/<account>/feishu.json`（`0600`），绑定记录写入
+  `im/bindings/<account>/feishu.json`，并启动飞书 WebSocket 长连接（无需公网回调）。
+  若当前进程启动通道失败，绑定与凭证仍保留并记录失败日志；重新扫码或重启/预配置可恢复。
+- 扫码结果缺少扫描用户 `open_id` 时视为失败，避免持久化无法路由的凭证。
+
+当前进程只运行一个飞书应用通道。一个账号扫码创建应用后会替换本进程的通道配置；多个
+账号各自创建独立应用（多应用/多 WebSocket）属于后续范围。进程重启后如需自动恢复飞书
+通道，目前仍需通过 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 预配置；扫码创建凭证的启动
+时自动加载不在本卡范围。
+
+### QQ / 微信扫码状态
+
+`pending → scanned → success`，任一步可进入 `expired` / `failed`。二维码与轮询由
+sidecar 完成；成功后的机器人凭证写入 `im/credentials/<account>/<platform>.json`
+（`0600`）。
+
+## 错误码
+
+错误响应形如：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "busy",
+    "message": "...",
+    "imCode": "sidecar_not_configured",
+    "hint": "可操作提示",
+    "summary": "已脱敏的平台摘要（可选）"
+  }
+}
+```
+
+前端按 `imCode` 展示不同文案，**不得**再统一显示「服务暂时不可用，请稍后重试」。
+
+| `imCode` | 含义 | 页面行为 |
+| --- | --- | --- |
+| `sidecar_not_configured` | 未配置 `CLOUD_AGENT_OCTOP_URL` / `CLOUD_AGENT_OCTOP_SECRET`，或未部署 sidecar | 显示「扫码服务未配置」与所需配置项，禁止出码 |
+| `sidecar_unreachable` | 已配置但连接失败 / 超时 / 启动失败 | 显示「扫码服务无法连接」，可重试 |
+| `sidecar_rejected` | sidecar 拒绝请求（共享密钥不一致等） | 显示「扫码服务拒绝了请求」，提示检查密钥 |
+| `invalid_credentials` | 平台扫码结果缺少可用凭证 | 提示重新扫码 |
+| `qr_failed` / `sidecar_error` / `invalid_response` | sidecar 未能完成扫码 | 提示重新生成二维码 |
+| `registration_in_progress` | 同一账号已有飞书扫码注册 | 提示完成或等待过期 |
+| `feishu_registration_unavailable` | 服务端未启用飞书扫码注册能力 | 显示「飞书扫码注册不可用」 |
+| `identity_already_bound` | 该 IM 身份已绑定其他 Mira 账号 | 提示先在原账号解绑 |
+
+错误响应不包含密钥、内部地址或堆栈；平台错误摘要会移除 URL、loopback 地址和长
+token 形态的字符串。
+
+## 配置项（仅名称）
+
+Node / Agent：
+
+```sh
+CLOUD_AGENT_OCTOP_URL=http://127.0.0.1:8795          # 未设置 = QQ/微信不可用
+CLOUD_AGENT_OCTOP_SECRET=<>=16 字符，与 sidecar 共享>
+CLOUD_AGENT_OCTOP_UNIT=cloud-pi-octop-gateway        # 可选
+CLOUD_AGENT_OCTOP_WAKE_FILE=/var/lib/cloud-pi/state/im/octop-sidecar.wake
+CLOUD_AGENT_IM_QR_TTL_MS=600000                      # 可选
+CLOUD_AGENT_IM_FEISHU_REG_TTL_MS=600000              # 可选，飞书注册任务上限
+```
+
+飞书可选预配置（扫码会覆盖/创建并持久化）：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`。
+已配置时卡片显示脱敏后的应用 ID，并允许重新扫码更新。
+
+Sidecar：见 [AGT-133 文档的配置段](agt-133-octop-gateway.md#配置)。
+
+## 持久化布局
+
+```text
+<STATE_DIR>/im/
+  bindings/<accountId>/<platform>.json      active binding record
+  index/<platform>/<sha256(externalId)>.json inbound reverse lookup
+  tokens/<sha256(token)>.json              one-time Feishu token (0600 binding path)
+  tokens/active/<accountId>/<platform>.json
+  credentials/<accountId>/<platform>.json  bot credentials (0600)
+  qr/<accountId>/<platform>.json           QQ/WeChat QR session metadata (no secrets)
+```
+
+## 验证状态
+
+- 离线测试：`tests/agt-136-im-binding-qr.test.mjs` 覆盖飞书注册状态机、单账号单任务、
+  过期、身份冲突、`0600` 凭证持久化、一次性绑定码兜底、三种 sidecar 错误码与错误脱敏。
+- 真实飞书扫码：**未验证**（当前环境没有真实飞书应用所有者账号）。
+- 真实 QQ / 微信扫码与私聊往返：**未验证**（当前 Worker 环境未连接生产 sidecar）。

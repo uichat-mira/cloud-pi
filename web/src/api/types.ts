@@ -174,6 +174,13 @@ export interface ImBindingsView {
   supported: string[];
   deferred: string[];
   qrPlatforms: string[];
+  sidecar?: { configured: boolean };
+  feishu?: {
+    configured: boolean;
+    appIdMasked: string | null;
+    registrationAvailable: boolean;
+    requiredEnv: string[];
+  };
   bindingPage: string | null;
   feishuAppLink: string | null;
 }
@@ -191,7 +198,22 @@ export interface ImQrBindView {
   expiresAt: string;
   scannedAt: string | null;
   error?: string;
+  errorSummary?: string;
   binding?: ImBindingView | null;
+}
+
+export type ImFeishuQrStatus = "pending" | "qr_ready" | "polling" | "success" | "expired" | "failed";
+
+export interface ImFeishuQrView {
+  platform: "feishu";
+  registrationId: string;
+  status: ImFeishuQrStatus;
+  qrcodeUrl: string | null;
+  expiresAt: string;
+  createdAt: string;
+  remainingMs: number;
+  pollIntervalMs?: number;
+  error?: string;
 }
 
 export interface ImBindTokenView {

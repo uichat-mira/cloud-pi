@@ -12,7 +12,7 @@ unbind) is extended with two QR platforms:
 
 | Platform id | Label | Binding transport |
 | --- | --- | --- |
-| `feishu` | 飞书 | Existing one-time `/bind <token>` command (unchanged) |
+| `feishu` | 飞书 | QR app registration via the official SDK; one-time `/bind <token>` remains as fallback (see [im-binding.md](im-binding.md)) |
 | `qq` | QQ | Python `octop-gateway` sidecar QR login |
 | `wechat` | 微信(iLink) | Python `octop-gateway` sidecar QR login (`weixin` kind) |
 

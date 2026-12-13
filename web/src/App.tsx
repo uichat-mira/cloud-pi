@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { createApiClient, HttpError } from "./api/client";
 import type {
   AdminModelInfo,
@@ -9,6 +10,7 @@ import type {
   ConversationSummary,
   ImBindingsView,
   ImBindTokenView,
+  ImFeishuQrView,
   ImQrBindView,
   MemoryEntry,
   ModelCreateInput,
@@ -34,6 +36,7 @@ import {
   upsertConversation,
 } from "./lib/conversations";
 import {
+  describeImBindingError,
   describeMemoryDeleteFailure,
   describeNetworkError,
   describeSseError,
@@ -64,6 +67,15 @@ const QR_STATUS_TEXT: Record<ImQrBindView["status"], string> = {
   success: "绑定成功",
   expired: "二维码已过期，请重新生成",
   failed: "绑定失败，请重新生成",
+};
+
+const FEISHU_QR_STATUS_TEXT: Record<ImFeishuQrView["status"], string> = {
+  pending: "正在创建飞书应用二维码…",
+  qr_ready: "等待扫码",
+  polling: "已扫码，请在飞书确认",
+  success: "飞书应用已创建并绑定",
+  expired: "二维码已过期，请重新生成",
+  failed: "飞书扫码注册失败，请重新生成",
 };
 
 interface ActiveTurnView {
@@ -255,6 +267,42 @@ function relativeTime(iso: string): string {
   return formatter.format(Math.round(deltaHours / 24), "day");
 }
 
+function Countdown({ expiresAt, active }: { expiresAt: string; active: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  const remaining = Date.parse(expiresAt) - now;
+  if (!Number.isFinite(remaining)) return null;
+  if (remaining <= 0) return <span>已过期</span>;
+  const total = Math.floor(remaining / 1_000);
+  const minutes = String(Math.floor(total / 60)).padStart(2, "0");
+  const seconds = String(total % 60).padStart(2, "0");
+  return (
+    <span>
+      剩余 {minutes}:{seconds}
+    </span>
+  );
+}
+
+function qrFailureText(error?: string, summary?: string): string {
+  const known: Record<string, string> = {
+    identity_already_bound: "该 IM 账号已绑定其他 Mira 账号，请先在原账号解绑。",
+    missing_user_openid: "平台没有返回用户标识，请重新扫码。",
+    missing_identity: "平台没有返回用户标识，请重新扫码。",
+    channel_start_failed: "机器人通道启动失败，请重新扫码。",
+    qr_failed: "平台未能完成扫码，请重新生成二维码。",
+    invalid_credentials: "平台返回的凭证不完整，请重新扫码。",
+    invalid_response: "扫码服务返回了无法识别的结果，请重试。",
+    sidecar_unreachable: "扫码服务当前无法连接。",
+    sidecar_rejected: "扫码服务拒绝了请求。",
+  };
+  const base = known[error ?? ""] ?? "扫码绑定失败，请重新生成二维码。";
+  return summary ? `${base}（平台返回：${summary}）` : base;
+}
+
 function ErrorNotice({ info, onRetry }: { info: ErrorInfo; onRetry?: () => void }) {
   return (
     <div className={`notice notice-${info.kind}`} role="alert">
@@ -348,6 +396,7 @@ export default function App() {
   const [imBindings, setImBindings] = useState<ImBindingsView | null>(null);
   const [imToken, setImToken] = useState<ImBindTokenView | null>(null);
   const [imQr, setImQr] = useState<Partial<Record<"qq" | "wechat", ImQrBindView>>>({});
+  const [imFeishuQr, setImFeishuQr] = useState<ImFeishuQrView | null>(null);
   const [imLoading, setImLoading] = useState(false);
   const [imBusy, setImBusy] = useState(false);
   const [imError, setImError] = useState<ErrorInfo | null>(null);
@@ -725,6 +774,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, view, imQr]);
 
+  useEffect(() => {
+    if (session !== "ready" || view !== "im") return undefined;
+    if (
+      !imFeishuQr ||
+      (imFeishuQr.status !== "pending" && imFeishuQr.status !== "qr_ready" && imFeishuQr.status !== "polling")
+    ) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      void pollFeishuQr();
+    }, Math.max(2_000, imFeishuQr.pollIntervalMs ?? 0));
+    return () => window.clearInterval(timer);
+    // Polling depends on the current registration; the API client is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, view, imFeishuQr]);
+
   async function loadMoreConversations() {
     if (!nextCursor || listLoading) return;
     setListLoading(true);
@@ -817,6 +882,58 @@ export default function App() {
     }
   }
 
+  async function startFeishuQr() {
+    if (imBusy) return;
+    setImBusy(true);
+    setImError(null);
+    setImNotice(null);
+    try {
+      const qr = await api.startImFeishuQr();
+      if (!mountedRef.current) return;
+      setImFeishuQr(qr);
+      if (qr.status === "success") {
+        setImNotice("飞书应用已创建并绑定。");
+        await loadImBindings();
+      } else if (qr.status === "failed") {
+        setImError(describeImBindingError(qr.error ?? "qr_failed", { hint: "飞书扫码注册失败，请重新生成二维码。" }));
+      } else {
+        setImNotice("请使用飞书 App 扫码创建并授权机器人应用。");
+      }
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setImBusy(false);
+    }
+  }
+
+  async function pollFeishuQr() {
+    const current = imFeishuQr;
+    if (!current || (current.status !== "pending" && current.status !== "qr_ready" && current.status !== "polling")) {
+      return;
+    }
+    try {
+      const qr = await api.getImFeishuQr(current.registrationId);
+      if (!mountedRef.current) return;
+      setImFeishuQr(qr);
+      if (qr.status === "success") {
+        setImNotice("飞书应用已创建并绑定。");
+        await loadImBindings();
+      } else if (qr.status === "failed") {
+        setImError(describeImBindingError(qr.error ?? "qr_failed", { hint: "飞书扫码注册失败，请重新生成二维码。" }));
+      }
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    }
+  }
+
   async function startImQr(platform: "qq" | "wechat") {
     if (imBusy) return;
     setImBusy(true);
@@ -869,6 +986,7 @@ export default function App() {
       await api.deleteImBinding(platform);
       if (!mountedRef.current) return;
       setImToken(null);
+      if (platform === "feishu") setImFeishuQr(null);
       if (platform === "qq" || platform === "wechat") {
         setImQr((current) => ({ ...current, [platform]: undefined }));
       }
@@ -1541,6 +1659,8 @@ export default function App() {
     const qr = imQr[platform];
     const bound = binding?.status === "bound";
     const invalid = binding?.status === "invalid";
+    const sidecarConfigured = imBindings?.sidecar?.configured !== false;
+    const active = qr?.status === "pending" || qr?.status === "scanned";
     return (
       <div className="memory-card" key={platform}>
         <div className="memory-footer">
@@ -1551,15 +1671,50 @@ export default function App() {
             </p>
           </div>
           <span className={bound ? "binding-status is-bound" : "binding-status"}>
-            {bound ? "已绑定" : invalid ? "需重新扫码" : "未绑定"}
+            {bound ? "已绑定" : !sidecarConfigured ? "未配置" : invalid ? "需重新扫码" : "未绑定"}
           </span>
         </div>
+
+        {!sidecarConfigured ? (
+          <p className="muted small">
+            服务端尚未部署 octop-gateway sidecar，暂时无法生成 {title} 二维码。需要设置
+            <code> CLOUD_AGENT_OCTOP_URL</code> / <code>CLOUD_AGENT_OCTOP_SECRET</code> 并部署
+            <code> deploy/octop-gateway</code>。
+          </p>
+        ) : null}
 
         {bound ? (
           <div className="memory-meta muted small">
             <span>绑定于 {binding?.boundAt ? relativeTime(binding.boundAt) : "未知"}</span>
             <span>最近活跃 {binding?.lastActiveAt ? relativeTime(binding.lastActiveAt) : "暂无"}</span>
             {binding?.externalUserIdMasked ? <span>IM 用户 {binding.externalUserIdMasked}</span> : null}
+          </div>
+        ) : null}
+
+        {qr && !bound ? (
+          <div className="im-token">
+            <p className="muted small">
+              {QR_STATUS_TEXT[qr.status]}
+              {active ? (
+                <>
+                  {" · "}
+                  <Countdown expiresAt={qr.expiresAt} active={active} />
+                </>
+              ) : null}
+            </p>
+            {qr.qrcodeImageUrl ? (
+              <img className="im-qr" src={qr.qrcodeImageUrl} alt={`${title} 绑定二维码`} />
+            ) : null}
+            {qr.qrcodeUrl ? (
+              <a className="primary small button" href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
+                打开 {title} 二维码页面
+              </a>
+            ) : null}
+            {qr.status === "failed" ? (
+              <p className="notice notice-transient small" role="alert">
+                {qrFailureText(qr.error, qr.errorSummary)}
+              </p>
+            ) : null}
           </div>
         ) : null}
 
@@ -1578,32 +1733,148 @@ export default function App() {
               type="button"
               className="primary small"
               onClick={() => void startImQr(platform)}
-              disabled={imBusy}
+              disabled={imBusy || !sidecarConfigured}
             >
               {imBusy ? "正在请求…" : qr ? "重新生成二维码" : "生成二维码"}
             </button>
           )}
           {invalid ? <span className="muted small">原凭据已失效，请重新扫码。</span> : null}
         </div>
+      </div>
+    );
+  }
+
+  function renderFeishuCard() {
+    const binding = feishuBinding;
+    const capability = imBindings?.feishu;
+    const qr = imFeishuQr;
+    const bound = binding?.status === "bound";
+    const invalid = binding?.status === "invalid";
+    const configured = capability?.configured ?? false;
+    const registrationAvailable = capability?.registrationAvailable ?? true;
+    const active = qr?.status === "pending" || qr?.status === "qr_ready" || qr?.status === "polling";
+    const requiredEnv = capability?.requiredEnv ?? ["FEISHU_APP_ID", "FEISHU_APP_SECRET"];
+    return (
+      <div className="memory-card">
+        <div className="memory-footer">
+          <div>
+            <strong>飞书</strong>
+            <p className="muted small">
+              使用飞书 App 扫码创建并授权机器人应用，凭证由扫码直接产生；通道使用 WebSocket 长连接，不需要公网回调地址。绑定后由你发起私聊才会得到回答。
+            </p>
+          </div>
+          <span className={bound ? "binding-status is-bound" : "binding-status"}>
+            {bound ? "已绑定" : !registrationAvailable ? "未配置" : invalid ? "需重新扫码" : configured ? "已配置" : "未配置"}
+          </span>
+        </div>
+
+        {!configured && !registrationAvailable ? (
+          <p className="muted small">
+            飞书应用未配置，且服务端未启用扫码注册。请设置
+            {requiredEnv.map((name) => (
+              <code key={name}> {name}</code>
+            ))}
+            后重启服务。
+          </p>
+        ) : null}
+        {!configured && registrationAvailable ? (
+          <p className="muted small">
+            尚未配置飞书应用；扫码认证后将自动创建。也可预先设置
+            {requiredEnv.map((name) => (
+              <code key={name}> {name}</code>
+            ))}
+            。
+          </p>
+        ) : null}
+        {configured && capability?.appIdMasked ? (
+          <p className="muted small">当前应用：{capability.appIdMasked}（重新扫码可更新配置）</p>
+        ) : null}
+
+        {bound ? (
+          <div className="memory-meta muted small">
+            <span>绑定于 {binding?.boundAt ? relativeTime(binding.boundAt) : "未知"}</span>
+            <span>最近活跃 {binding?.lastActiveAt ? relativeTime(binding.lastActiveAt) : "暂无"}</span>
+            {binding?.externalUserIdMasked ? <span>飞书用户 {binding.externalUserIdMasked}</span> : null}
+          </div>
+        ) : null}
 
         {qr && !bound ? (
           <div className="im-token">
             <p className="muted small">
-              {QR_STATUS_TEXT[qr.status]}
-              {qr.status === "pending" || qr.status === "scanned"
-                ? `（${relativeTime(qr.expiresAt)} 过期）`
-                : ""}
+              {FEISHU_QR_STATUS_TEXT[qr.status]}
+              {active && qr.qrcodeUrl ? (
+                <>
+                  {" · "}
+                  <Countdown expiresAt={qr.expiresAt} active={active} />
+                </>
+              ) : null}
             </p>
-            {qr.qrcodeImageUrl ? (
-              <img className="im-qr" src={qr.qrcodeImageUrl} alt={`${title} 绑定二维码`} />
+            {qr.qrcodeUrl && active ? (
+              <div className="im-qr-wrap">
+                <QRCodeSVG value={qr.qrcodeUrl} size={180} level="M" marginSize={2} title="飞书绑定二维码" />
+              </div>
             ) : null}
-            {qr.qrcodeUrl ? (
-              <a className="primary small button" href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
-                打开 {title} 二维码页面
-              </a>
+            {qr.status === "failed" || qr.status === "expired" ? (
+              <p className="notice notice-transient small" role="alert">
+                {qrFailureText(qr.error, undefined)}
+              </p>
             ) : null}
-            {qr.error ? <p className="muted small">状态码：{qr.error}</p> : null}
           </div>
+        ) : null}
+
+        <div className="memory-footer">
+          {bound ? (
+            <button
+              type="button"
+              className="danger small"
+              onClick={() => void unbindImPlatform("feishu")}
+              disabled={imBusy}
+            >
+              解绑飞书
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary small"
+              onClick={() => void startFeishuQr()}
+              disabled={imBusy || !registrationAvailable}
+            >
+              {imBusy ? "正在生成…" : qr && active ? "重新生成二维码" : "生成飞书二维码"}
+            </button>
+          )}
+          {invalid ? <span className="muted small">原凭据已失效，请重新扫码。</span> : null}
+        </div>
+
+        {!bound ? (
+          <details className="im-fallback">
+            <summary>扫码失败？使用绑定码兜底</summary>
+            <div className="memory-footer">
+              <button
+                type="button"
+                className="secondary small"
+                onClick={() => void generateImBindToken()}
+                disabled={imBusy}
+              >
+                {imToken ? "重新生成绑定码" : "生成绑定码"}
+              </button>
+            </div>
+            {imToken ? (
+              <div className="im-token">
+                <p className="muted small">绑定码（{relativeTime(imToken.expiresAt)} 过期）</p>
+                <code className="im-code">{imToken.command}</code>
+                <ol className="im-steps">
+                  {imToken.instructions.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ol>
+                {imToken.appLink ? (
+                  <a className="primary small button" href={imToken.appLink} target="_blank" rel="noreferrer">
+                    打开飞书机器人
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+          </details>
         ) : null}
       </div>
     );
@@ -1709,7 +1980,7 @@ export default function App() {
               <div>
                 <h2>IM 绑定</h2>
                 <p className="muted small">
-                  绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书使用一次性绑定码；QQ 与微信(iLink) 使用扫码授权，二维码由独立 sidecar 生成。
+                  绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书、QQ 与微信(iLink) 都使用扫码绑定；飞书应用由扫码直接创建，QQ/微信二维码由独立 sidecar 生成。绑定码仅作为飞书扫码失败时的兜底。
                 </p>
               </div>
               <button
@@ -1732,76 +2003,7 @@ export default function App() {
 
             {imBindings ? (
               <>
-              <div className="memory-card">
-                <div className="memory-footer">
-                  <div>
-                    <strong>飞书</strong>
-                    <p className="muted small">
-                      绑定码一次性、短时有效；解绑立即生效。未绑定的飞书私聊只会收到绑定引导。
-                    </p>
-                  </div>
-                  <span className={feishuBinding?.status === "bound" ? "binding-status is-bound" : "binding-status"}>
-                    {feishuBinding?.status === "bound" ? "已绑定" : "未绑定"}
-                  </span>
-                </div>
-
-                {feishuBinding?.status === "bound" ? (
-                  <div className="memory-meta muted small">
-                    <span>绑定于 {feishuBinding.boundAt ? relativeTime(feishuBinding.boundAt) : "未知"}</span>
-                    <span>最近活跃 {feishuBinding.lastActiveAt ? relativeTime(feishuBinding.lastActiveAt) : "暂无"}</span>
-                    {feishuBinding.externalUserIdMasked ? <span>飞书用户 {feishuBinding.externalUserIdMasked}</span> : null}
-                  </div>
-                ) : null}
-
-                <div className="memory-footer">
-                  {feishuBinding?.status === "bound" ? (
-                    <button
-                      type="button"
-                      className="danger small"
-                      onClick={() => void unbindImPlatform("feishu")}
-                      disabled={imBusy}
-                    >
-                      解绑飞书
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="primary small"
-                      onClick={() => void generateImBindToken()}
-                      disabled={imBusy}
-                    >
-                      {imBusy ? "正在生成…" : "生成绑定码"}
-                    </button>
-                  )}
-                  {imToken && feishuBinding?.status !== "bound" ? (
-                    <button
-                      type="button"
-                      className="secondary small"
-                      onClick={() => void generateImBindToken()}
-                      disabled={imBusy}
-                    >
-                      重新生成
-                    </button>
-                  ) : null}
-                </div>
-
-                {imToken && feishuBinding?.status !== "bound" ? (
-                  <div className="im-token">
-                    <p className="muted small">绑定码（{relativeTime(imToken.expiresAt)} 过期）</p>
-                    <code className="im-code">{imToken.command}</code>
-                    <ol className="im-steps">
-                      {imToken.instructions.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ol>
-                    {imToken.appLink ? (
-                      <a className="primary small button" href={imToken.appLink} target="_blank" rel="noreferrer">
-                        打开飞书机器人
-                      </a>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+              {renderFeishuCard()}
               {renderQrCard("qq", "QQ")}
               {renderQrCard("wechat", "微信(iLink)")}
               </>

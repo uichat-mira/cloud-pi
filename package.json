@@ -15,6 +15,7 @@
     "test": "node --test --test-timeout=60000 \"tests/**/*.test.mjs\"",
     "test:agent": "node --test \"tests/agt-027-*.test.mjs\"",
     "test:feishu": "node --test \"tests/agt-029-*.test.mjs\"",
+    "test:im-binding": "node --test \"tests/agt-129-*.test.mjs\" \"tests/agt-136-*.test.mjs\"",
     "test:live": "node scripts/run-live-tests.mjs",
     "test:p0": "node --test tests/p0-pi-mcp.test.mjs",
     "channel:feishu": "node --env-file-if-exists=.env src/channels/feishu/server.mjs",

@@ -424,24 +424,41 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     log({ level: "info", event: "cloud_agent_phase", phase: next });
   }
 
+  async function startFeishuChannel(channelEnv, { reason = "configured" } = {}) {
+    // A re-scan can replace the previous app credentials, so stop the old
+    // WebSocket before opening the new one. The binding itself is already
+    // durable; a channel failure is reported to the caller.
+    if (channels[CHANNEL.FEISHU]) {
+      try {
+        await channels[CHANNEL.FEISHU].stop();
+      } catch {
+        // Best effort; the new channel still uses the new credentials.
+      }
+      delete channels[CHANNEL.FEISHU];
+      feishuSender = null;
+    }
+    const service = await collaborators.startFeishu({
+      env: channelEnv,
+      log,
+      chatRuns,
+      generateRunId: collaborators.generateRunId,
+      imBindings,
+      conversation,
+      ask: askService,
+      publicOrigin: present(channelEnv.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
+    });
+    channels[CHANNEL.FEISHU] = service;
+    // Delivery sends through the channel's own client: no second WebSocket and
+    // no second credential source.
+    feishuSender = (request) => service.transport.send(request);
+    log({ level: "info", event: "cloud_agent_channel_started", channel: CHANNEL.FEISHU, reason, ...service.summary });
+    return service;
+  }
+
   async function startChannels() {
     const enabled = appConfig.channels.enabled;
     if (enabled.includes(CHANNEL.FEISHU)) {
-      const service = await collaborators.startFeishu({
-        env,
-        log,
-        chatRuns,
-        generateRunId: collaborators.generateRunId,
-        imBindings,
-        conversation,
-        ask: askService,
-        publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
-      });
-      channels.feishu = service;
-      // Delivery sends through the channel's own client: no second WebSocket and
-      // no second credential source.
-      feishuSender = (request) => service.transport.send(request);
-      log({ level: "info", event: "cloud_agent_channel_started", channel: CHANNEL.FEISHU, ...service.summary });
+      await startFeishuChannel(env);
     }
     if (enabled.includes(CHANNEL.WECOM)) {
       channels.wecom = await collaborators.startWecom({
@@ -654,6 +671,16 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         feishuAppId: present(env.FEISHU_APP_ID) || undefined,
         octopClient,
         octopLifecycle,
+        // A successful Feishu QR registration produces real app credentials.
+        // Persist them (in the binding store) and open the WebSocket channel for
+        // this process without requiring a restart or a public callback URL.
+        onFeishuActivated: async ({ appId, appSecret }) => {
+          await startFeishuChannel({
+            ...env,
+            FEISHU_APP_ID: appId,
+            FEISHU_APP_SECRET: appSecret,
+          }, { reason: "qr_registration" });
+        },
         logger: { info: () => {}, warn: () => {} },
       });
       const conversationAuthConfig = collaborators.loadConversationAuthConfig(env, {
