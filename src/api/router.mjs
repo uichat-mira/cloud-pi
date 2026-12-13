@@ -212,6 +212,18 @@ const ROUTES = [
     run: (c, { body, headers }) => c.createImBindToken(body, { headers }),
   },
   {
+    name: "im.bindings.qr.start",
+    method: "POST",
+    pattern: ["v1", "im", "bindings", "qr"],
+    run: (c, { body, headers }) => c.startImQrBinding(body, { headers }),
+  },
+  {
+    name: "im.bindings.qr.poll",
+    method: "POST",
+    pattern: ["v1", "im", "bindings", "qr", "poll"],
+    run: (c, { body, headers }) => c.pollImQrBinding(body, { headers }),
+  },
+  {
     name: "im.bindings.delete",
     method: "DELETE",
     pattern: ["v1", "im", "bindings", ":platform"],

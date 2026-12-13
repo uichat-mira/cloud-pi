@@ -13,6 +13,8 @@
  * fallback model answer, and the IM side never supplies the account id.
  */
 
+import { bindingMessageRecord as messageRecord, createBindingTurnRunner } from "./binding-turn.mjs";
+
 export const BIND_COMMANDS = Object.freeze(["/bind", "/绑定"]);
 
 export const BIND_REPLIES = Object.freeze({
@@ -26,8 +28,6 @@ export const BIND_REPLIES = Object.freeze({
 
 const GUIDANCE_BASE =
   "你还没有绑定 Mira Cloud 账号。请在 Web 版「IM 绑定」页面登录后生成一次性绑定码，然后在本私聊发送：/bind <绑定码>。绑定后即可在这里与你的云 Pi 对话。";
-
-const TERMINAL = new Set(["done", "error", "cancelled"]);
 
 /**
  * Parse only an explicit bind command. Ordinary prose containing "/bind" is
@@ -44,34 +44,6 @@ export function parseBindCommand(text) {
     return { isBind: true, token: rest.trim() };
   }
   return { isBind: false, token: "" };
-}
-
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
-  });
-}
-
-function messageRecord(text, { code } = {}) {
-  return {
-    status: "succeeded",
-    text,
-    runId: null,
-    ...(code ? { error: { code } } : {}),
-  };
-}
-
-function abortedRecord() {
-  return { status: "cancelled", text: "", error: { code: "cancelled" }, runId: null };
 }
 
 /**
@@ -103,78 +75,17 @@ export function createFeishuBindingRunner({
     return GUIDANCE_BASE.replace("请在 Web 版「IM 绑定」页面", `请打开 ${origin}/im 登录后`);
   })();
 
-  async function ensureConversation(accountId, binding) {
-    if (typeof binding.conversationId === "string" && binding.conversationId) {
-      try {
-        const existing = await conversation.getConversation(binding.conversationId, { accountId });
-        if (existing?.conversationId) return existing.conversationId;
-      } catch {
-        // A conversation deleted from the Web client is recreated below.
-      }
-    }
-    const created = await conversation.createConversation({ title: "飞书对话" }, { accountId });
-    return created.conversationId;
-  }
-
-  async function awaitTerminal(runId, accountId, signal) {
-    const deadline = now() + timeoutMs;
-    for (;;) {
-      const run = await ask.get(runId, { accountId });
-      if (run && TERMINAL.has(run.status)) return { run, timedOut: false };
-      if (signal?.aborted) return { run, timedOut: false, aborted: true };
-      if (now() >= deadline) return { run, timedOut: true };
-      await sleep(pollIntervalMs, signal);
-    }
-  }
-
-  async function runAccountTurn({ accountId, binding, text, signal }) {
-    const conversationId = await ensureConversation(accountId, binding);
-    const created = await conversation.appendMessage(conversationId, { content: text }, { accountId });
-    let outcome;
-    try {
-      outcome = await awaitTerminal(created.runId, accountId, signal);
-    } catch (error) {
-      log({ level: "warn", event: "feishu_im_turn_wait_failed", code: String(error?.code ?? error?.name ?? "error") });
-      return { status: "failed", text: "", runId: created.runId, conversationId, error: { code: "run_unavailable" } };
-    }
-
-    if (outcome.aborted || outcome.timedOut) {
-      try {
-        await ask.cancel(created.runId, { accountId });
-      } catch {
-        // The run may already be terminal.
-      }
-    }
-    if (outcome.aborted) return { ...abortedRecord(), runId: created.runId, conversationId };
-    if (outcome.timedOut) {
-      return {
-        status: "timeout",
-        text: "",
-        runId: created.runId,
-        conversationId,
-        error: { code: "timeout" },
-      };
-    }
-
-    const run = outcome.run ?? {};
-    const status = run.status === "done" ? "succeeded" : run.status === "cancelled" ? "cancelled" : "failed";
-    try {
-      await bindings.touchInbound({
-        platform: "feishu",
-        externalUserId: binding.externalUserId,
-        conversationId,
-      });
-    } catch (error) {
-      log({ level: "warn", event: "feishu_im_touch_failed", code: String(error?.code ?? error?.name ?? "error") });
-    }
-    return {
-      status,
-      text: typeof run.answer === "string" ? run.answer : "",
-      runId: created.runId,
-      conversationId,
-      ...(status === "failed" ? { error: { code: "run_failed" } } : {}),
-    };
-  }
+  const { runAccountTurn } = createBindingTurnRunner({
+    bindings,
+    conversation,
+    ask,
+    conversationTitle: "飞书对话",
+    eventPrefix: "feishu",
+    pollIntervalMs,
+    timeoutMs,
+    now,
+    log,
+  });
 
   return {
     guidance,

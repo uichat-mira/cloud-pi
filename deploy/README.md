@@ -232,3 +232,18 @@ grep -i content-encoding /tmp/ask-headers.txt && echo "FAIL: compressed" || echo
 
 `docker ps`/container health or a single 200 is **not** evidence for the SSE,
 first-paint or rollback criteria.
+
+## QQ / WeChat (iLink) octop-gateway sidecar (AGT-133)
+
+QQ and WeChat binding run in a **separate Python 3.12 process**, not inside the
+Cloud Pi container. It listens only on `127.0.0.1:8795`; Cloud Pi talks to it
+with a shared local secret and receives inbound messages on a separate
+authenticated loopback bridge (`127.0.0.1:8794`). Leaving
+`CLOUD_AGENT_OCTOP_URL` unset keeps the sidecar disabled and leaves Feishu
+behavior unchanged.
+
+Install, loopback evidence, restart recovery, rollback and the currently
+**unverified live** QQ/WeChat items are documented in
+[`docs/engineering/agt-133-octop-gateway.md`](../docs/engineering/agt-133-octop-gateway.md).
+Never proxy ports `8794`/`8795` from Caddy and never put bot secrets in this
+repository or in an Issue.

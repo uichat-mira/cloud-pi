@@ -17,15 +17,19 @@ import { dirname, join } from "node:path";
 /**
  * Atomically replace `filePath` with `data` (string or Buffer).
  *
+ * `mode` is applied to the temporary inode before the rename, so a caller that
+ * persists credentials can request `0o600` regardless of the process umask.
+ *
  * @param {string} filePath
  * @param {string|Buffer} data
+ * @param {{ mode?: number }} [options]
  */
-export async function atomicWriteFile(filePath, data) {
+export async function atomicWriteFile(filePath, data, { mode } = {}) {
   const directory = dirname(filePath);
   await mkdir(directory, { recursive: true });
   const tmpPath = join(directory, `.${randomBytes(6).toString("hex")}.tmp`);
   try {
-    await writeFile(tmpPath, data, "utf8");
+    await writeFile(tmpPath, data, mode === undefined ? "utf8" : { encoding: "utf8", mode });
     await rename(tmpPath, filePath);
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => {});
