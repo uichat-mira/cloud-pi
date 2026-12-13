@@ -10,6 +10,7 @@
  * that port's `runAgent(spec)` shape into the Ask service's `run()` shape. It
  * does not register providers, read credentials or assemble a second session.
  */
+import { buildAskSystemPrompt } from "./prompt.mjs";
 
 /** Map an Agent Runtime port result onto the Ask runtime result contract. */
 export function mapAskRuntimeResult(record) {
@@ -58,7 +59,7 @@ export function createAskRuntimeAdapter({
       const hasTools = tools.length > 0;
       const maxTurns = hasTools ? maxTurnsWithTools : maxTurnsPlain;
       const result = await runtimePort.runAgent({
-        systemPrompt: "",
+        systemPrompt: buildAskSystemPrompt({ tools }),
         prompt,
         customTools: tools,
         // The runtime has no native turn counter; each tool call consumes a
