@@ -41,10 +41,11 @@ export const ASK_STATUS = Object.freeze({
   CANCELLED: "cancelled",
 });
 
-/** Terminal event types from the frozen `cloud.pi.ask.v1` protocol. */
+/** Event types from the `cloud.pi.ask.v2` protocol (v1 plus `tool`). */
 export const ASK_EVENT = Object.freeze({
   META: "meta",
   DELTA: "delta",
+  TOOL: "tool",
   DONE: "done",
   ERROR: "error",
 });

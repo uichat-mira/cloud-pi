@@ -8,6 +8,7 @@ import type {
   ImBindTokenView,
   ImQrBindView,
   MemoryEntry,
+  ToolStepView,
   TurnPhase,
 } from "./api/types";
 import { MarkdownContent } from "./components/Markdown";
@@ -59,6 +60,7 @@ interface ActiveTurnView {
   phase: TurnPhase | "reconnecting" | "cancelling";
   error: ErrorInfo | null;
   meta: AskEventMeta | null;
+  tools: ToolStepView[];
   lastSeq: number;
 }
 
@@ -86,6 +88,48 @@ function phaseLabel(phase: ActiveTurnView["phase"]): string {
   if (phase === "cancelled") return "已取消";
   if (phase === "error") return "生成失败";
   return "已完成";
+}
+
+const TOOL_START_LABELS: Record<string, string> = {
+  research_web_search: "正在搜索…",
+  research_read_page: "正在打开页面…",
+  memory_write: "正在记录记忆…",
+};
+
+const TOOL_NAME_LABELS: Record<string, string> = {
+  research_web_search: "搜索网页",
+  research_read_page: "打开页面",
+  memory_write: "记录记忆",
+};
+
+function toolStepLabel(step: ToolStepView): string {
+  if (step.cancelled) return step.summary ?? "已取消";
+  if (step.summary) return step.summary;
+  if (step.phase === "started") return TOOL_START_LABELS[step.name] ?? `正在使用 ${step.name}…`;
+  if (step.ok === false) return `${TOOL_NAME_LABELS[step.name] ?? step.name}失败`;
+  return TOOL_NAME_LABELS[step.name] ?? step.name;
+}
+
+function ToolSteps({ steps }: { steps: ToolStepView[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ul className="tool-steps" aria-label="检索步骤">
+      {steps.map((step) => (
+        <li
+          key={step.key}
+          className={`tool-step tool-step-${step.phase}${step.cancelled ? " tool-step-cancelled" : ""}`}
+        >
+          <span className="tool-step-marker" aria-hidden="true">
+            {step.phase === "started" ? "…" : step.cancelled || step.ok === false ? "!" : "✓"}
+          </span>
+          <span className="tool-step-label">{toolStepLabel(step)}</span>
+          {typeof step.durationMs === "number" && step.durationMs > 0 ? (
+            <span className="tool-step-duration">{(step.durationMs / 1_000).toFixed(1)}s</span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function relativeTime(iso: string): string {
@@ -174,6 +218,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [activeTurn, setActiveTurn] = useState<ActiveTurnView | null>(null);
+  const [lastTurnTools, setLastTurnTools] = useState<{ runId: string; tools: ToolStepView[] } | null>(null);
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -231,6 +276,7 @@ export default function App() {
       phase: snapshot.phase,
       error: null,
       meta: snapshot.meta,
+      tools: snapshot.tools,
       lastSeq: snapshot.lastSeq,
       ...override,
     };
@@ -592,6 +638,12 @@ export default function App() {
   ): Promise<void> {
     if (activeRef.current !== turn) return;
     cancelFlush();
+    const snapshot = turn.assembler.snapshot();
+    if (snapshot.tools.length > 0) {
+      // Keep the completed step list attached to its persisted message so the
+      // finished state does not silently lose what the turn did.
+      setLastTurnTools({ runId: turn.runId, tools: snapshot.tools });
+    }
     setActiveTurn(activeView(turn, { text, phase, error: failure || (phase === "error" ? describeNetworkError() : null) }));
     await refreshAfterTerminal(turn);
   }
@@ -1463,6 +1515,9 @@ export default function App() {
                         </span>
                       ) : null}
                     </div>
+                    {message.role === "assistant" && lastTurnTools?.runId === message.runId ? (
+                      <ToolSteps steps={lastTurnTools.tools} />
+                    ) : null}
                     <div className="message-content">
                       {message.role === "assistant" ? (
                         message.content ? (
@@ -1492,6 +1547,7 @@ export default function App() {
                         Pi
                         <span className={`status status-${activeTurn.phase}`}>{phaseLabel(activeTurn.phase)}</span>
                       </div>
+                      <ToolSteps steps={activeTurn.tools} />
                       {activeTurn.text ? (
                         <div className="message-content">
                           <MarkdownContent source={activeTurn.text} />

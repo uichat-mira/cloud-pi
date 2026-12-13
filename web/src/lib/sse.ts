@@ -3,6 +3,7 @@ import type {
   AskEvent,
   AskEventMeta,
   AskUsage,
+  ToolStepView,
   TurnPhase,
   TurnSnapshot,
 } from "../api/types";
@@ -18,7 +19,7 @@ export interface SseParser {
   flush(): SseFrame[];
 }
 
-const KNOWN_EVENTS = new Set(["meta", "delta", "done", "error"]);
+const KNOWN_EVENTS = new Set(["meta", "delta", "tool", "done", "error"]);
 
 function parseBlock(block: string): SseFrame | null {
   let id: string | null = null;
@@ -106,8 +107,9 @@ function projectUsage(value: unknown): AskUsage | null {
 }
 
 /**
- * Decode one frame into the `cloud.pi.ask.v1` event set. Unknown event types and
- * malformed payloads return `null`; the caller ignores them instead of crashing.
+ * Decode one frame into the `cloud.pi.ask.v2` event set (v1 plus the additive
+ * `tool` event). Unknown event types and malformed payloads return `null`; the
+ * caller ignores them instead of crashing.
  */
 export function decodeAskEvent(frame: SseFrame): AskEvent | null {
   if (frame.event === null || !KNOWN_EVENTS.has(frame.event)) return null;
@@ -132,6 +134,24 @@ export function decodeAskEvent(frame: SseFrame): AskEvent | null {
   if (frame.event === "delta") {
     if (typeof payload.text !== "string") return null;
     return { type: "delta", seq, text: payload.text };
+  }
+
+  if (frame.event === "tool") {
+    if (payload.phase !== "started" && payload.phase !== "finished") return null;
+    if (typeof payload.name !== "string" || payload.name.length === 0) return null;
+    return {
+      type: "tool",
+      seq,
+      phase: payload.phase,
+      name: payload.name,
+      summary: typeof payload.summary === "string" ? payload.summary : null,
+      durationMs:
+        typeof payload.durationMs === "number" && Number.isFinite(payload.durationMs)
+          ? payload.durationMs
+          : undefined,
+      ok: typeof payload.ok === "boolean" ? payload.ok : undefined,
+      cancelled: payload.cancelled === true,
+    };
   }
 
   if (frame.event === "done") {
@@ -188,6 +208,48 @@ export function createTurnAssembler(startSeq = 0): TurnAssembler {
   let meta: AskEventMeta | null = null;
   let error: AskErrorEvent | null = null;
   let finishReason: string | null = null;
+  const tools: ToolStepView[] = [];
+
+  function applyTool(event: Extract<AskEvent, { type: "tool" }>): void {
+    if (event.phase === "started") {
+      tools.push({
+        key: `t-${event.seq}`,
+        seq: event.seq,
+        phase: "started",
+        name: event.name,
+        summary: event.summary,
+        durationMs: null,
+        ok: null,
+        cancelled: false,
+      });
+      return;
+    }
+    let step: ToolStepView | null = null;
+    for (let index = tools.length - 1; index >= 0; index -= 1) {
+      if (tools[index].phase === "started" && tools[index].name === event.name) {
+        step = tools[index];
+        break;
+      }
+    }
+    if (!step) {
+      step = {
+        key: `t-${event.seq}`,
+        seq: event.seq,
+        phase: "finished",
+        name: event.name,
+        summary: event.summary,
+        durationMs: null,
+        ok: null,
+        cancelled: false,
+      };
+      tools.push(step);
+    }
+    step.phase = "finished";
+    if (event.summary !== null) step.summary = event.summary;
+    if (typeof event.durationMs === "number") step.durationMs = event.durationMs;
+    if (typeof event.ok === "boolean") step.ok = event.ok;
+    step.cancelled = event.cancelled === true;
+  }
 
   return {
     get lastSeq(): number {
@@ -199,6 +261,8 @@ export function createTurnAssembler(startSeq = 0): TurnAssembler {
         meta = event.meta;
       } else if (event.type === "delta") {
         text += event.text;
+      } else if (event.type === "tool") {
+        applyTool(event);
       } else if (event.type === "done") {
         finishReason = event.finishReason;
         phase = "done";
@@ -209,7 +273,15 @@ export function createTurnAssembler(startSeq = 0): TurnAssembler {
       return true;
     },
     snapshot(): TurnSnapshot {
-      return { lastSeq: sequencer.lastSeq, text, phase, meta, error, finishReason };
+      return {
+        lastSeq: sequencer.lastSeq,
+        text,
+        phase,
+        meta,
+        error,
+        finishReason,
+        tools: tools.map((step) => ({ ...step })),
+      };
     },
   };
 }
