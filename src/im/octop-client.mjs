@@ -188,6 +188,32 @@ export function createOctopClient({
     throw new OctopClientError("sidecar_not_configured", "a fetch implementation is required");
   }
 
+  /**
+   * The sidecar needs a moment to bind its loopback port after `systemctl
+   * start` (measured ~2.4s on the 2C2G host). Poll the unsigned health route
+   * before a signed request so a cold start is not reported as unreachable.
+   */
+  async function waitForReady({ waitMs = 8_000, intervalMs = 200 } = {}) {
+    const deadline = now() + waitMs;
+    let lastError = null;
+    while (now() < deadline) {
+      try {
+        const response = await fetchImpl(new URL("/v1/health", base), {
+          method: "GET",
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(Math.min(2_000, waitMs)),
+        });
+        if (response.ok) return true;
+        lastError = `sidecar_http_${response.status}`;
+      } catch (error) {
+        lastError = error?.name === "TimeoutError" ? "sidecar_timeout" : "connection_refused";
+      }
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+    logger.warn?.(`octop: sidecar warm-up timed out (${lastError ?? "unknown"})`);
+    return false;
+  }
+
   async function call(method, path, payload) {
     const body = payload === undefined ? "" : JSON.stringify(payload);
     const timestamp = String(now());
@@ -245,6 +271,8 @@ export function createOctopClient({
     async health() {
       return await call("GET", "/v1/health");
     },
+    waitForReady,
+
     async fetchQrCode(platform) {
       const kind = sidecarKind(platform);
       return normalizeQrCode(platform, await call("POST", `/v1/qr/${kind}`, {}));

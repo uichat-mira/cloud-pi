@@ -761,11 +761,20 @@ export function createImBindingService({
         }
       }
 
+      if (typeof sidecar.waitForReady === "function") {
+        const ready = await sidecar.waitForReady();
+        if (!ready) {
+          throw new ImBindingError(
+            "sidecar_unreachable",
+            "the octop-gateway sidecar did not become ready in time",
+          );
+        }
+      }
+
       let result;
       try {
         result = await sidecar.fetchQrCode(platform);
       } catch (error) {
-        await maybeStopSidecar();
         throw new ImBindingError(
           sidecarErrorCode(error),
           "the octop-gateway sidecar could not create a QR code",
@@ -775,7 +784,6 @@ export function createImBindingService({
       const taskId = text(result?.taskId ?? result?.task_id);
       const qrcodeUrl = text(result?.qrcodeUrl ?? result?.qrcode_url);
       if (!isValidTaskId(taskId) || !qrcodeUrl) {
-        await maybeStopSidecar();
         throw new ImBindingError("invalid_response", "the octop-gateway sidecar returned an invalid QR response");
       }
       const qrcodeImageUrl = text(result?.qrcodeImageUrl ?? result?.qrcode_image_url) || null;
