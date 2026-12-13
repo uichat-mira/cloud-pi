@@ -296,6 +296,7 @@ export function createManagementApi(options = {}) {
     conversation: options.conversation ?? null,
     instanceAuth: options.instanceAuth ?? null,
     imBindings: options.imBindings ?? null,
+    accountSchedules: options.accountSchedules ?? null,
     browserSession,
     publicOrigin,
   });

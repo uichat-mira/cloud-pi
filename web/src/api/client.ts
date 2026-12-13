@@ -14,6 +14,10 @@ import type {
   MemoryListPage,
   MessageListPage,
   RunView,
+  ScheduleCreateInput,
+  ScheduleListPage,
+  ScheduleResponse,
+  ScheduleRunNowResponse,
   SessionView,
 } from "./types";
 
@@ -230,6 +234,47 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     deleteMemory(memoryId: string) {
       return request<void>("DELETE", `/v1/memory/${memoryPathId(memoryId)}`);
+    },
+
+    listSchedules() {
+      return request<ScheduleListPage>("GET", "/v1/schedules");
+    },
+
+    createSchedule(input: ScheduleCreateInput) {
+      return request<ScheduleResponse>("POST", "/v1/schedules", input);
+    },
+
+    updateSchedule(scheduleId: string, patch: Partial<ScheduleCreateInput>) {
+      return request<ScheduleResponse>(
+        "PATCH",
+        `/v1/schedules/${encodeURIComponent(scheduleId)}`,
+        patch,
+      );
+    },
+
+    deleteSchedule(scheduleId: string) {
+      return request<void>("DELETE", `/v1/schedules/${encodeURIComponent(scheduleId)}`);
+    },
+
+    pauseSchedule(scheduleId: string) {
+      return request<ScheduleResponse>(
+        "POST",
+        `/v1/schedules/${encodeURIComponent(scheduleId)}/pause`,
+      );
+    },
+
+    enableSchedule(scheduleId: string) {
+      return request<ScheduleResponse>(
+        "POST",
+        `/v1/schedules/${encodeURIComponent(scheduleId)}/enable`,
+      );
+    },
+
+    runScheduleNow(scheduleId: string) {
+      return request<ScheduleRunNowResponse>(
+        "POST",
+        `/v1/schedules/${encodeURIComponent(scheduleId)}/run-now`,
+      );
     },
 
     listMessages(

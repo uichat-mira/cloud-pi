@@ -144,6 +144,12 @@ export const DELIVERY_TARGET_TYPE = Object.freeze({
   CHAT_ID: "chat_id",
   WECOM_USER: "wecom_user",
   WECOM_CHAT: "wecom_chat",
+  /**
+   * AGT-130: the account's own conversation is the default result destination.
+   * The id is a conversation id already owned by the verified account; it is
+   * validated against the conversation store before it is accepted.
+   */
+  CONVERSATION: "conversation",
 });
 
 /** The two Feishu kinds AGT-033 knows how to send to. */
@@ -156,6 +162,11 @@ export const FEISHU_DELIVERY_TARGET_TYPES = Object.freeze([
 export const WECOM_DELIVERY_TARGET_TYPES = Object.freeze([
   DELIVERY_TARGET_TYPE.WECOM_USER,
   DELIVERY_TARGET_TYPE.WECOM_CHAT,
+]);
+
+/** The account-conversation kind added by AGT-130. */
+export const CONVERSATION_DELIVERY_TARGET_TYPES = Object.freeze([
+  DELIVERY_TARGET_TYPE.CONVERSATION,
 ]);
 
 export const DELIVERY_TARGET_LIMITS = Object.freeze({
@@ -174,6 +185,8 @@ const DELIVERY_CHAT_ID = /^oc_[A-Za-z0-9_-]+$/;
 const DELIVERY_WECOM_USER = /^[A-Za-z0-9_@.-]{1,64}$/;
 /** WeCom group `chatid` is opaque base64url-ish text, not a Feishu chat id. */
 const DELIVERY_WECOM_CHAT = /^[A-Za-z0-9_+/=@.-]{1,128}$/;
+/** AGT-130 conversation id (`c-<stamp>-<6 hex>`). */
+const DELIVERY_CONVERSATION = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const DELIVERY_TARGET_KEYS = new Set(["type", "id", "label"]);
 
 const DELIVERY_ID_RULES = Object.freeze({
@@ -184,6 +197,10 @@ const DELIVERY_ID_RULES = Object.freeze({
     hint: "a WeCom userid (1-64 of [A-Za-z0-9_@.-])",
   },
   [DELIVERY_TARGET_TYPE.WECOM_CHAT]: { pattern: DELIVERY_WECOM_CHAT, hint: "a WeCom group chatid" },
+  [DELIVERY_TARGET_TYPE.CONVERSATION]: {
+    pattern: DELIVERY_CONVERSATION,
+    hint: "an owned conversation id (c-YYYYMMDDThhmmss-xxxxxx)",
+  },
 });
 
 export function isDeliveryTargetType(value) {
@@ -198,6 +215,11 @@ export function isFeishuDeliveryTargetType(value) {
 /** True for the two WeCom kinds added by W1. */
 export function isWecomDeliveryTargetType(value) {
   return WECOM_DELIVERY_TARGET_TYPES.includes(value);
+}
+
+/** True for the account-conversation kind added by AGT-130. */
+export function isConversationDeliveryTargetType(value) {
+  return CONVERSATION_DELIVERY_TARGET_TYPES.includes(value);
 }
 
 /**
@@ -278,6 +300,39 @@ export const LIMITS = Object.freeze({
   maxMissedScan: 1000,
   minTickIntervalMs: 10,
 });
+
+/**
+ * Per-account guardrails (AGT-130). These are *product* limits applied by the
+ * scheduler; they are deliberately separate from the global POC storage bound.
+ */
+export const ACCOUNT_LIMITS = Object.freeze({
+  /** One account cannot create an unbounded pile of recurring spend. */
+  maxSchedulesPerAccount: 20,
+  /** A 5-minute plan is accepted; a sub-minute firehose is not. */
+  minIntervalMs: 60_000,
+  /** Default budget injected into a research request that does not name one. */
+  maxTokensPerRun: 300_000,
+  /** Consecutive failed runs before the schedule pauses itself. */
+  autoPauseAfterFailures: 3,
+});
+
+/**
+ * An account id is one safe path-ish segment. This mirrors the Ask/Conversation
+ * store rule so an id accepted here is also usable as that account's storage
+ * segment elsewhere.
+ *
+ * @param {unknown} value
+ */
+export function isValidScheduleAccountId(value) {
+  if (typeof value !== "string") return false;
+  if (value.length === 0 || value.length > 200) return false;
+  if (value.trim() !== value) return false;
+  if (value === "." || value === "..") return false;
+  if (value.includes("..")) return false;
+  if (value.includes("/") || value.includes("\\") || value.includes("\0")) return false;
+  // eslint-disable-next-line no-control-regex
+  return !/[\u0000-\u001f\u007f]/.test(value);
+}
 
 /** Machine-readable scheduler failure classes. */
 export const SCHEDULER_ERROR = Object.freeze({

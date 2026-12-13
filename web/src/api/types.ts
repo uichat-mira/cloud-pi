@@ -222,3 +222,96 @@ export interface TurnSnapshot {
   finishReason: string | null;
   tools: ToolStepView[];
 }
+
+export type ScheduleKind = "once" | "recurring";
+export type ScheduleStatus = "active" | "paused" | "completed";
+
+export interface ScheduleRequestView {
+  topic: string;
+  goal: string;
+  timeRange: string;
+  limits: Record<string, number>;
+}
+
+export interface ScheduleTriggerView {
+  dedupeKey: string | null;
+  scheduledFor: string | null;
+  runId: string | null;
+  status: string | null;
+  researchStatus: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: { code: string; message: string; at: string | null } | null;
+}
+
+export interface ScheduleLastRunView {
+  dedupeKey: string | null;
+  scheduledFor: string | null;
+  runId: string | null;
+  status: string | null;
+  researchStatus: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: { code: string; message: string; at: string | null } | null;
+}
+
+export interface ScheduleStatsView {
+  triggers: number;
+  succeeded: number;
+  partial: number;
+  failed: number;
+  cancelled: number;
+  timeout: number;
+  interrupted: number;
+  missed: number;
+  duplicatesSkipped: number;
+}
+
+export interface ScheduleView {
+  scheduleId: string;
+  name: string;
+  kind: ScheduleKind;
+  timezone: string;
+  cron: string | null;
+  onceAt: string | null;
+  onceAtUtc: string | null;
+  request: ScheduleRequestView;
+  deliveryTargets: Array<{ type: string; id: string; label?: string }>;
+  status: ScheduleStatus;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt: string | null;
+  completedAt: string | null;
+  lastRun: ScheduleLastRunView | null;
+  stats: ScheduleStatsView;
+  failureStreak: number;
+  autoPauseReason: string | null;
+  autoPausedAt: string | null;
+  triggerCount: number;
+  recentTriggers?: ScheduleTriggerView[];
+}
+
+export interface ScheduleListPage {
+  schedules: ScheduleView[];
+  count: number;
+}
+
+export interface ScheduleResponse {
+  schedule: ScheduleView;
+}
+
+export interface ScheduleRunNowResponse {
+  scheduleId: string;
+  trigger: ScheduleTriggerView;
+  schedule: ScheduleView;
+}
+
+export interface ScheduleCreateInput {
+  name?: string;
+  kind: ScheduleKind;
+  timezone: string;
+  cron?: string;
+  at?: string;
+  request: { topic: string; goal?: string; timeRange?: string; limits?: Record<string, number> };
+}

@@ -249,6 +249,10 @@ export function createDeliveryCoordinator({
             runId,
             deliveryKey: key,
             segmentIndex: index,
+            // AGT-130: an account-conversation destination needs the verified
+            // owner of the schedule; it is trusted schedule state, never input.
+            scheduleId: input.schedule?.scheduleId ?? null,
+            accountId: input.schedule?.accountId ?? null,
           });
           const messageId = response?.messageId;
           if (typeof messageId !== "string" || messageId.length === 0) {

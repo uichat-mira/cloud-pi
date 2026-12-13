@@ -11,6 +11,7 @@
  * record (paths, transcript, environment) verbatim.
  */
 import { isValidAccountId } from "../ask/store.mjs";
+import { createAccountScheduleService } from "../scheduler/account-service.mjs";
 import { OAUTH_CSRF_COOKIE, readCookie } from "../mira/oauth.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
@@ -113,6 +114,29 @@ async function conversationAccount(headers, { instanceAuth, browserSession, publ
   throw unauthenticated("a valid Mira ID instance ticket or browser session is required");
 }
 
+/**
+ * Identity for the account-scoped schedule surface (AGT-130).
+ *
+ * A browser session (Web) and an instance ticket (native client) bind the
+ * account directly. The owner gateway's internal account header remains the
+ * fallback for the loopback owner composition, but it is never preferred over
+ * a real credential and is only reachable on loopback.
+ */
+async function scheduleAccount(headers, { instanceAuth, browserSession, publicOrigin, write }) {
+  if (isJwtBearer(headers)) {
+    return await resolveInstanceTicketAccount(headers, instanceAuth);
+  }
+  const browserAccount = await resolveBrowserAccount(headers, { browserSession, publicOrigin, write });
+  if (browserAccount) return browserAccount;
+  const headerAccount = resolveAskAccount(headers, { required: false });
+  if (headerAccount) return headerAccount;
+  // The AGT-034 direct admin composition has no account subsystem at all; keep
+  // its loopback-only behavior confined to that explicit shape. A composition
+  // that configured a ticket verifier or browser session must authenticate.
+  if (!instanceAuth && !browserSession) return "owner";
+  throw unauthenticated("a valid Mira ID instance ticket or browser session is required");
+}
+
 /** Conversation endpoints accept only a Mira ID instance ticket. */
 async function resolveInstanceTicketAccount(headers, instanceAuth) {
   if (!instanceAuth || typeof instanceAuth.authenticate !== "function") {
@@ -198,6 +222,7 @@ export function createApiController({
   instanceAuth = null,
   browserSession = null,
   imBindings = null,
+  accountSchedules = null,
   publicOrigin = "https://pi.6260381.xyz",
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
@@ -205,6 +230,11 @@ export function createApiController({
   }
   const clock = typeof now === "function" ? now : () => new Date(now);
   const researchReadOptions = { rootDir: runsDir, env };
+  const schedules = accountSchedules ?? createAccountScheduleService({
+    scheduler,
+    conversation: () => conversation,
+    now: clock,
+  });
 
   function requireAsk() {
     if (!ask) throw new ApiError(API_ERROR.BUSY, ASK_UNAVAILABLE_MESSAGE);
@@ -314,53 +344,106 @@ export function createApiController({
       };
     },
 
-    async listSchedules() {
-      const items = (await scheduler.listSchedules()).map((schedule) => toScheduleView(schedule));
+    async listSchedules({ headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: false,
+      });
+      const items = (await schedules.list(accountId)).map((schedule) => toScheduleView(schedule));
       return { schedules: items, count: items.length };
     },
 
-    async getSchedule(scheduleId) {
-      const schedule = await scheduler.getSchedule(scheduleId);
+    async getSchedule(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: false,
+      });
+      const schedule = await schedules.get(accountId, scheduleId);
       return { schedule: toScheduleView(schedule, { includeTriggers: true }) };
     },
 
-    async createSchedule(body) {
+    async createSchedule(body, { headers = {} } = {}) {
       if (!isObject(body)) {
         throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
       }
-      const schedule = await scheduler.createSchedule(body);
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
+      // A body field can never choose the owning account.
+      const input = { ...body };
+      delete input.accountId;
+      const schedule = await schedules.create(accountId, input);
       return { schedule: toScheduleView(schedule, { includeTriggers: true }) };
     },
 
-    async updateSchedule(scheduleId, body) {
+    async updateSchedule(scheduleId, body, { headers = {} } = {}) {
       if (!isObject(body)) {
         throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
       }
-      const schedule = await scheduler.updateSchedule(scheduleId, body);
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
+      const patch = { ...body };
+      delete patch.accountId;
+      const schedule = await schedules.update(accountId, scheduleId, patch);
       return { schedule: toScheduleView(schedule, { includeTriggers: true }) };
     },
 
-    async deleteSchedule(scheduleId) {
-      const result = await scheduler.deleteSchedule(scheduleId);
+    async deleteSchedule(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
+      const result = await schedules.delete(accountId, scheduleId);
       return { scheduleId: result.scheduleId, deleted: result.deleted === true };
     },
 
-    async pause(scheduleId) {
-      const schedule = await scheduler.pause(scheduleId);
+    async pause(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
+      const schedule = await schedules.pause(accountId, scheduleId);
       return { schedule: toScheduleView(schedule, { includeTriggers: true }) };
     },
 
-    async enable(scheduleId) {
-      const schedule = await scheduler.enable(scheduleId);
+    async enable(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
+      const schedule = await schedules.enable(accountId, scheduleId);
       return { schedule: toScheduleView(schedule, { includeTriggers: true }) };
     },
 
-    async runNow(scheduleId) {
+    async runNow(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
       // The Scheduler owns the trigger/lease. Its promise resolves when the
       // triggered run reaches a terminal state, so the console receives the
       // real outcome (runId/status) instead of an optimistic "accepted".
-      const trigger = await scheduler.runNow(scheduleId);
-      const schedule = await scheduler.getSchedule(scheduleId);
+      const trigger = await schedules.runNow(accountId, scheduleId);
+      const schedule = await schedules.get(accountId, scheduleId);
       return {
         scheduleId,
         trigger: toTriggerView(trigger),
@@ -368,10 +451,16 @@ export function createApiController({
       };
     },
 
-    async cancel(scheduleId) {
+    async cancel(scheduleId, { headers = {} } = {}) {
+      const accountId = await scheduleAccount(headers, {
+        instanceAuth,
+        browserSession,
+        publicOrigin,
+        write: true,
+      });
       // Existence first: `cancel` only knows about live controllers.
-      await scheduler.getSchedule(scheduleId);
-      const cancelled = scheduler.cancel(scheduleId, "cancelled via local management API");
+      await schedules.get(accountId, scheduleId);
+      const cancelled = schedules.cancel(accountId, scheduleId, "cancelled via local management API");
       if (!cancelled) {
         throw new ApiError(API_ERROR.CONFLICT, `schedule ${scheduleId} has no active run to cancel`);
       }

@@ -62,4 +62,5 @@ export {
 export { buildDeliveryMessage, segmentUuid, splitBounded } from "./format.mjs";
 export { assertDeliveryRecordShape, createDeliveryStore } from "./store.mjs";
 export { createDeliveryCoordinator } from "./coordinator.mjs";
+export { createConversationDeliverySender } from "./conversation-sender.mjs";
 export { createDeliveringScheduler } from "./scheduler.mjs";

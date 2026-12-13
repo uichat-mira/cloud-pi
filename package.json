@@ -21,6 +21,7 @@
     "feishu:live": "node --env-file-if-exists=.env scripts/feishu-live-poc.mjs",
     "research": "node scripts/research.mjs",
     "test:scheduler": "node --test tests/scheduler-t1.test.mjs tests/scheduler-t2.test.mjs tests/scheduler-t3.test.mjs",
+    "test:account-schedules": "node --test \"tests/agt-130-*.test.mjs\"",
     "test:api": "node --test \"tests/agt-034-*.test.mjs\"",
     "test:ask": "node --test \"tests/agt-103-*.test.mjs\"",
     "test:conversation": "node --test \"tests/agt-117-*.test.mjs\"",

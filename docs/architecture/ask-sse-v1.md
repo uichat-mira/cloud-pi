@@ -173,7 +173,7 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 - 存储布局：`<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>/{run.json,events.jsonl}`。
 - `runId` 必须匹配 `^r-[0-9]{8}T[0-9]{6}-[a-z0-9]{6}$` 并做规范化路径校验（防穿越）。
 - 越权语义：他人 run → **404 `NOT_FOUND`**（不用 403，避免泄漏存在性）。
-- 管理面 `/v1/schedules*`、`/v1/runs*` 保持 owner-only，不随本契约开放。
+- 管理面 `/v1/runs*` 保持 owner-only；`/v1/schedules*` 自 AGT-130 起按帐号隔离开放（`accountId` 来自已验证会话/实例票，跨帐号一律 `404`），结果默认投递到该帐号自己的会话。
 
 ---
 

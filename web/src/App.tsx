@@ -12,6 +12,7 @@ import type {
   TurnPhase,
 } from "./api/types";
 import { MarkdownContent } from "./components/Markdown";
+import { Schedules } from "./components/Schedules";
 import { backoffDelay, sleep } from "./lib/backoff";
 import {
   mergeConversationPage,
@@ -43,7 +44,7 @@ import {
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
-type AppView = "chat" | "memory" | "im";
+type AppView = "chat" | "memory" | "im" | "schedules";
 
 const QR_STATUS_TEXT: Record<ImQrBindView["status"], string> = {
   pending: "等待扫码",
@@ -1140,6 +1141,13 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={view === "schedules" ? "primary small" : "secondary small"}
+            onClick={() => setView("schedules")}
+          >
+            定时任务
+          </button>
+          <button
+            type="button"
             className={view === "im" ? "primary small" : "secondary small"}
             onClick={openImView}
           >
@@ -1151,7 +1159,9 @@ export default function App() {
         </div>
       </header>
 
-      {view === "im" ? (
+      {view === "schedules" ? (
+        <Schedules api={api} />
+      ) : view === "im" ? (
         <div className="workspace memory-workspace">
           <section className="memory" aria-label="IM 绑定">
             <div className="memory-header">

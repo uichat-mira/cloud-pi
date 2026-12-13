@@ -32,6 +32,7 @@ import { createAttachmentStore } from "./conversation/attachments.mjs";
 import { createConversationStore } from "./conversation/store.mjs";
 import { createMemoryStore } from "./memory/store.mjs";
 import { createDeliveringScheduler } from "./delivery/scheduler.mjs";
+import { createConversationDeliverySender } from "./delivery/conversation-sender.mjs";
 import { createWecomDeliverySender } from "./delivery/wecom-sender.mjs";
 import { DELIVERY_ERROR, DeliveryError } from "./delivery/contracts.mjs";
 import { resolveRunsRoot } from "./research/run-store.mjs";
@@ -45,6 +46,7 @@ import { createOctopClient } from "./im/octop-client.mjs";
 import { createOctopLifecycle } from "./im/octop-lifecycle.mjs";
 import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
 import { createModelRegistry } from "./models/registry.mjs";
+import { createAccountScheduleService } from "./scheduler/account-service.mjs";
 import { WORKSPACE_DEFAULTS, createWorkspaceStore } from "./workspace/store.mjs";
 
 /** Environment contract of the unified entry. Values are names only. */
@@ -345,9 +347,13 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   let octopClient = null;
   let octopBridge = null;
   let conversation = null;
+  let conversationStore = null;
+  let accountSchedules = null;
   let askService = null;
   /** Lazily bound WeCom delivery sender: the channel starts after the coordinator. */
   let wecomDelivery = null;
+  /** Lazily bound account-conversation sender: the store is created after the coordinator. */
+  let conversationDelivery = null;
 
   const describe = () => ({
     stateDir: appConfig.stateDir,
@@ -398,6 +404,19 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       wecomDelivery = { service, ...sender };
     }
     return wecomDelivery;
+  }
+
+  function conversationDeliverySender() {
+    if (!conversationStore) {
+      throw new DeliveryError(
+        DELIVERY_ERROR.CHANNEL_UNAVAILABLE,
+        "conversation delivery is not ready in this process",
+      );
+    }
+    if (!conversationDelivery) {
+      conversationDelivery = createConversationDeliverySender({ conversationStore, now });
+    }
+    return conversationDelivery;
   }
 
   function setPhase(next) {
@@ -499,6 +518,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
           env,
           now,
           researchDeps,
+          // Legacy owner-only schedules (written before accounts existed) stay
+          // visible to the configured owner account; new records always carry
+          // an explicit accountId.
+          defaultAccountId: present(env.CLOUD_AGENT_OWNER_ACCOUNT_ID) || "owner",
           logger: { info: () => {}, warn: () => {} },
         },
         delivery: {
@@ -523,6 +546,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
             // synchronous throw from inside the delivery loop.
             wecom_user: async (request) => wecomDeliverySender().senders.wecom_user(request),
             wecom_chat: async (request) => wecomDeliverySender().senders.wecom_chat(request),
+            conversation: async (request) => conversationDeliverySender()(request),
           },
           log,
         },
@@ -559,7 +583,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       // pins issuer + APP_ID + serviceId + resource; conversation endpoints never
       // accept a bare Cloud Session. The ask service remains the single execution
       // and SSE path for every turn.
-      const conversationStore = collaborators.createConversationStore({
+      conversationStore = collaborators.createConversationStore({
         stateDir: appConfig.stateDir,
         env,
         now,
@@ -573,6 +597,11 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         maxTotalBytes: workspaceConfig.maxTotalBytes,
         maxFiles: workspaceConfig.maxFiles,
       });
+      accountSchedules = createAccountScheduleService({
+        scheduler: delivering.scheduler,
+        conversation: () => conversation,
+        now,
+      });
       conversation = collaborators.createConversationService({
         conversationStore,
         memoryStore,
@@ -585,6 +614,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         workspaceApproval: {
           autoApproveMaxBytes: workspaceConfig.writeAutoApproveMaxBytes,
         },
+        schedules: accountSchedules,
         // Tool set is decided here and never by the client. The same read-only
         // search/page definitions the research path uses are wrapped per turn.
         research: {
@@ -653,6 +683,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         conversation,
         instanceAuth,
         imBindings,
+        accountSchedules,
         stateDir: appConfig.stateDir,
         applicationIdentity,
       });

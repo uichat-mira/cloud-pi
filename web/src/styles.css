@@ -797,3 +797,38 @@ button.full {
   background: #fff;
   padding: 0.4rem;
 }
+
+.schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.schedule-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.schedule-form input,
+.schedule-form select {
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: inherit;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.92rem;
+}
+
+.schedule-row {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.schedule-row label {
+  flex: 1;
+  min-width: 130px;
+}
