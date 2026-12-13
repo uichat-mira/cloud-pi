@@ -155,6 +155,19 @@ export interface AskDeltaEvent {
   text: string;
 }
 
+export type AskToolPhase = "started" | "finished";
+
+export interface AskToolEvent {
+  type: "tool";
+  seq: number;
+  phase: AskToolPhase;
+  name: string;
+  summary: string | null;
+  durationMs?: number;
+  ok?: boolean;
+  cancelled?: boolean;
+}
+
 export interface AskDoneEvent {
   type: "done";
   seq: number;
@@ -185,9 +198,20 @@ export interface AskErrorEvent {
   retryAfterMs?: number;
 }
 
-export type AskEvent = AskMetaEvent | AskDeltaEvent | AskDoneEvent | AskErrorEvent;
+export type AskEvent = AskMetaEvent | AskDeltaEvent | AskToolEvent | AskDoneEvent | AskErrorEvent;
 
 export type TurnPhase = "streaming" | "done" | "cancelled" | "error";
+
+export interface ToolStepView {
+  key: string;
+  seq: number;
+  phase: AskToolPhase;
+  name: string;
+  summary: string | null;
+  durationMs: number | null;
+  ok: boolean | null;
+  cancelled: boolean;
+}
 
 export interface TurnSnapshot {
   lastSeq: number;
@@ -196,4 +220,5 @@ export interface TurnSnapshot {
   meta: AskEventMeta | null;
   error: AskErrorEvent | null;
   finishReason: string | null;
+  tools: ToolStepView[];
 }

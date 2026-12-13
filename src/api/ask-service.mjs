@@ -27,6 +27,7 @@
 import { createHash } from "node:crypto";
 import { ASK_QUOTA_ERROR, AskQuotaError, createAskQuota } from "../ask/quota.mjs";
 import { generateAskRunId } from "../ask/store.mjs";
+import { sanitizeToolSummary } from "../tool-observation.mjs";
 import { createAskStream, isTerminalAskEvent } from "./ask-stream.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 
@@ -248,6 +249,12 @@ export function createAskService({
   const quotaGrants = new Map();
   /** Optional observers notified once a run reaches its terminal state. */
   const settleHooks = new Map();
+  /**
+   * Tool calls that produced a `started` event but not yet a `finished` one,
+   * keyed by run. A terminal or cancelled run closes them explicitly so the
+   * stream never ends with an open tool step.
+   */
+  const openTools = new Map();
 
   function prune(nowMs) {
     for (const [key, entry] of idempotency) {
@@ -350,6 +357,81 @@ export function createAskService({
     }
   }
 
+  /**
+   * Record a `started` tool step. Matching by `toolCallId` keeps concurrent or
+   * repeated tool names separate; a missing id means the step cannot be paired,
+   * so it is not tracked.
+   */
+  function noteToolStart(key, event) {
+    const name = typeof event?.tool === "string" && event.tool.length > 0 ? event.tool : null;
+    if (!name) return null;
+    const toolCallId =
+      typeof event.toolCallId === "string" && event.toolCallId.length > 0 ? event.toolCallId : null;
+    if (toolCallId) {
+      let tools = openTools.get(key);
+      if (!tools) {
+        tools = new Map();
+        openTools.set(key, tools);
+      }
+      tools.set(toolCallId, { name, startedAt: Date.now() });
+    }
+    return name;
+  }
+
+  /** Remove and return the open step a `tool_result` finishes; unknown results are ignored. */
+  function takeToolFinish(key, event) {
+    const name = typeof event?.tool === "string" && event.tool.length > 0 ? event.tool : null;
+    if (!name) return null;
+    const tools = openTools.get(key);
+    if (!tools) return null;
+    const toolCallId =
+      typeof event.toolCallId === "string" && event.toolCallId.length > 0 ? event.toolCallId : null;
+    let entry = toolCallId ? tools.get(toolCallId) : null;
+    if (!entry) {
+      for (const [id, candidate] of tools) {
+        if (candidate.name === name) {
+          entry = candidate;
+          tools.delete(id);
+          break;
+        }
+      }
+    } else {
+      tools.delete(toolCallId);
+    }
+    if (!entry) return null;
+    if (tools.size === 0) openTools.delete(key);
+    return entry;
+  }
+
+  /**
+   * Emit a `finished` event for every tool step still open when a run ends.
+   * Cancellation is explicit (`cancelled: true`, summary `已取消`) so a client
+   * can converge the step instead of leaving it spinning.
+   */
+  async function closeOpenToolEvents(ownerAccountId, runId, { cancelled }) {
+    const key = runKey(ownerAccountId, runId);
+    const tools = openTools.get(key);
+    if (!tools || tools.size === 0) {
+      openTools.delete(key);
+      return;
+    }
+    const pending = [...tools.values()];
+    openTools.delete(key);
+    for (const entry of pending) {
+      await append(ownerAccountId, runId, {
+        type: "tool",
+        data: {
+          phase: "finished",
+          name: entry.name,
+          ok: false,
+          durationMs: Math.max(0, Date.now() - entry.startedAt),
+          summary: cancelled ? "已取消" : "未完成",
+          ...(cancelled ? { cancelled: true } : {}),
+        },
+      }).catch(() => {});
+    }
+  }
+
   function terminate(ownerAccountId, runId, { event, status, finishReason, answer, usage, cancelledBy }) {
     const key = runKey(ownerAccountId, runId);
     const existing = terminalOps.get(key);
@@ -358,6 +440,9 @@ export function createAskService({
     const entry = { at: clock().getTime(), promise: null };
     entry.promise = (async () => {
       clearDetach(key);
+      // Close any in-flight tool steps before the terminal frame so the client
+      // sees every `started` paired with a `finished` (cancelled on abort).
+      await closeOpenToolEvents(ownerAccountId, runId, { cancelled: status === "cancelled" });
       if (event) await append(ownerAccountId, runId, event);
       const patch = {
         status,
@@ -484,7 +569,7 @@ export function createAskService({
         type: "meta",
         data: {
           ...(isObject(extras.meta) ? extras.meta : {}),
-          v: 1,
+          v: 2,
           runId: run.runId,
           accountIdHash: accountIdHash(ownerAccountId),
           model: extras.model?.id ?? runtime.model?.modelId ?? null,
@@ -563,9 +648,38 @@ export function createAskService({
         ...(model ? { model } : {}),
         onEvent: (event) => {
           if (terminalOps.has(key)) return;
-          if (event?.type !== "text_delta") return;
-          if (typeof event.delta !== "string" || event.delta.length === 0) return;
-          void append(ownerAccountId, runId, { type: "delta", data: { text: event.delta } }).catch(() => {});
+          if (event?.type === "text_delta") {
+            if (typeof event.delta !== "string" || event.delta.length === 0) return;
+            void append(ownerAccountId, runId, { type: "delta", data: { text: event.delta } }).catch(() => {});
+            return;
+          }
+          if (event?.type === "tool_call") {
+            const name = noteToolStart(key, event);
+            if (!name) return;
+            const summary = sanitizeToolSummary(event.summary);
+            void append(ownerAccountId, runId, {
+              type: "tool",
+              data: { phase: "started", name, ...(summary ? { summary } : {}) },
+            }).catch(() => {});
+            return;
+          }
+          if (event?.type === "tool_result") {
+            const finished = takeToolFinish(key, event);
+            if (!finished) return;
+            const summary = sanitizeToolSummary(event.summary);
+            const durationMs =
+              Number.isFinite(event.durationMs) && event.durationMs >= 0 ? Math.round(event.durationMs) : undefined;
+            void append(ownerAccountId, runId, {
+              type: "tool",
+              data: {
+                phase: "finished",
+                name: finished.name,
+                ok: event.status === "ok",
+                ...(durationMs !== undefined ? { durationMs } : {}),
+                ...(summary ? { summary } : {}),
+              },
+            }).catch(() => {});
+          }
         },
       });
     } catch {
@@ -722,6 +836,7 @@ export function createAskService({
     terminalOps.delete(key);
     settleHooks.delete(key);
     quotaGrants.delete(key);
+    openTools.delete(key);
     listeners.delete(key);
     subscriberCounts.delete(key);
     if (typeof store.deleteAskRun === "function") {

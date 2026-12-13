@@ -218,12 +218,13 @@
 ## 3. 事件协议增量（只增不改）
 
 事件类型、`seq` 规则、心跳、终态唯一性、错误码集合与重连语义**完全沿用** [Ask + SSE v1 §2–§4](ask-sse-v1.md)。
+协议版本随 Ask + SSE 升至 `v:2`（仅新增 `tool` 过程事件，既有语义不变）。
 
 新增的**可选** `meta` 字段（客户端必须忽略未知字段）：
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "runId": "r-…",
   "accountIdHash": "sha256:…",
   "model": "…",
@@ -319,7 +320,7 @@
 
 ## 8. 兼容与版本
 
-- 本文为 **conversation v1**；SSE 仍为 `cloud.pi.ask.v1`，只新增可选 `meta` 字段。
+- 本文为 **conversation v1**；SSE 协议为 `cloud.pi.ask.v2`（v1 仅新增可选 `meta` 字段，v2 再加 `tool` 事件），既有单轮语义不变。
 - manifest `manifestRevision` 由 1 升到 2，新增 `conversation` 服务声明；这是**只增**变更，`ask` MCP 服务声明不变。
 - 单轮 `POST /v1/ask` 行为保持不变，但新特性只在 conversation 端点提供。
 - 字段只增不改、错误码只增不删；移除字段或改变语义 = 升 `v2`，且双跑一个发布周期。

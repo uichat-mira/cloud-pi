@@ -25,6 +25,7 @@ import { classifyError, RuntimeError } from "./errors.mjs";
 import { CONFIG_KEYS, describeConfig, loadConfig, normalizeConfig, redactSecrets } from "./config.mjs";
 import { createModelRuntime } from "./provider.mjs";
 import { redactOpaqueHandles } from "./redaction.mjs";
+import { summarizeToolResult, summarizeToolStart } from "./tool-observation.mjs";
 
 const RESULT_PREVIEW_CHARS = 2_000;
 /** Enough to see which parameters a tool was called with, without whole documents. */
@@ -81,7 +82,13 @@ function createRunGuard({ capture, allowedTools, maxToolCalls, onEvent, secrets 
       };
       capture.records.set(event.toolCallId, record);
       capture.order.push(record);
-      emit(onEvent, { type: "tool_call", tool: event.toolName, toolCallId: event.toolCallId });
+      const startSummary = summarizeToolStart(event.input);
+      emit(onEvent, {
+        type: "tool_call",
+        tool: event.toolName,
+        toolCallId: event.toolCallId,
+        ...(startSummary ? { summary: startSummary } : {}),
+      });
 
       if (!isToolAllowed(event.toolName, allowedTools)) {
         record.status = "blocked";
@@ -116,12 +123,14 @@ function createRunGuard({ capture, allowedTools, maxToolCalls, onEvent, secrets 
         0,
         RESULT_PREVIEW_CHARS,
       );
+      const resultSummary = summarizeToolResult(event.details, { ok: !event.isError });
       emit(onEvent, {
         type: "tool_result",
         tool: event.toolName,
         toolCallId: event.toolCallId,
         status: record.status,
         durationMs: record.durationMs,
+        ...(resultSummary ? { summary: resultSummary } : {}),
       });
     });
   };

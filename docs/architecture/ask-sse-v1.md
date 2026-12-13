@@ -2,6 +2,7 @@
 
 > 状态：**已评审冻结（B0）**。AGT-103（B3）已在 loopback API 实现路由与 SSE 传输，但事件存储/状态机
 > 仍由可注入的 AGT-102（B2）接口提供；B2 接线前 ask 路由返回 503，不代表已完成真实 ask 执行。
+> AGT-124 在 **v2** 中新增 `tool` 过程事件（见 §2），既有事件类型与字段语义保持不变。
 > 本文只冻结协议语义；改契约须在同一 PR 同步修改本文。
 > 归属：cloud-pi（云 Agent 运行时）。本文不定义 mira-cloud 产品面，也不改 Cloud Auth 契约。
 > 决策已定：乙档（任何有效 Cloud Auth 会话可用）+ 真流式（SDK `text_delta`，禁止假分块）。
@@ -80,26 +81,37 @@ Connection: keep-alive
 
 ---
 
-## 2. 事件协议 `cloud.pi.ask.v1`
+## 2. 事件协议 `cloud.pi.ask.v2`（兼容 v1）
+
+> v2 只新增 `tool` 事件类型；`meta` / `delta` / `done` / `error` 的类型与字段语义不变。
+> v1 客户端按 §2.8 忽略未知事件类型，仍能正常渲染文本答案（见 §8 版本策略）。
 
 ```
 id: 1
 event: meta
-data: {"v":1,"runId":"r-…","accountIdHash":"sha256:…","model":"…","maxOutputTokens":4096,"startedAt":"…"}
+data: {"v":2,"runId":"r-…","accountIdHash":"sha256:…","model":"…","maxOutputTokens":4096,"startedAt":"…"}
 
 id: 2
-event: delta
-data: {"seq":2,"text":"你"}
+event: tool
+data: {"seq":2,"phase":"started","name":"research_web_search","summary":"正在搜索"}
 
 id: 3
+event: tool
+data: {"seq":3,"phase":"finished","name":"research_web_search","ok":true,"durationMs":912,"summary":"已获 3 条结果"}
+
+id: 4
+event: delta
+data: {"seq":4,"text":"你"}
+
+id: 5
 event: done
-data: {"seq":3,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42,"usageSource":"provider"},"durationMs":8123}
+data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42,"usageSource":"provider"},"durationMs":8123}
 ```
 
 规则：
 
 1. `id` 与 `data.seq` 必须相同且**严格单调递增**，从 1 开始，无洞。
-2. 事件类型封闭集合：`meta`、`delta`、`done`、`error`。新增类型 = 破坏性变更（升 `v`）。
+2. 事件类型封闭集合（v2）：`meta`、`delta`、`tool`、`done`、`error`。再新增类型 = 破坏性变更（升 `v`）。
 3. 终态有且只有一个：`done` 或 `error`，出现后服务端关闭连接。
 4. `error` 结构：
 
@@ -114,6 +126,19 @@ data: {"seq":3,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 6. `delta.text` 是**增量片段**，不是全量；客户端自行拼接。
 7. 服务端建议合并写出：≥30ms 或 ≥120 字符才 `res.write` 一次（降低帧数、避免手机端抖动）。
 8. 合法解码：未知字段忽略；未知事件类型必须忽略而不是崩溃。
+9. `tool` 是过程事件，**不参与** `answer` 拼接、不改变终态，可穿插在 `delta` 之间：
+   - `phase`：`"started"` | `"finished"`；
+   - `name`：工具名（稳定标识，不含参数）；
+   - `summary`：可选摘要。只允许工具名、域名级主机（`host`，不含路径/查询）、命中数量等；
+     **不得**包含搜索查询串、完整 URL 路径/查询、页面全文、工具参数或任何凭据；
+   - `durationMs`：仅 `finished` 可选，整数毫秒；
+   - `ok`：仅 `finished`，工具是否成功；
+   - `cancelled`：仅 `finished`，run 被取消时对未完成步骤收敛为 `true`。
+   - 客户端映射：`started` → 既有“工具运行中”（移动端 `tool-running`），`finished` → 既有“工具结果”
+     （移动端 `tool-result`）；两端复用同一语义，不新增第二套事件模型。步骤数量受 run 的工具预算约束，
+     客户端按列表追加而不是逐条弹窗，避免刷屏。
+10. 取消收敛：run 以 `cancelled` 结束前，所有仍为 `started` 的 `tool` 步骤必须先补一个
+    `phase:"finished"`、`ok:false`、`cancelled:true`、`summary:"已取消"` 的帧，再发送终态 `error{code:"CANCELLED"}`。
 
 ---
 
@@ -188,6 +213,11 @@ data: {"seq":3,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 - `v` 字段标识协议版本；**字段只增不改、错误码只增不删**。
 - 移除字段/改语义 = 升 `v`，且必须双跑一个发布周期。
 - 客户端必须容忍未知 `event` 类型与未知字段（前向兼容）。
+- **v1 → v2 版本策略（AGT-124）**：v2 仅新增 `tool` 事件及 `phase`/`name`/`summary`/`durationMs`/`ok`/`cancelled` 字段，
+  既有事件类型、字段与错误码完全不变；服务端新 run 的 `meta.v = 2`。
+  v1 客户端必须按 §2.8 忽略未知事件类型，因此仍能正常拼接并显示文本答案，不崩溃。
+  `v` 是能力标识而非硬闸：客户端不得因未知或更高的 `v` 拒绝已经识别的 `meta`/`delta`/`done`/`error`；
+  需要工具步骤的客户端识别 `tool`，不需要的忽略即可。
 
 ---
 
@@ -205,6 +235,10 @@ data: {"seq":3,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 8. 并发第二个 ask → 429；超额 → 402。
 9. 断连 5s 重连 → 文本不重不漏；断连 31s → `cancelled`。
 10. 事件日志超 2MB → 旧事件被裁剪，`EVENTS_EXPIRED` 生效。
+11. 带检索的 run：`tool` 的 `started` 先于对应 `finished`，`seq` 连续，`delta` 拼接结果不受 `tool` 影响。
+12. `tool` 摘要不含查询串、URL 路径/查询、页面全文、工具参数或凭据，只含域名/数量等摘要。
+13. 取消带进行中 `tool` 的 run：先收到 `finished{ok:false,cancelled:true,summary:"已取消"}`，再收到 `error{code:"CANCELLED"}`。
+14. v1 客户端逻辑（只识别 `meta`/`delta`/`done`/`error`）忽略 `tool` 后仍得到完整文本与终态。
 
 **传输（手工，必须做）**
 
