@@ -67,7 +67,8 @@ export function verifyOctopRequest({ secret, timestamp, method, path, body, sign
   if (typeof secret !== "string" || secret.length < 16) return false;
   if (!/^\d{1,16}$/.test(String(timestamp))) return false;
   const at = Number(timestamp);
-  if (!Number.isFinite(at) || Math.abs(now - at) > maxSkewMs) return false;
+  // The sidecar signs with whole seconds (Python `time.time()`); `now` is ms.
+  if (!Number.isFinite(at) || Math.abs(Math.floor(now / 1000) - at) * 1000 > maxSkewMs) return false;
   if (typeof signature !== "string" || !/^[a-f0-9]{64}$/i.test(signature)) return false;
   const expected = signOctopRequest({ secret, timestamp, method, path, body: body ?? "" });
   const left = Buffer.from(expected, "hex");
@@ -216,7 +217,8 @@ export function createOctopClient({
 
   async function call(method, path, payload) {
     const body = payload === undefined ? "" : JSON.stringify(payload);
-    const timestamp = String(now());
+    // Signed in whole seconds: the sidecar rejects millisecond stamps as skewed.
+    const timestamp = String(Math.floor(now() / 1000));
     const signature = signOctopRequest({ secret, timestamp, method, path, body });
     const headers = {
       accept: "application/json",
