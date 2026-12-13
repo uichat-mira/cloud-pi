@@ -9,6 +9,7 @@ import type {
   MemoryEntry,
   TurnPhase,
 } from "./api/types";
+import { MarkdownContent } from "./components/Markdown";
 import { backoffDelay, sleep } from "./lib/backoff";
 import {
   mergeConversationPage,
@@ -1315,7 +1316,15 @@ export default function App() {
                       ) : null}
                     </div>
                     <div className="message-content">
-                      {message.content || (message.status === "cancelled" ? "（已取消，尚未生成内容）" : "")}
+                      {message.role === "assistant" ? (
+                        message.content ? (
+                          <MarkdownContent source={message.content} />
+                        ) : message.status === "cancelled" ? (
+                          "（已取消，尚未生成内容）"
+                        ) : null
+                      ) : (
+                        message.content
+                      )}
                     </div>
                   </article>
                 ))}
@@ -1336,7 +1345,9 @@ export default function App() {
                         <span className={`status status-${activeTurn.phase}`}>{phaseLabel(activeTurn.phase)}</span>
                       </div>
                       {activeTurn.text ? (
-                        <div className="message-content">{activeTurn.text}</div>
+                        <div className="message-content">
+                          <MarkdownContent source={activeTurn.text} />
+                        </div>
                       ) : (
                         <div className="typing" aria-label="等待首个字">
                           <span />
