@@ -2,18 +2,26 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createApiClient, HttpError } from "./api/client";
 import type {
   AskEventMeta,
+  AttachmentKind,
   ConversationMessage,
   ConversationSummary,
   ImBindingsView,
   ImBindTokenView,
   ImQrBindView,
   MemoryEntry,
+  ModelListPage,
   ToolStepView,
   TurnPhase,
 } from "./api/types";
 import { MarkdownContent } from "./components/Markdown";
 import { Schedules } from "./components/Schedules";
 import { backoffDelay, sleep } from "./lib/backoff";
+import {
+  attachmentAccept,
+  formatFileSize,
+  truncationNotice,
+  validateAttachment,
+} from "./lib/attachments";
 import {
   mergeConversationPage,
   mergeOlderMessages,
@@ -35,6 +43,7 @@ import {
   removeMemory,
   sortMemories,
 } from "./lib/memory";
+import { currentModel, modelLabel, modelSupportsVision } from "./lib/models";
 import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
 import {
   detectWebClipPlatform,
@@ -62,6 +71,7 @@ interface ActiveTurnView {
   error: ErrorInfo | null;
   meta: AskEventMeta | null;
   tools: ToolStepView[];
+  attachments: DisplayAttachment[];
   lastSeq: number;
 }
 
@@ -69,8 +79,74 @@ interface ActiveTurn {
   runId: string;
   conversationId: string;
   userText: string;
+  attachments: DisplayAttachment[];
   assembler: TurnAssembler;
   controller: AbortController;
+}
+
+interface DisplayAttachment {
+  kind: AttachmentKind;
+  filename: string;
+  size: number;
+  previewUrl: string | null;
+}
+
+interface PendingAttachment extends DisplayAttachment {
+  localId: string;
+  file: File;
+  status: "uploading" | "ready" | "error";
+  progress: number;
+  attachmentId: string | null;
+  error: ErrorInfo | null;
+}
+
+function revokePreview(url: string | null): void {
+  if (url) URL.revokeObjectURL(url);
+}
+
+let localAttachmentSeq = 0;
+
+function createLocalAttachmentId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  localAttachmentSeq += 1;
+  return `local-${Date.now()}-${localAttachmentSeq}`;
+}
+
+function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) {
+  if (attachments.length === 0) return null;
+  return (
+    <ul className="attachment-chips" aria-label="消息附件">
+      {attachments.map((attachment, index) => (
+        <li key={`${attachment.filename}-${index}`} className="attachment-chip">
+          {attachment.kind === "image" && attachment.previewUrl ? (
+            <a
+              className="attachment-thumb-link"
+              href={attachment.previewUrl}
+              target="_blank"
+              rel="noreferrer"
+              title="查看图片"
+            >
+              <img className="attachment-thumb" src={attachment.previewUrl} alt={attachment.filename} />
+            </a>
+          ) : (
+            <span
+              className="attachment-file-icon"
+              aria-hidden="true"
+              title="文本内容仅发送给模型，不在本地保留"
+            >
+              文件
+            </span>
+          )}
+          <span className="attachment-name" title={attachment.filename}>
+            {attachment.filename}
+          </span>
+          <span className="muted small">{formatFileSize(attachment.size)}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function errorInfo(error: unknown): ErrorInfo {
@@ -223,6 +299,15 @@ export default function App() {
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [modelsPage, setModelsPage] = useState<ModelListPage | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<ErrorInfo | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
+
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentHistory, setAttachmentHistory] = useState<Record<string, DisplayAttachment[]>>({});
+
   const [view, setView] = useState<AppView>(() =>
     typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/im" ? "im" : "chat",
   );
@@ -253,12 +338,31 @@ export default function App() {
   const flushTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRef = useRef<PendingAttachment[]>([]);
+  const attachmentHistoryRef = useRef<Record<string, DisplayAttachment[]>>({});
+  const uploadControllersRef = useRef(new Map<string, AbortController>());
+
+  useEffect(() => {
+    pendingRef.current = pendingAttachments;
+  }, [pendingAttachments]);
+
+  useEffect(() => {
+    attachmentHistoryRef.current = attachmentHistory;
+  }, [attachmentHistory]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
+      for (const controller of uploadControllersRef.current.values()) controller.abort();
+      uploadControllersRef.current.clear();
+      for (const attachment of pendingRef.current) revokePreview(attachment.previewUrl);
+      for (const attachments of Object.values(attachmentHistoryRef.current)) {
+        for (const attachment of attachments) revokePreview(attachment.previewUrl);
+      }
+      for (const attachment of activeRef.current?.attachments ?? []) revokePreview(attachment.previewUrl);
       activeRef.current?.controller.abort();
       activeRef.current = null;
     };
@@ -278,6 +382,7 @@ export default function App() {
       error: null,
       meta: snapshot.meta,
       tools: snapshot.tools,
+      attachments: turn.attachments,
       lastSeq: snapshot.lastSeq,
       ...override,
     };
@@ -337,6 +442,24 @@ export default function App() {
     }
   }
 
+  async function loadModels() {
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const page = await api.listModels();
+      if (!mountedRef.current) return;
+      setModelsPage(page);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setModelsError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setModelsLoading(false);
+    }
+  }
+
   async function bootstrap() {
     setSession("checking");
     setSessionHint("");
@@ -345,6 +468,7 @@ export default function App() {
       if (!mountedRef.current) return;
       setSubject(view.subject);
       setSession("ready");
+      void loadModels();
       await loadFirstPage();
     } catch (error) {
       if (!mountedRef.current) return;
@@ -738,12 +862,18 @@ export default function App() {
     }
   }
 
-  function startTurn(conversationId: string, runId: string, userText: string) {
+  function startTurn(
+    conversationId: string,
+    runId: string,
+    userText: string,
+    attachments: DisplayAttachment[],
+  ) {
     stopActiveTurn();
     const turn: ActiveTurn = {
       runId,
       conversationId,
       userText,
+      attachments,
       assembler: createTurnAssembler(0),
       controller: new AbortController(),
     };
@@ -754,6 +884,8 @@ export default function App() {
 
   async function openConversation(conversationId: string) {
     stopActiveTurn();
+    releasePendingAttachments();
+    clearAttachmentHistory();
     setDeleteConfirmOpen(false);
     setSelectedId(conversationId);
     setConversation(null);
@@ -808,8 +940,164 @@ export default function App() {
     }
   }
 
+  function releasePendingAttachments() {
+    for (const controller of uploadControllersRef.current.values()) controller.abort();
+    uploadControllersRef.current.clear();
+    for (const attachment of pendingRef.current) revokePreview(attachment.previewUrl);
+    setPendingAttachments([]);
+    setAttachmentError(null);
+  }
+
+  function clearAttachmentHistory() {
+    for (const attachments of Object.values(attachmentHistoryRef.current)) {
+      for (const attachment of attachments) revokePreview(attachment.previewUrl);
+    }
+    setAttachmentHistory({});
+  }
+
+  async function uploadPendingAttachment(item: PendingAttachment, conversationId: string) {
+    const controller = new AbortController();
+    uploadControllersRef.current.set(item.localId, controller);
+    setPendingAttachments((current) =>
+      current.map((entry) =>
+        entry.localId === item.localId ? { ...entry, status: "uploading", progress: 0, error: null } : entry,
+      ),
+    );
+    try {
+      const uploaded = await api.uploadAttachment(conversationId, item.file, {
+        signal: controller.signal,
+        onProgress: (loaded, total) => {
+          if (!mountedRef.current) return;
+          const progress = total > 0 ? Math.min(1, loaded / total) : 0;
+          setPendingAttachments((current) =>
+            current.map((entry) => (entry.localId === item.localId ? { ...entry, progress } : entry)),
+          );
+        },
+      });
+      if (!mountedRef.current) return;
+      setPendingAttachments((current) =>
+        current.map((entry) =>
+          entry.localId === item.localId
+            ? {
+                ...entry,
+                status: "ready",
+                progress: 1,
+                attachmentId: uploaded.attachmentId,
+                filename: uploaded.filename ?? entry.filename,
+                size: uploaded.size,
+              }
+            : entry,
+        ),
+      );
+    } catch (error) {
+      if (isAbort(error)) return;
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!mountedRef.current) return;
+      const info = error instanceof HttpError ? error.info : describeNetworkError();
+      setPendingAttachments((current) =>
+        current.map((entry) =>
+          entry.localId === item.localId ? { ...entry, status: "error", error: info } : entry,
+        ),
+      );
+      setAttachmentError([info.title, info.detail, info.action].filter(Boolean).join(" "));
+    } finally {
+      if (uploadControllersRef.current.get(item.localId) === controller) {
+        uploadControllersRef.current.delete(item.localId);
+      }
+    }
+  }
+
+  function handleAttachmentSelection(files: FileList | null) {
+    const selected = files ? Array.from(files) : [];
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (selected.length === 0 || !conversation) return;
+    const supportsVision = modelSupportsVision(currentModel(conversation, modelsPage));
+    const accepted: Array<{ file: File; kind: AttachmentKind }> = [];
+    const reasons: string[] = [];
+    for (const file of selected) {
+      const existing = [
+        ...pendingRef.current.map((entry) => ({ kind: entry.kind })),
+        ...accepted.map((entry) => ({ kind: entry.kind })),
+      ];
+      const result = validateAttachment(file, { existing, supportsVision });
+      if (!result.ok) {
+        reasons.push(result.reason);
+        continue;
+      }
+      accepted.push({ file, kind: result.kind });
+    }
+    setAttachmentError(reasons.length > 0 ? reasons.join(" ") : null);
+    if (accepted.length === 0) return;
+    const conversationId = conversation.conversationId;
+    const items: PendingAttachment[] = accepted.map(({ file, kind }) => ({
+      localId: createLocalAttachmentId(),
+      file,
+      kind,
+      filename: file.name || "未命名文件",
+      size: file.size,
+      previewUrl: kind === "image" ? URL.createObjectURL(file) : null,
+      status: "uploading",
+      progress: 0,
+      attachmentId: null,
+      error: null,
+    }));
+    setPendingAttachments((current) => [...current, ...items]);
+    for (const item of items) void uploadPendingAttachment(item, conversationId);
+  }
+
+  function removePendingAttachment(localId: string) {
+    const controller = uploadControllersRef.current.get(localId);
+    if (controller) {
+      controller.abort();
+      uploadControllersRef.current.delete(localId);
+    }
+    const target = pendingRef.current.find((entry) => entry.localId === localId);
+    if (target) revokePreview(target.previewUrl);
+    setPendingAttachments((current) => current.filter((entry) => entry.localId !== localId));
+  }
+
+  function retryPendingAttachment(localId: string) {
+    if (!conversation) return;
+    const target = pendingRef.current.find((entry) => entry.localId === localId);
+    if (!target || target.status !== "error") return;
+    void uploadPendingAttachment(target, conversation.conversationId);
+  }
+
+  async function changeModel(modelId: string) {
+    if (!conversation || switchingModel || modelId === conversation.modelId) return;
+    const next = modelsPage?.models.find((model) => model.modelId === modelId) ?? null;
+    if (!next) return;
+    if (!next.supportsVision && pendingRef.current.some((entry) => entry.kind === "image")) {
+      setAttachmentError("请先移除待发送的图片，再切换到不支持图片的模型。");
+      return;
+    }
+    setSwitchingModel(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updateConversationModel(conversation.conversationId, modelId);
+      if (!mountedRef.current) return;
+      setConversation(updated);
+      setConversations((current) => upsertConversation(current, updated));
+      setNotice(`已切换到 ${modelLabel(next)}，下次发送生效。`);
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setActionError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setSwitchingModel(false);
+    }
+  }
+
   async function createConversation() {
     stopActiveTurn();
+    releasePendingAttachments();
+    clearAttachmentHistory();
     setDeleteConfirmOpen(false);
     setActionError(null);
     setNotice(null);
@@ -839,6 +1127,20 @@ export default function App() {
       setActionError(describeSseError("CONFLICT"));
       return;
     }
+    const attachments = pendingRef.current;
+    if (attachments.some((attachment) => attachment.status !== "ready")) {
+      setAttachmentError("请等待附件上传完成；上传失败的附件请重试或移除后再发送。");
+      return;
+    }
+    const attachmentIds = attachments
+      .map((attachment) => attachment.attachmentId)
+      .filter((id): id is string => Boolean(id));
+    const displayAttachments: DisplayAttachment[] = attachments.map((attachment) => ({
+      kind: attachment.kind,
+      filename: attachment.filename,
+      size: attachment.size,
+      previewUrl: attachment.previewUrl,
+    }));
     setSending(true);
     setActionError(null);
     setNotice(null);
@@ -853,12 +1155,19 @@ export default function App() {
         setMessages([]);
       }
       const clientRequestId = createClientRequestId();
-      const result = await api.appendMessage(conversationId, content, { clientRequestId });
+      const result = await api.appendMessage(conversationId, content, { clientRequestId, attachmentIds });
       if (!mountedRef.current) return;
       setDraft("");
+      setAttachmentError(null);
+      // Preview URLs move from the pending list to the rendered turn; ownership
+      // is released when that turn settles or is replaced.
+      setPendingAttachments([]);
+      setAttachmentHistory((current) => ({ ...current, [result.runId]: displayAttachments }));
+      const truncation = truncationNotice(result.truncatedAttachmentIds);
+      if (truncation) setNotice(truncation);
       // The in-flight turn is rendered from the stream, not as a fabricated
       // history message. Once terminal, GET messages supplies the server copy.
-      startTurn(conversationId, result.runId, content);
+      startTurn(conversationId, result.runId, content, displayAttachments);
     } catch (error) {
       if (error instanceof HttpError && error.needsLogin) {
         await handleAuthLoss();
@@ -930,6 +1239,8 @@ export default function App() {
     const cascadeMemory = deleteCascadeMemory;
     setDeleteConfirmOpen(false);
     stopActiveTurn();
+    releasePendingAttachments();
+    clearAttachmentHistory();
     setActionError(null);
     try {
       await api.deleteConversation(conversationId, { cascadeMemory });
@@ -971,6 +1282,8 @@ export default function App() {
       // best-effort by the server. Never retain conversation data in the view.
     }
     stopActiveTurn();
+    releasePendingAttachments();
+    clearAttachmentHistory();
     setSession("anonymous");
     setSubject("");
     setView("chat");
@@ -995,6 +1308,21 @@ export default function App() {
     (activeTurn.phase === "streaming" || activeTurn.phase === "reconnecting" || activeTurn.phase === "cancelling");
 
   const feishuBinding = imBindings?.platforms.find((item) => item.platform === "feishu") ?? null;
+
+  const availableModels = modelsPage?.models ?? [];
+  const activeModel = currentModel(conversation, modelsPage);
+  const supportsVision = modelSupportsVision(activeModel);
+  const modelSelectValue =
+    conversation?.modelId ?? activeModel?.modelId ?? modelsPage?.defaultModelId ?? "";
+  const insertDisabled = !conversation || sending || activeTurn !== null || switchingModel;
+  const hasPendingUpload = pendingAttachments.some((attachment) => attachment.status === "uploading");
+  const hasPendingFailure = pendingAttachments.some((attachment) => attachment.status === "error");
+  const canSend =
+    !sending &&
+    activeTurn === null &&
+    draft.trim() !== "" &&
+    !hasPendingUpload &&
+    !hasPendingFailure;
 
   function renderQrCard(platform: "qq" | "wechat", title: string) {
     const binding = imBindings?.platforms.find((item) => item.platform === platform) ?? null;
@@ -1412,6 +1740,7 @@ export default function App() {
             </div>
           ) : null}
           {actionError ? <ErrorNotice info={actionError} /> : null}
+          {modelsError ? <ErrorNotice info={modelsError} onRetry={() => void loadModels()} /> : null}
 
           {!conversation ? (
             <div className="empty-chat">
@@ -1452,6 +1781,45 @@ export default function App() {
                   <>
                     <div>
                       <h2>{conversation.title || "未命名会话"}</h2>
+                      <div className="chat-model-row">
+                        <label htmlFor="model-select" className="muted small">
+                          模型
+                        </label>
+                        {availableModels.length > 0 ? (
+                          <select
+                            id="model-select"
+                            className="model-select"
+                            value={modelSelectValue}
+                            onChange={(event) => void changeModel(event.target.value)}
+                            disabled={switchingModel || activeTurn !== null}
+                          >
+                            {modelSelectValue &&
+                            !availableModels.some((model) => model.modelId === modelSelectValue) ? (
+                              <option value={modelSelectValue} disabled>
+                                不可用（{modelSelectValue}）
+                              </option>
+                            ) : null}
+                            {availableModels.map((model) => (
+                              <option key={model.modelId} value={model.modelId}>
+                                {model.name || model.modelId}
+                                {model.supportsVision ? "（支持图片）" : "（仅文本）"}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="muted small">
+                            {modelsLoading
+                              ? "正在加载模型列表…"
+                              : modelsError
+                                ? "模型列表加载失败，暂时使用默认模型进行纯文本对话。"
+                                : "服务端未启用多模型，将使用默认模型进行纯文本对话。"}
+                          </span>
+                        )}
+                        {switchingModel ? <span className="muted small">切换中…</span> : null}
+                      </div>
+                      {availableModels.length > 0 && !supportsVision ? (
+                        <p className="muted small">当前模型不支持图片；插入图片已禁用，仍可插入文本类文件。</p>
+                      ) : null}
                       <p className="muted small">
                         {conversation.turnCount} 轮 · 更新于 {relativeTime(conversation.updatedAt)}
                       </p>
@@ -1528,6 +1896,9 @@ export default function App() {
                     {message.role === "assistant" && lastTurnTools?.runId === message.runId ? (
                       <ToolSteps steps={lastTurnTools.tools} />
                     ) : null}
+                    {message.role === "user" && message.runId ? (
+                      <AttachmentChips attachments={attachmentHistory[message.runId] ?? []} />
+                    ) : null}
                     <div className="message-content">
                       {message.role === "assistant" ? (
                         message.content ? (
@@ -1550,6 +1921,7 @@ export default function App() {
                   <>
                     <article className="message message-user">
                       <div className="message-role">你</div>
+                      <AttachmentChips attachments={activeTurn.attachments} />
                       <div className="message-content">{activeTurn.userText}</div>
                     </article>
                     <article className="message message-assistant">
@@ -1557,8 +1929,8 @@ export default function App() {
                         Pi
                         <span className={`status status-${activeTurn.phase}`}>{phaseLabel(activeTurn.phase)}</span>
                       </div>
-                      <ToolSteps steps={activeTurn.tools} />
-                      {activeTurn.text ? (
+                    <ToolSteps steps={activeTurn.tools} />
+                    {activeTurn.text ? (
                         <div className="message-content">
                           <MarkdownContent source={activeTurn.text} />
                         </div>
@@ -1583,6 +1955,78 @@ export default function App() {
                 ) : null}
               </div>
 
+              {pendingAttachments.length > 0 || attachmentError ? (
+                <div className="attachment-dock" aria-label="待发送附件">
+                  {pendingAttachments.length > 0 ? (
+                    <ul className="attachment-chips attachment-pending">
+                      {pendingAttachments.map((attachment) => (
+                        <li
+                          key={attachment.localId}
+                          className={`attachment-chip attachment-chip-${attachment.status}`}
+                        >
+                          {attachment.kind === "image" && attachment.previewUrl ? (
+                            <img
+                              className="attachment-thumb"
+                              src={attachment.previewUrl}
+                              alt={attachment.filename}
+                            />
+                          ) : (
+                            <span className="attachment-file-icon" aria-hidden="true">
+                              文件
+                            </span>
+                          )}
+                          <span className="attachment-name" title={attachment.filename}>
+                            {attachment.filename}
+                          </span>
+                          <span className="muted small">{formatFileSize(attachment.size)}</span>
+                          {attachment.status === "uploading" ? (
+                            <span className="attachment-progress" role="status">
+                              <span
+                                className="attachment-progress-bar"
+                                style={{ width: `${Math.round(attachment.progress * 100)}%` }}
+                              />
+                              <span className="attachment-progress-text">
+                                {Math.round(attachment.progress * 100)}%
+                              </span>
+                            </span>
+                          ) : attachment.status === "ready" ? (
+                            <span className="muted small">已上传</span>
+                          ) : (
+                            <span className="attachment-error-text">
+                              {attachment.error?.title ?? "上传失败"}
+                            </span>
+                          )}
+                          {attachment.status === "error" ? (
+                            <button
+                              type="button"
+                              className="link-button"
+                              onClick={() => retryPendingAttachment(attachment.localId)}
+                            >
+                              重试
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="link-button"
+                            onClick={() => removePendingAttachment(attachment.localId)}
+                          >
+                            移除
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {attachmentError ? (
+                    <div className="notice notice-invalid" role="alert">
+                      <span>{attachmentError}</span>
+                      <button type="button" className="link-button" onClick={() => setAttachmentError(null)}>
+                        关闭
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               <form
                 className="composer"
                 onSubmit={(event) => {
@@ -1593,7 +2037,7 @@ export default function App() {
                 <textarea
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
-                  placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                  placeholder="输入消息，Enter 发送，Shift+Enter 换行；可用“插入”添加图片或文本文件"
                   rows={3}
                   maxLength={32_768}
                   onKeyDown={(event) => {
@@ -1604,16 +2048,27 @@ export default function App() {
                   }}
                 />
                 <div className="composer-actions">
+                  <label
+                    className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
+                    title={supportsVision ? "插入图片或文本文件" : "当前模型仅支持文本文件"}
+                  >
+                    插入
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      hidden
+                      multiple
+                      accept={attachmentAccept(supportsVision)}
+                      disabled={insertDisabled}
+                      onChange={(event) => handleAttachmentSelection(event.target.files)}
+                    />
+                  </label>
                   {cancellable ? (
                     <button type="button" className="danger" onClick={() => void cancelActiveTurn()} disabled={activeTurn?.phase === "cancelling"}>
                       {activeTurn?.phase === "cancelling" ? "正在取消…" : "取消回答"}
                     </button>
                   ) : (
-                    <button
-                      type="submit"
-                      className="primary"
-                      disabled={sending || activeTurn !== null || draft.trim() === ""}
-                    >
+                    <button type="submit" className="primary" disabled={!canSend}>
                       {sending ? "正在发送…" : "发送"}
                     </button>
                   )}

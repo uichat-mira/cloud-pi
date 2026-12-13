@@ -1,10 +1,12 @@
 import { createSseParser, decodeAskEvent } from "../lib/sse";
+import { classifyAttachment } from "../lib/attachments";
 import { describeHttpError, describeSseError, type ErrorInfo } from "../lib/errors";
 import { conversationPathId, memoryPathId, runPathId } from "../lib/ids";
 import { MEMORY_PAGE_SIZE } from "../lib/memory";
 import type {
   AppendMessageResult,
   AskEvent,
+  AttachmentView,
   ConversationListPage,
   ConversationMessage,
   ConversationSummary,
@@ -13,6 +15,7 @@ import type {
   ImQrBindView,
   MemoryListPage,
   MessageListPage,
+  ModelListPage,
   RunView,
   ScheduleCreateInput,
   ScheduleListPage,
@@ -94,15 +97,34 @@ function readErrorBody(text: string): { code?: string; message?: string; retryAf
   return { message: text.slice(0, 500) };
 }
 
-function buildHttpError(response: Response, text: string): HttpError {
+function buildHttpErrorFromParts(status: number, headers: Headers, text: string): HttpError {
   const body = readErrorBody(text);
-  const retryAfterMs = parseRetryAfterMs(response.headers, body.retryAfterMs);
-  const code = body.code ?? `http_${response.status}`;
+  const retryAfterMs = parseRetryAfterMs(headers, body.retryAfterMs);
+  const code = body.code ?? `http_${status}`;
   const info =
-    response.status === 410 || code === "EVENTS_EXPIRED"
+    status === 410 || code === "EVENTS_EXPIRED"
       ? describeSseError("EVENTS_EXPIRED", { fallbackCode: code })
-      : describeHttpError(response.status, code, { retryAfterMs });
-  return new HttpError(response.status, code, body.message ?? "", info, retryAfterMs);
+      : describeHttpError(status, code, { retryAfterMs });
+  return new HttpError(status, code, body.message ?? "", info, retryAfterMs);
+}
+
+function buildHttpError(response: Response, text: string): HttpError {
+  return buildHttpErrorFromParts(response.status, response.headers, text);
+}
+
+function readEnvelope<T>(status: number, headers: Headers, text: string): T {
+  if (status === 204) return undefined as T;
+  const payload: unknown = text ? JSON.parse(text) : null;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.ok === true && "data" in record) return record.data as T;
+    if (record.ok === false) throw buildHttpErrorFromParts(status, headers, text);
+  }
+  return payload as T;
+}
+
+function xhrHeaders(xhr: XMLHttpRequest): Headers {
+  return { get: (name: string) => xhr.getResponseHeader(name) } as unknown as Headers;
 }
 
 export async function toHttpError(response: Response): Promise<HttpError> {
@@ -156,14 +178,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     const response = await fetchImpl(`${baseUrl}${path}`, init);
     const text = await response.text();
     if (!response.ok) throw buildHttpError(response, text);
-    if (response.status === 204) return undefined as T;
-    const payload: unknown = text ? JSON.parse(text) : null;
-    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-      const record = payload as Record<string, unknown>;
-      if (record.ok === true && "data" in record) return record.data as T;
-      if (record.ok === false) throw buildHttpError(response, text);
-    }
-    return payload as T;
+    return readEnvelope<T>(response.status, response.headers, text);
   }
 
   return {
@@ -184,6 +199,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request<ConversationListPage>("GET", `/v1/conversations?${params.toString()}`);
     },
 
+    listModels() {
+      return request<ModelListPage>("GET", "/v1/models");
+    },
+
     logout() {
       return request<void>("POST", "/oauth/logout");
     },
@@ -199,6 +218,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     renameConversation(conversationId: string, title: string) {
       return request<ConversationSummary>("PATCH", `/v1/conversations/${conversationPathId(conversationId)}`, { title });
+    },
+
+    updateConversationModel(conversationId: string, modelId: string) {
+      return request<ConversationSummary>(
+        "PATCH",
+        `/v1/conversations/${conversationPathId(conversationId)}`,
+        { modelId },
+      );
     },
 
     deleteConversation(conversationId: string, { cascadeMemory = false }: { cascadeMemory?: boolean } = {}) {
@@ -293,7 +320,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     appendMessage(
       conversationId: string,
       content: string,
-      { maxOutputTokens = 4096, clientRequestId }: { maxOutputTokens?: number; clientRequestId?: string } = {},
+      {
+        maxOutputTokens = 4096,
+        clientRequestId,
+        attachmentIds,
+      }: { maxOutputTokens?: number; clientRequestId?: string; attachmentIds?: string[] } = {},
     ) {
       return request<AppendMessageResult>(
         "POST",
@@ -302,8 +333,68 @@ export function createApiClient(options: ApiClientOptions = {}) {
           content,
           maxOutputTokens,
           ...(clientRequestId ? { clientRequestId } : {}),
+          ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
         },
       );
+    },
+
+    /**
+     * Upload one attachment as multipart/form-data. XHR is used instead of
+     * `fetch` because upload progress is part of the AGT-128 contract.
+     */
+    uploadAttachment(
+      conversationId: string,
+      file: File,
+      {
+        signal,
+        onProgress,
+      }: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void } = {},
+    ): Promise<AttachmentView> {
+      const path = `${baseUrl}/v1/conversations/${conversationPathId(conversationId)}/attachments`;
+      const classified = classifyAttachment({ name: file.name, type: file.type, size: file.size });
+      if (!classified) {
+        return Promise.reject(new TypeError("unsupported attachment type"));
+      }
+      const uploadFile =
+        file.type === classified.mimeType
+          ? file
+          : new File([file], file.name, { type: classified.mimeType, lastModified: file.lastModified });
+      const form = new FormData();
+      form.append("file", uploadFile, uploadFile.name);
+
+      return new Promise<AttachmentView>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", path);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader("accept", "application/json");
+        const token = getCsrfToken();
+        if (token) xhr.setRequestHeader("x-csrf-token", token);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+        };
+        xhr.onload = () => {
+          const text = xhr.responseText ?? "";
+          try {
+            if (xhr.status < 200 || xhr.status >= 300) {
+              reject(buildHttpErrorFromParts(xhr.status, xhrHeaders(xhr), text));
+              return;
+            }
+            resolve(readEnvelope<AttachmentView>(xhr.status, xhrHeaders(xhr), text));
+          } catch (error) {
+            reject(error instanceof HttpError ? error : new TypeError("invalid attachment response"));
+          }
+        };
+        xhr.onerror = () => reject(new TypeError("attachment upload network error"));
+        xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+        if (signal) {
+          if (signal.aborted) {
+            xhr.abort();
+            return;
+          }
+          signal.addEventListener("abort", () => xhr.abort(), { once: true });
+        }
+        xhr.send(form);
+      });
     },
 
     getRun(runId: string) {

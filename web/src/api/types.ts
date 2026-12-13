@@ -5,6 +5,35 @@ export interface ConversationSummary {
   updatedAt: string;
   turnCount: number;
   lastRunId: string | null;
+  modelId: string | null;
+}
+
+export interface ModelInfo {
+  modelId: string;
+  name: string;
+  provider: string;
+  supportsVision: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+  enabled: boolean;
+  default: boolean;
+}
+
+export interface ModelListPage {
+  models: ModelInfo[];
+  defaultModelId: string | null;
+}
+
+export type AttachmentKind = "image" | "text";
+
+export interface AttachmentView {
+  attachmentId: string;
+  mimeType: string;
+  kind: AttachmentKind;
+  size: number;
+  sha256: string;
+  filename: string | null;
+  createdAt: string;
 }
 
 export interface ConversationListPage {
@@ -53,6 +82,8 @@ export interface AppendMessageResult {
   status: string;
   eventsUrl: string;
   createdAt: string;
+  attachmentIds?: string[];
+  truncatedAttachmentIds?: string[];
 }
 
 export interface RunView {
@@ -135,6 +166,8 @@ export interface AskEventMeta {
   contextTurns?: number;
   trimmed?: boolean;
   memoryIdsUsed?: string[];
+  attachmentIds?: string[];
+  truncatedAttachmentIds?: string[];
 }
 
 export interface AskUsage {
