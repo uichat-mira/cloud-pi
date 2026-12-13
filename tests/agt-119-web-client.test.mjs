@@ -166,7 +166,8 @@ test("AGT-119 HTTP statuses 409/429/402/401 map to actionable, non-silent guidan
   const rate = describeHttpError(429, "rate_limited", { retryAfterMs: 1_500 });
   const budget = describeHttpError(402, "budget_exceeded");
   const auth = describeHttpError(401, "unauthenticated");
-  const csrf = describeHttpError(403, "forbidden");
+  const denied = describeHttpError(403, "forbidden");
+  const csrf = describeHttpError(403, "origin_not_allowed");
   const network = describeNetworkError();
 
   assert.equal(conflict.kind, "conflict");
@@ -176,6 +177,7 @@ test("AGT-119 HTTP statuses 409/429/402/401 map to actionable, non-silent guidan
   assert.equal(budget.kind, "budget");
   assert.equal(auth.kind, "auth");
   assert.match(auth.action, /登录/);
+  assert.match(denied.action, /维护者|账号/);
   assert.match(csrf.action, /刷新|登录/);
   assert.equal(network.retryable, true);
 });
