@@ -264,7 +264,9 @@ export async function readPage(params = {}, deps = {}) {
       `Title: ${extracted.title || "(none)"}`,
       `Site: ${extracted.siteName || "(unknown)"}`,
       `Publisher date: ${
-        extracted.publishedAt ? `${extracted.publishedAt} (verified from page metadata)` : "(not stated on page)"
+        extracted.publishedAt
+          ? `${extracted.publishedAt} (verified from page metadata; dateConfidence=verified)`
+          : "(not stated on page; dateConfidence=none)"
       }`,
       `Retrieved: ${accessedAt}`,
       "---",

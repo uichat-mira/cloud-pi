@@ -13,6 +13,10 @@ import { isValidAskRunId } from "../ask/store.mjs";
 import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
 import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
 import {
+  createConversationResearchTools,
+  CONVERSATION_RESEARCH_LIMITS,
+} from "../conversation/research-tools.mjs";
+import {
   CONVERSATION_STATUS,
   ConversationStoreError,
   isValidConversationId,
@@ -176,12 +180,29 @@ function askTerminal(status) {
 }
 
 /**
+ * Resolve the server-side research policy for one account.
+ *
+ * The policy is an instance/account decision made by the composition root. The
+ * request body cannot name, add or remove tools; it can only pass the user
+ * message. A missing/disabled policy keeps the previous conversation behavior.
+ */
+function resolveResearchPolicy(research, accountId) {
+  const policy = typeof research === "function" ? research({ accountId }) : research;
+  if (!policy || policy.enabled === false) return null;
+  const tools = Array.isArray(policy.tools) ? policy.tools : [];
+  if (tools.length === 0) return null;
+  return { tools, limits: { ...CONVERSATION_RESEARCH_LIMITS, ...(policy.limits ?? {}) } };
+}
+
+/**
  * @param {object} options
  * @param {object} options.conversationStore
  * @param {object} options.memoryStore
  * @param {object} options.ask createAskService() instance
  * @param {() => Date} [options.now]
  * @param {object} [options.contextOptions]
+ * @param {object|Function} [options.research] server-side research policy:
+ *   `{ enabled, tools, limits }` or `({ accountId }) => policy`
  * @param {object} [options.logger]
  */
 export function createConversationService({
@@ -190,6 +211,7 @@ export function createConversationService({
   ask,
   now = () => new Date(),
   contextOptions = {},
+  research = null,
   logger = {},
 } = {}) {
   if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
@@ -449,6 +471,13 @@ export function createConversationService({
       sourceConversationId: conversationId,
       sourceMessageId: userMessage.messageId,
     });
+    const researchPolicy = resolveResearchPolicy(research, accountId);
+    const researchTools = researchPolicy
+      ? createConversationResearchTools({
+          tools: researchPolicy.tools,
+          limits: researchPolicy.limits,
+        })
+      : [];
 
     let created;
     try {
@@ -461,7 +490,7 @@ export function createConversationService({
         {
           accountId,
           assembled: true,
-          customTools: [memoryTool],
+          customTools: [...researchTools, memoryTool],
           meta: {
             conversationId,
             turnIndex: terminalAssistantCount + 1,
