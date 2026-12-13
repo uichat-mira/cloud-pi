@@ -7,7 +7,7 @@
  * endpoints are injected and the model runtime is a deterministic double.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -31,6 +31,7 @@ import {
   OAUTH_SESSION_COOKIE,
   createMiraOAuthService,
 } from "../src/mira/oauth.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const AUTH_ORIGIN = "https://cloud-auth.tomzlab.cn";
@@ -141,7 +142,7 @@ function readCookieValue(cookies, name) {
 
 async function startHarness(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt118-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const stateDir = join(dir, "state");
   const clock = createClock("2026-12-12T05:00:00.000Z");
   const now = () => new Date(clock.now());
@@ -188,7 +189,7 @@ async function startHarness(t) {
     shutdownTimeoutMs: 300,
   });
   const address = await api.start();
-  t.after(() => api.stop().catch(() => {}));
+  addCleanupStop(t, () => api.stop().catch(() => {}));
 
   async function request(method, path, { headers = {}, body } = {}) {
     const init = { method, headers: { ...headers }, signal: AbortSignal.timeout(5_000), redirect: "manual" };
@@ -591,7 +592,7 @@ test("AGT-118 gateway exposes the login page and delegates browser/ticket API id
     },
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const page = await fetch(`${base}/`);
   assert.equal(page.status, 200);

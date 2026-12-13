@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as signWithKey } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +26,7 @@ import { createAskStore } from "../src/ask/store.mjs";
 import { createConversationStore } from "../src/conversation/store.mjs";
 import { createMemoryStore } from "../src/memory/store.mjs";
 import { createMemoryWriteTool } from "../src/conversation/memory-tool.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const NOW_MS = Date.parse("2026-12-12T03:00:00.000Z");
 const ACCOUNT_A = "acct_conv_a";
@@ -107,7 +108,7 @@ function createEchoRuntime() {
 
 async function startHarness(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt117-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const stateDir = join(dir, "state");
   const now = () => new Date(NOW_MS);
 
@@ -151,7 +152,7 @@ async function startHarness(t) {
     askAccountId: "direct-default",
   });
   const address = await api.start();
-  t.after(async () => {
+  addCleanupStop(t, async () => {
     await api.stop().catch(() => {});
   });
 

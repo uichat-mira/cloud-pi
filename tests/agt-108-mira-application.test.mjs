@@ -25,12 +25,13 @@ import {
   loadOrCreateApplicationIdentity,
 } from "../src/mira/application.mjs";
 import { fakeAppDeps } from "./helpers/app-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const ORIGIN = "https://pi.6260381.xyz";
 
 async function tempDir(t, prefix = "agt-108-") {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => import("node:fs/promises").then(({ rm }) => rm(dir, { recursive: true, force: true })));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -260,7 +261,7 @@ test("AGT-108 management API serves the manifest and verification without the ow
     shutdownTimeoutMs: 200,
   });
   const address = await api.start();
-  t.after(() => api.stop());
+  addCleanupStop(t, () => api.stop());
   const base = address.url.replace(/\/v1$/, "");
 
   const manifestResponse = await fetch(base + MIRA_APPLICATION_MANIFEST_PATH);
@@ -319,7 +320,7 @@ test("AGT-108 public gateway paths need no bearer, are forwarded and keep auth o
     },
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const manifest = await fetch(base + MIRA_APPLICATION_MANIFEST_PATH);
   assert.equal(manifest.status, 200);
@@ -359,7 +360,7 @@ test("AGT-108 public gateway surface has its own body cap and per-IP/global rate
     now: () => 1_000,
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const tooLarge = await fetch(base + MIRA_REGISTRATION_VERIFY_PATH, {
     method: "POST",
@@ -387,7 +388,7 @@ test("AGT-108 the public gateway global window also limits distinct clients", as
     now: () => 2_000,
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   assert.equal((await fetch(base + MIRA_APPLICATION_MANIFEST_PATH, {
     headers: { "x-forwarded-for": "192.0.2.1" },
@@ -426,7 +427,7 @@ test("AGT-108 app startup creates the identity once and passes it to the API", a
     log: (entry) => entries.push(entry),
   });
   await app.start();
-  t.after(() => app.stop());
+  addCleanupStop(t, () => app.stop());
 
   const file = join(dir, "state", APPLICATION_IDENTITY_FILE);
   const stored = JSON.parse(await readFile(file, "utf8"));

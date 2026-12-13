@@ -21,6 +21,7 @@ import {
   MIRA_OAUTH_TOKEN_PATH,
   OAUTH_SESSION_COOKIE,
 } from "../src/mira/oauth.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const PUBLIC_ORIGIN = "https://pi.6260381.xyz";
 const AUTH_ORIGIN = "https://cloud-auth.tomzlab.cn";
@@ -32,7 +33,7 @@ const ACCESS_TOKEN = "mas_v1.abcdefghijklmnopqrstuvwxyz0123456789";
 
 async function tempDir(t) {
   const dir = await mkdtemp(join(tmpdir(), "agt-116-"));
-  t.after(() => import("node:fs/promises").then(({ rm }) => rm(dir, { recursive: true, force: true })));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -133,7 +134,7 @@ async function startApi(t, { auth, clock = createClock("2026-12-11T04:00:00Z"), 
     shutdownTimeoutMs: 200,
   });
   const address = await api.start();
-  t.after(() => api.stop());
+  addCleanupStop(t, () => api.stop());
   return {
     api,
     clock,
@@ -423,7 +424,7 @@ test("AGT-116 gateway exposes OAuth publicly while keeping /v1 owner auth", asyn
     },
   });
   const gatewayBase = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const start = await fetch(`${gatewayBase}/oauth/start`, { redirect: "manual" });
   assert.equal(start.status, 302);
@@ -477,7 +478,7 @@ test("AGT-116 OAuth rate limit is independent from the application discovery bud
     now: () => 1_000,
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   assert.equal((await fetch(`${base}/oauth/start`, { redirect: "manual" })).status, 302);
   assert.equal((await fetch(`${base}/oauth/start`, { redirect: "manual" })).status, 429);
@@ -533,7 +534,7 @@ test("AGT-116 gateway allowlists redirect targets and falls back to /", async (t
     requestAgent: async () => ({ status: 302, data: Buffer.alloc(0), headers: { location: allowed } }),
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
   const response = await fetch(`${base}/oauth/start`, { redirect: "manual" });
   assert.equal(response.status, 302);
   assert.equal(response.headers.get("location"), allowed);
@@ -590,7 +591,7 @@ test("AGT-116 login ignores a caller-provided session id and issues a fresh one"
     },
   });
   const gatewayBase = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const start = await fetch(`${gatewayBase}/oauth/start`, { redirect: "manual" });
   const state = startUrl(start).searchParams.get("state");
@@ -631,7 +632,7 @@ test("AGT-116 gateway forwards only a well-formed application session cookie", a
     }),
   });
   const base = await gateway.start(0);
-  t.after(() => gateway.stop());
+  addCleanupStop(t, () => gateway.stop());
 
   const response = await fetch(`${base}/oauth/callback?state=${"S".repeat(43)}&code=abc`, { redirect: "manual" });
   assert.equal(response.status, 302);

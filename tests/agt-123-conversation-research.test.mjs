@@ -7,7 +7,7 @@
  * a capture double so the composition is observable.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -24,6 +24,7 @@ import {
 import { createReadPageTool, readPage } from "../src/research/tools/read-page.mjs";
 import { fakeAppDeps } from "./helpers/app-fixture.mjs";
 import { sendHtml, sendRedirect, startFixtureServer } from "./helpers/fixture-server.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const NOW = new Date("2026-12-12T03:00:00.000Z");
 const ACCOUNT = "acct_agt123";
@@ -74,7 +75,7 @@ function captureAsk() {
 
 async function conversationTools(t, research) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt123-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const stateDir = join(dir, "state");
   const now = () => new Date(NOW);
   const ask = captureAsk();
@@ -120,7 +121,7 @@ test("AGT-123 disabling research keeps the previous memory-only tool set", async
 
 test("AGT-123 composition root hands the conversation service the server-owned research tools", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt123-app-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const search = fakeTool(SEARCH, async () => searchResult("ok"));
   const read = fakeTool(READ, async () => searchResult("ok"));
   const captured = [];
@@ -152,7 +153,7 @@ test("AGT-123 composition root hands the conversation service the server-owned r
     log: () => {},
   });
   await app.start();
-  t.after(() => app.stop({ reason: "test" }));
+  addCleanupStop(t, () => app.stop({ reason: "test" }));
 
   assert.equal(captured.length, 1);
   assert.equal(captured[0].research.enabled, true);

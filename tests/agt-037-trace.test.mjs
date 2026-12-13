@@ -5,7 +5,7 @@
  * store, the scheduler, the delivery store/coordinator and the API are real.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,12 +15,13 @@ import { readResearchRun } from "../src/research/index.mjs";
 import { assertRunShape, createRunStore } from "../src/research/run-store.mjs";
 import { createChatRunRecorder, toChatRunRecord } from "../src/runs/chat-runs.mjs";
 import { completedPort, createFakeClock, researchDeps } from "./helpers/scheduler-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const PERSONAL_TARGET = Object.freeze([{ type: "open_id", id: "ou_personal1", label: "owner" }]);
 
 async function tempDir(t, prefix = "cloud-agent-trace-") {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -126,7 +127,7 @@ test("trace: schedule trigger 鈫?run 鈫?delivery all carry one runId and the A
     shutdownTimeoutMs: 500,
   });
   const address = await api.start();
-  t.after(async () => {
+  addCleanupStop(t, async () => {
     await api.stop();
     await delivering.scheduler.stop();
   });

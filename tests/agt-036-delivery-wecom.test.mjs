@@ -11,7 +11,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCloudAgentApp } from "../src/app.mjs";
@@ -22,6 +22,7 @@ import { DELIVERY_ERROR, DELIVERY_RUN_STATUS, DELIVERY_STATUS } from "../src/del
 import { createWecomDeliverySender } from "../src/delivery/wecom-sender.mjs";
 import { RUN_ID, fakeSendMessage, makeRun } from "./helpers/delivery-fixture.mjs";
 import { fakeAppDeps } from "./helpers/app-fixture.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const CLOCK = () => new Date("2026-11-04T02:30:00.000Z");
 const WECOM_USER_TARGET = Object.freeze([{ type: "wecom_user", id: "zhangsan", label: "单聊" }]);
@@ -29,7 +30,7 @@ const WECOM_CHAT_TARGET = Object.freeze([{ type: "wecom_chat", id: "wr_chat_0001
 
 async function tempRoot(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt-036-delivery-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -298,7 +299,7 @@ describe("AGT-036 delivery: composition root wiring", () => {
   test("the coordinator receives WeCom senders that use the channel's own transport", async (t) => {
     const stateDir = await tempRoot(t);
     const { app, captured, wecomTransport } = appWith({ stateDir });
-    t.after(() => app.stop().catch(() => {}));
+    addCleanupStop(t, () => app.stop().catch(() => {}));
     await app.start();
 
     assert.ok(captured.delivery.senders?.wecom_user, "the composition root wires wecom_user");
@@ -348,7 +349,7 @@ describe("AGT-036 delivery: composition root wiring", () => {
         },
       },
     });
-    t.after(() => offline.stop().catch(() => {}));
+    addCleanupStop(t, () => offline.stop().catch(() => {}));
     await offline.start();
     assert.equal(offline.describe().delivery.wecomSender, false);
 
@@ -407,7 +408,7 @@ describe("AGT-036 delivery: composition root wiring", () => {
         }),
       },
     });
-    t.after(() => app.stop().catch(() => {}));
+    addCleanupStop(t, () => app.stop().catch(() => {}));
     await app.start();
 
     const acked = await captured.delivery.senders.wecom_user({

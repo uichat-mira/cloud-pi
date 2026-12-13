@@ -5,7 +5,7 @@
  * from drifting or duplicating the same constructor blocks.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,6 +18,7 @@ import { createImBindingService } from "../../src/im/bindings.mjs";
 import { createOctopBindingRunner } from "../../src/im/octop-binding.mjs";
 import { createOctopLifecycle } from "../../src/im/octop-lifecycle.mjs";
 import { createMemoryStore } from "../../src/memory/store.mjs";
+import { addCleanupStop, useTempDir } from "./temp-app.mjs";
 
 export const ACCOUNT_A = "acct_qr_alice";
 export const ACCOUNT_B = "acct_qr_bob";
@@ -133,7 +134,7 @@ export async function startHarness(
   { prefix = "cloud-pi-agt133-", withOctop = true, bindings: bindingOptions = {} } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   const stateDir = join(dir, "state");
   const clock = createClock();
   const now = () => clock.now();
@@ -180,7 +181,7 @@ export function createRunner(h) {
 
 export async function makeMarkerDir(t) {
   const dir = await mkdtemp(join(tmpdir(), "cloud-pi-octop-life-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  useTempDir(t, dir);
   return dir;
 }
 
@@ -240,7 +241,7 @@ export async function startApi(t, h, { sessions = { sid_a: ACCOUNT_A, sid_b: ACC
     shutdownTimeoutMs: 300,
   });
   const address = await api.start();
-  t.after(() => api.stop().catch(() => {}));
+  addCleanupStop(t, () => api.stop().catch(() => {}));
   async function request(method, path, { sid, body, origin } = {}) {
     const headers = { accept: "application/json" };
     if (sid) headers.cookie = `cloud_pi_session=${sid}`;

@@ -28,6 +28,7 @@ import {
   startApi,
   startHarness,
 } from "./helpers/octop-fixture.mjs";
+import { addCleanupStop } from "./helpers/temp-app.mjs";
 
 test("AGT-133 QR state machine is pending/scanned/success, persists 0600 credentials and unbinds immediately", async (t) => {
   const h = await startHarness(t);
@@ -218,7 +219,7 @@ async function startBridge(t, h) {
     logger: { info() {}, warn() {} },
   });
   await bridge.start();
-  t.after(() => bridge.stop().catch(() => {}));
+  addCleanupStop(t, () => bridge.stop().catch(() => {}));
 
   async function post(path, body, { sign = true, timestamp = String(Date.now()) } = {}) {
     const raw = body === undefined ? "" : JSON.stringify(body);
