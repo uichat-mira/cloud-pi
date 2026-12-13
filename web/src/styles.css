@@ -299,6 +299,85 @@ button.full {
   line-height: 1.55;
 }
 
+.message-markdown {
+  white-space: normal;
+}
+
+.message-markdown p {
+  margin: 0 0 0.6rem;
+}
+
+.message-markdown > :last-child,
+.message-markdown .markdown-source > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown h1,
+.message-markdown h2,
+.message-markdown h3,
+.message-markdown h4,
+.message-markdown h5,
+.message-markdown h6 {
+  margin: 0.15rem 0 0.5rem;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.message-markdown ul,
+.message-markdown ol {
+  margin: 0 0 0.6rem;
+  padding-left: 1.4rem;
+}
+
+.message-markdown li + li {
+  margin-top: 0.2rem;
+}
+
+.message-markdown blockquote {
+  margin: 0 0 0.6rem;
+  padding: 0.2rem 0.75rem;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.message-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  background: #0f1419;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.05rem 0.3rem;
+}
+
+.message-markdown pre {
+  margin: 0 0 0.6rem;
+  padding: 0.6rem 0.7rem;
+  background: #0f1419;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow-x: auto;
+}
+
+.message-markdown pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.message-markdown a {
+  color: #8fc2ff;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.message-markdown .markdown-source {
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+}
+
 .status {
   font-size: 0.72rem;
   padding: 0.12rem 0.4rem;
