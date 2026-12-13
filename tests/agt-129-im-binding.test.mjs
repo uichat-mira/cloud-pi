@@ -372,5 +372,5 @@ test("AGT-129 Web binding API is authenticated, account-scoped and unbound immed
     origin: PUBLIC_ORIGIN,
     body: { platform: "qq" },
   });
-  assert.equal(deferred.status, 400, "QQ/WeChat binding is not implemented in this card");
+  assert.equal(deferred.status, 400, "QQ uses the AGT-133 QR endpoint, not the Feishu token endpoint");
 });

@@ -10,6 +10,7 @@ import type {
   ConversationSummary,
   ImBindingsView,
   ImBindTokenView,
+  ImQrBindView,
   MemoryListPage,
   MessageListPage,
   RunView,
@@ -213,6 +214,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     createImBindToken(platform = "feishu") {
       return request<ImBindTokenView>("POST", "/v1/im/bindings/token", { platform });
+    },
+
+    startImQrBind(platform: string) {
+      return request<ImQrBindView>("POST", "/v1/im/bindings/qr", { platform });
+    },
+
+    pollImQrBind(platform: string, taskId: string) {
+      return request<ImQrBindView>("POST", "/v1/im/bindings/qr/poll", { platform, taskId });
     },
 
     deleteImBinding(platform: string) {
