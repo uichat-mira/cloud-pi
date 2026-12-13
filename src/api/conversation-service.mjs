@@ -17,6 +17,13 @@ import {
   CONVERSATION_RESEARCH_LIMITS,
 } from "../conversation/research-tools.mjs";
 import {
+  ATTACHMENT_KIND,
+  ATTACHMENT_LIMITS,
+  attachmentKindFor,
+  isValidAttachmentId,
+  renderTextAttachments,
+} from "../conversation/attachments.mjs";
+import {
   CONVERSATION_STATUS,
   ConversationStoreError,
   isValidConversationId,
@@ -25,6 +32,7 @@ import {
 import { MemoryStoreError, isValidMemoryId } from "../memory/store.mjs";
 import { MODEL_REGISTRY_ERROR, ModelRegistryError } from "../models/registry.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
+import { MULTIPART_ERROR, MultipartError, parseMultipart } from "./multipart.mjs";
 
 export const CONVERSATION_LIMITS = Object.freeze({
   maxTitleChars: 80,
@@ -97,6 +105,64 @@ function trimToUtf8Bytes(text, maxBytes) {
     bytes += size;
   }
   return out;
+}
+
+const FILENAME_MIME = Object.freeze({
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+});
+
+function mimeFromFilename(filename) {
+  if (typeof filename !== "string") return null;
+  const dot = filename.lastIndexOf(".");
+  if (dot === -1) return null;
+  return FILENAME_MIME[filename.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+function toAttachmentView(record) {
+  return {
+    attachmentId: record.attachmentId,
+    mimeType: record.mimeType,
+    kind: record.kind,
+    size: record.size,
+    sha256: record.sha256,
+    filename: record.filename,
+    createdAt: record.createdAt,
+  };
+}
+
+function mapMultipartError(error) {
+  if (error instanceof MultipartError) {
+    if (error.code === MULTIPART_ERROR.UNSUPPORTED) {
+      return new ApiError(API_ERROR.UNSUPPORTED_MEDIA_TYPE, "request body must be multipart/form-data");
+    }
+    return invalid("malformed multipart body");
+  }
+  return error;
+}
+
+function normalizeAttachmentIds(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw invalid("attachmentIds must be an array");
+  if (value.length > ATTACHMENT_LIMITS.maxAttachmentsPerMessage) {
+    throw invalid(`a message may reference at most ${ATTACHMENT_LIMITS.maxAttachmentsPerMessage} attachments`);
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const entry of value) {
+    if (!isValidAttachmentId(entry)) throw invalid("attachmentIds contains an invalid id");
+    if (seen.has(entry)) throw invalid("attachmentIds must not contain duplicates");
+    seen.add(entry);
+    ids.push(entry);
+  }
+  return ids;
 }
 
 export function deriveConversationTitle(content) {
@@ -228,6 +294,8 @@ function resolveResearchPolicy(research, accountId) {
  *   `{ enabled, tools, limits }` or `({ accountId }) => policy`
  * @param {object} [options.modelRegistry] multi-model registry; when omitted the
  *   legacy single-model runtime configuration is used unchanged
+ * @param {object} [options.attachmentStore] AGT-127 attachment storage; when
+ *   omitted the upload/attachment-read endpoints report `busy`
  * @param {object} [options.logger]
  */
 export function createConversationService({
@@ -238,6 +306,7 @@ export function createConversationService({
   contextOptions = {},
   research = null,
   modelRegistry = null,
+  attachmentStore = null,
   logger = {},
 } = {}) {
   if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
@@ -442,7 +511,8 @@ export function createConversationService({
       }
       clientRequestId = body.clientRequestId;
     }
-    return { content, maxOutputTokens, clientRequestId };
+    const attachmentIds = normalizeAttachmentIds(body.attachmentIds);
+    return { content, maxOutputTokens, clientRequestId, attachmentIds };
   }
 
   async function historyAndCounts(accountId, conversationId) {
@@ -502,6 +572,114 @@ export function createConversationService({
     return null;
   }
 
+  async function createAttachment(conversationId, { rawBody, contentType } = {}, { accountId } = {}) {
+    if (!isValidConversationId(conversationId)) throw notFound();
+    if (!attachmentStore) throw new ApiError(API_ERROR.BUSY, "attachment store is not configured");
+    const record = await conversationStore.getConversation(accountId, conversationId);
+    if (!record) throw notFound();
+
+    let parts;
+    try {
+      parts = parseMultipart(contentType, rawBody);
+    } catch (error) {
+      throw mapMultipartError(error);
+    }
+    const file = parts.find((part) => typeof part.filename === "string" && part.filename.length > 0) ??
+      parts.find((part) => part.name === "file") ??
+      parts.find((part) => typeof part.contentType === "string");
+    if (!file || !Buffer.isBuffer(file.data)) {
+      throw invalid("multipart body must include a file part");
+    }
+    if (file.data.length > ATTACHMENT_LIMITS.maxFileBytes) {
+      throw new ApiError(
+        API_ERROR.PAYLOAD_TOO_LARGE,
+        `attachment must not exceed ${ATTACHMENT_LIMITS.maxFileBytes} bytes`,
+      );
+    }
+
+    const declared = file.contentType ?? mimeFromFilename(file.filename);
+    const classified = attachmentKindFor(declared);
+    if (!classified) {
+      throw new ApiError(
+        API_ERROR.UNSUPPORTED_MEDIA_TYPE,
+        "unsupported attachment type; allowed: image/png, image/jpeg, image/webp, text/plain, text/markdown, text/csv, application/json",
+      );
+    }
+    if (classified.kind === ATTACHMENT_KIND.TEXT && file.data.length > ATTACHMENT_LIMITS.maxTextFileBytes) {
+      throw new ApiError(
+        API_ERROR.PAYLOAD_TOO_LARGE,
+        `text attachment must not exceed ${ATTACHMENT_LIMITS.maxTextFileBytes} bytes`,
+      );
+    }
+
+    const stored = await attachmentStore.createAttachment({
+      accountId,
+      conversationId,
+      kind: classified.kind,
+      mimeType: classified.mimeType,
+      data: file.data,
+      filename: file.filename,
+    });
+    return toAttachmentView(stored);
+  }
+
+  /**
+   * Validate and load the attachments referenced by one message. Any foreign or
+   * missing attachment is a plain 404; size/count refusals happen before a
+   * message or run is written.
+   */
+  async function resolveAttachments(accountId, conversationId, attachmentIds) {
+    if (attachmentIds.length === 0) {
+      return { images: [], textBlock: "", truncatedAttachmentIds: [], attachmentIds: [] };
+    }
+    if (!attachmentStore) throw new ApiError(API_ERROR.BUSY, "attachment store is not configured");
+
+    const loaded = [];
+    for (const attachmentId of attachmentIds) {
+      const entry = await attachmentStore.readAttachment(accountId, conversationId, attachmentId);
+      if (!entry) throw notFound("attachment not found");
+      loaded.push(entry);
+    }
+
+    const images = [];
+    const textEntries = [];
+    let imageBytes = 0;
+    let remainingTextChars = ATTACHMENT_LIMITS.maxTextExtractChars;
+    for (const { record, data } of loaded) {
+      if (record.kind === ATTACHMENT_KIND.IMAGE) {
+        images.push({ type: "image", data: data.toString("base64"), mimeType: record.mimeType });
+        imageBytes += data.length;
+        continue;
+      }
+      const decoded = data.toString("utf8");
+      const kept = decoded.slice(0, Math.max(0, remainingTextChars));
+      remainingTextChars -= kept.length;
+      textEntries.push({
+        record,
+        content: kept,
+        truncated: kept.length < decoded.length,
+      });
+    }
+
+    if (images.length > ATTACHMENT_LIMITS.maxImagesPerMessage) {
+      throw invalid(`a message may reference at most ${ATTACHMENT_LIMITS.maxImagesPerMessage} images`);
+    }
+    if (imageBytes > ATTACHMENT_LIMITS.maxImageTotalBytes) {
+      throw new ApiError(
+        API_ERROR.PAYLOAD_TOO_LARGE,
+        `image attachments must not exceed ${ATTACHMENT_LIMITS.maxImageTotalBytes} bytes in total`,
+      );
+    }
+
+    const rendered = renderTextAttachments(textEntries);
+    return {
+      images,
+      textBlock: rendered.text,
+      truncatedAttachmentIds: rendered.truncatedAttachmentIds,
+      attachmentIds: loaded.map((entry) => entry.record.attachmentId),
+    };
+  }
+
   async function appendMessage(conversationId, body, { accountId } = {}) {
     if (!isValidConversationId(conversationId)) throw notFound();
     if (!isObject(body)) throw invalid("request body must be a JSON object");
@@ -529,6 +707,11 @@ export function createConversationService({
       if (cached) return { ...cached.view, reused: true };
     }
 
+    const attachments = await resolveAttachments(accountId, conversationId, input.attachmentIds);
+    if (attachments.images.length > 0 && selectedModel?.supportsVision !== true) {
+      throw invalid("the selected model does not support image attachments");
+    }
+
     const inFlight = await activeRunState(accountId, conversationId, record);
     if (inFlight) throw conflict("the conversation already has an in-flight run");
 
@@ -542,6 +725,9 @@ export function createConversationService({
       userContent: input.content,
       options: runContextOptions,
     });
+    const prompt = attachments.textBlock
+      ? `${assembled.prompt}\n${attachments.textBlock}`
+      : assembled.prompt;
 
     const createdAt = clock().toISOString();
     const userMessage = await conversationStore.appendMessage({
@@ -585,7 +771,7 @@ export function createConversationService({
     try {
       created = await ask.create(
         {
-          prompt: assembled.prompt,
+          prompt,
           maxOutputTokens: input.maxOutputTokens,
           ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
         },
@@ -594,12 +780,19 @@ export function createConversationService({
           assembled: true,
           customTools: [...researchTools, memoryTool],
           ...(selectedModel ? { model: selectedModel } : {}),
+          ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {
             conversationId,
             turnIndex: terminalAssistantCount + 1,
             contextTurns: assembled.contextTurns,
             trimmed: assembled.trimmed,
             memoryIdsUsed: assembled.memoryIdsUsed,
+            ...(attachments.attachmentIds.length > 0
+              ? {
+                  attachmentIds: attachments.attachmentIds,
+                  truncatedAttachmentIds: attachments.truncatedAttachmentIds,
+                }
+              : {}),
             ...(selectedModel ? { model: selectedModel.id } : {}),
           },
           onTerminal: async (view) => {
@@ -654,6 +847,12 @@ export function createConversationService({
           status: created.status,
           eventsUrl: created.eventsUrl,
           createdAt: priorUser.createdAt,
+          ...(attachments.attachmentIds.length > 0
+            ? {
+                attachmentIds: attachments.attachmentIds,
+                truncatedAttachmentIds: attachments.truncatedAttachmentIds,
+              }
+            : {}),
         };
         if (input.clientRequestId) {
           idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
@@ -682,6 +881,12 @@ export function createConversationService({
       status: created.status,
       eventsUrl: created.eventsUrl,
       createdAt,
+      ...(attachments.attachmentIds.length > 0
+        ? {
+            attachmentIds: attachments.attachmentIds,
+            truncatedAttachmentIds: attachments.truncatedAttachmentIds,
+          }
+        : {}),
     };
     if (input.clientRequestId) {
       idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
@@ -723,6 +928,7 @@ export function createConversationService({
     deleteConversation,
     listMessages,
     appendMessage,
+    createAttachment,
     listMemory,
     deleteMemory,
     listModels,

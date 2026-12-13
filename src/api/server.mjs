@@ -18,6 +18,7 @@ import { createApiController } from "./controller.mjs";
 import { ASK_LIMITS, createAskService } from "./ask-service.mjs";
 import { MCP_DEFAULTS, loadMcpConfig } from "../mcp/config.mjs";
 import { createMcpService } from "../mcp/server.mjs";
+import { ATTACHMENT_LIMITS } from "../conversation/attachments.mjs";
 import {
   APPLICATION_CLIENT_IP_HEADER,
   APPLICATION_LIMITS,
@@ -74,6 +75,33 @@ async function readJsonBody(req, maxBodyBytes) {
   } catch {
     throw new ApiError(API_ERROR.INVALID_REQUEST, "request body is not valid JSON");
   }
+}
+
+/**
+ * Read a bounded raw request body (multipart upload). The bytes are never
+ * decoded as JSON and never logged.
+ */
+async function readRawBody(req, maxBodyBytes) {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > maxBodyBytes) {
+    throw new ApiError(API_ERROR.PAYLOAD_TOO_LARGE, `request body must not exceed ${maxBodyBytes} bytes`);
+  }
+  const chunks = [];
+  let total = 0;
+  let tooLarge = false;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBodyBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!tooLarge) chunks.push(chunk);
+  }
+  if (tooLarge) {
+    throw new ApiError(API_ERROR.PAYLOAD_TOO_LARGE, `request body must not exceed ${maxBodyBytes} bytes`);
+  }
+  return total === 0 ? undefined : Buffer.concat(chunks);
 }
 
 /**
@@ -492,6 +520,23 @@ export function createManagementApi(options = {}) {
           body,
         });
         write({ ...result, route: mcpPath ? "mcp" : "mcp.resource_metadata" });
+        return;
+      }
+      // A conversation attachment is raw multipart bytes, not JSON. It has its
+      // own bounded reader so the JSON body cap does not apply.
+      const attachmentUploadPath =
+        req.method === "POST" && /^\/v1\/conversations\/[^/]+\/attachments\/?$/.test(url.pathname);
+      if (attachmentUploadPath) {
+        const rawBody = await readRawBody(req, ATTACHMENT_LIMITS.maxUploadBytes);
+        const result = await router.dispatch({
+          method: req.method,
+          pathname: url.pathname,
+          query,
+          headers: req.headers,
+          rawBody,
+          contentType: req.headers["content-type"],
+        });
+        write(result);
         return;
       }
       // An Ask prompt may be up to 128KB; the JSON envelope needs a little

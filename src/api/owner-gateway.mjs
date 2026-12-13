@@ -31,6 +31,7 @@ import {
   OAUTH_START_PATH,
   readCookie,
 } from "../mira/oauth.mjs";
+import { ATTACHMENT_LIMITS } from "../conversation/attachments.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
 import { createWindowRateLimiter } from "./rate-limit.mjs";
 import { createWebStaticService } from "./web-static.mjs";
@@ -48,6 +49,7 @@ const MEMORY_ID = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const INSTANCE_TICKET = /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_BODY = 16_384;
 const ASK_MAX_BODY = ASK_LIMITS.maxPromptBytes + 8 * 1024;
+const ATTACHMENT_MAX_BODY = ATTACHMENT_LIMITS.maxUploadBytes;
 const AUTH_CACHE_TTL_MS = 45_000;
 // SSE frames carry a 15s heartbeat upstream, so this only bounds a truly dead
 // connection. It must not inherit the 10s control-route timeout.
@@ -325,6 +327,10 @@ function authorizedPath(method, raw) {
       }
       return null;
     }
+    if (parts.length === 4 && parts[3] === "attachments") {
+      if (method === "POST" && !u.search) return base + "/attachments";
+      return null;
+    }
     if (parts.length === 4 && parts[3] === "messages") {
       if (method === "POST" && !u.search) return base + "/messages";
       if (method !== "GET") return null;
@@ -467,7 +473,7 @@ function respond(res, status, payload, headers = {}) {
 function upstreamHeaders({ body, accountId, headers = {} }) {
   const out = { ...headers };
   if (body?.length) {
-    out["content-type"] = "application/json";
+    if (!out["content-type"]) out["content-type"] = "application/json";
     out["content-length"] = body.length;
   }
   // The verified Cloud Auth account id is the only identity the loopback API
@@ -818,12 +824,21 @@ export function createOwnerGateway({
               headers["x-csrf-token"] = req.headers["x-csrf-token"];
             }
           }
-          const maxBody = isAskPath(path) ? ASK_MAX_BODY : MAX_BODY;
+          const isAttachmentUpload = /^\/v1\/conversations\/[^/]+\/attachments$/.test(path);
+          const maxBody = isAskPath(path)
+            ? ASK_MAX_BODY
+            : isAttachmentUpload
+              ? ATTACHMENT_MAX_BODY
+              : MAX_BODY;
           const body = ["POST", "PATCH"].includes(method)
             ? await collectBody(req, maxBody)
             : undefined;
           if (body === null) return respond(res, 413, { error: "request_too_large" });
-          if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
+          if (isAttachmentUpload) {
+            // Multipart bytes are forwarded untouched; the loopback API parses
+            // and validates the boundary and supported types.
+            headers["content-type"] = req.headers["content-type"] ?? "";
+          } else if (body?.length && !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) {
             return respond(res, 415, { error: "json_required" });
           }
           if (isAskPath(path)) {

@@ -584,17 +584,17 @@ export function createAskService({
     }
     if (grant) quotaGrants.set(runKey(ownerAccountId, run.runId), grant);
 
-    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools, extras.model);
+    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools, extras.model, extras.images);
     const current = (await readRun(ownerAccountId, run.runId)) ?? run;
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
 
-  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, model, assembled = false } = {}) {
+  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, model, images, assembled = false } = {}) {
     const ownerAccountId = accountFor(requestAccountId);
     const input = validateCreateBody(body, { assembled });
     const nowDate = clock();
     const nowMs = nowDate.getTime();
-    const extras = { meta, customTools, onTerminal, model };
+    const extras = { meta, customTools, onTerminal, model, images };
     prune(nowMs);
 
     if (input.clientRequestId) {
@@ -619,7 +619,7 @@ export function createAskService({
     return await createNew(ownerAccountId, input, nowDate, nowMs, null, extras);
   }
 
-  function startExecution(ownerAccountId, runId, prompt, customTools, model) {
+  function startExecution(ownerAccountId, runId, prompt, customTools, model, images) {
     const key = runKey(ownerAccountId, runId);
     const controller = new AbortController();
     activeRuns.set(key, controller);
@@ -628,13 +628,13 @@ export function createAskService({
         activeRuns.delete(key);
         return;
       }
-      void execute(ownerAccountId, runId, prompt, controller, customTools, model).catch((error) => {
+      void execute(ownerAccountId, runId, prompt, controller, customTools, model, images).catch((error) => {
         logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
       });
     });
   }
 
-  async function execute(ownerAccountId, runId, prompt, controller, customTools, model) {
+  async function execute(ownerAccountId, runId, prompt, controller, customTools, model, images) {
     const key = runKey(ownerAccountId, runId);
     if (terminalOps.has(key)) {
       activeRuns.delete(key);
@@ -646,6 +646,7 @@ export function createAskService({
         signal: controller.signal,
         customTools,
         ...(model ? { model } : {}),
+        ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
         onEvent: (event) => {
           if (terminalOps.has(key)) return;
           if (event?.type === "text_delta") {

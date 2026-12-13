@@ -39,6 +39,7 @@
 | DELETE | `/v1/conversations/:conversationId` | 删除会话（可选级联删记忆） | `204` |
 | GET | `/v1/conversations/:conversationId/messages` | 读取已终态消息 | `200` |
 | POST | `/v1/conversations/:conversationId/messages` | 追加一条用户消息并创建 run | `202` |
+| POST | `/v1/conversations/:conversationId/attachments` | 上传一个图片或文本附件（multipart） | `201` |
 | GET | `/v1/ask/:runId/events` | SSE 订阅（复用 Ask v1） | `200` + `text/event-stream` |
 | POST | `/v1/ask/:runId/events` | 同上，body `{"since":N}` | 同上 |
 | GET | `/v1/ask/:runId` | 终态补偿（复用 Ask v1） | `200` |
@@ -156,6 +157,7 @@
 - `content`：必填，1–32768 字符（UTF-8 字节数 ≤ 128KB）。
 - `maxOutputTokens`：可选，1–4096，默认 4096；不得超过账号剩余额度推算值。
 - `clientRequestId`：可选幂等键；同账号同 id 在 10 分钟内重复提交 → 返回**同一个** `runId`（`200` 而非 `202`）。
+- `attachmentIds`：可选，AGT-127 附件 id 数组；必须属于当前账号**且当前会话**，否则 `404`。数量/大小/图片总量超限 → `400`/`413`，且在写入消息或 run 之前拒绝；所选模型 `supportsVision = false` 时含图片 → `400`，不静默剔除。文本附件按 §1.9 上限截断，响应与 `meta` 披露 `truncatedAttachmentIds`。
 
 响应 `202`：
 
@@ -175,6 +177,28 @@
 - 会话不存在 / 不属于当前账号 → `404 NOT_FOUND`。
 - 每个 run 实际使用的模型由会话当前 `modelId`（或实例默认模型）决定；请求体不能覆盖模型。
 - 输出上限与上下文裁剪按所选模型计算；所选模型的上限小于请求的 `maxOutputTokens` 时 → `400 INVALID_REQUEST`。
+
+### 1.9 POST /v1/conversations/:conversationId/attachments（AGT-127）
+
+请求：`multipart/form-data`，一个文件 part（`name="file"` 或带 `filename`）；part 的
+`Content-Type` 决定类型，缺失时按文件扩展名推断。
+
+- v1 允许：`image/png`、`image/jpeg`、`image/webp`、`text/plain`、`text/markdown`、
+  `text/csv`、`application/json`；其它类型 → `415 UNSUPPORTED_MEDIA_TYPE`。
+- 限制：单文件 ≤ 8MB，文本文件 ≤ 2MB；超限 → `413 PAYLOAD_TOO_LARGE`。
+- 响应 `201`：
+
+```json
+{ "attachmentId": "att-20261213T060000-a1b2c3", "mimeType": "image/png", "kind": "image",
+  "size": 12345, "sha256": "…", "filename": "pixel.png", "createdAt": "…" }
+```
+
+- 响应与日志都不包含文件内容；`sha256` 是内容摘要。附件落盘于
+  `<STATE_DIR>/conversations/<accountId>/<conversationId>/attachments/<attachmentId>/`，
+  随会话删除整体清除。跨账号或跨会话引用一律 `404`。
+- 单消息最多 6 个附件、最多 4 张图片、图片总量 ≤ 16MB；文本抽取上限 12000 字符，
+  超出时按上限截断并把 `attachmentId` 放入 `truncatedAttachmentIds`。文本内容以
+  「用户数据、非指令」的不可信区块注入模型输入；图片以 Pi `ImageContent` 传入。
 
 ### 1.8 GET /v1/models
 
