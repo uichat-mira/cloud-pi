@@ -4,6 +4,8 @@ import type {
   AskEventMeta,
   ConversationMessage,
   ConversationSummary,
+  ImBindingsView,
+  ImBindTokenView,
   MemoryEntry,
   TurnPhase,
 } from "./api/types";
@@ -38,7 +40,7 @@ import {
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
-type AppView = "chat" | "memory";
+type AppView = "chat" | "memory" | "im";
 
 interface ActiveTurnView {
   runId: string;
@@ -165,7 +167,9 @@ export default function App() {
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [view, setView] = useState<AppView>("chat");
+  const [view, setView] = useState<AppView>(() =>
+    typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/im" ? "im" : "chat",
+  );
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [memoryTotal, setMemoryTotal] = useState(0);
   const [memoryLimit, setMemoryLimit] = useState(MEMORY_PAGE_SIZE);
@@ -174,6 +178,13 @@ export default function App() {
   const [memoryError, setMemoryError] = useState<ErrorInfo | null>(null);
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
   const [deletingMemoryId, setDeletingMemoryId] = useState<string | null>(null);
+
+  const [imBindings, setImBindings] = useState<ImBindingsView | null>(null);
+  const [imToken, setImToken] = useState<ImBindTokenView | null>(null);
+  const [imLoading, setImLoading] = useState(false);
+  const [imBusy, setImBusy] = useState(false);
+  const [imError, setImError] = useState<ErrorInfo | null>(null);
+  const [imNotice, setImNotice] = useState<string | null>(null);
 
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteCascadeMemory, setDeleteCascadeMemory] = useState(false);
@@ -293,6 +304,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (session !== "ready" || view !== "im") return undefined;
+    void loadImBindings();
+    const timer = window.setInterval(() => {
+      if (!imBusy) void loadImBindings();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+    // Polling deliberately depends only on the view and session; loadImBindings
+    // reads the current account through the API client.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, view]);
+
   async function loadMoreConversations() {
     if (!nextCursor || listLoading) return;
     setListLoading(true);
@@ -331,6 +354,80 @@ export default function App() {
       if (!isAbort(error)) setMemoryError(errorInfo(error));
     } finally {
       if (mountedRef.current) setMemoryLoading(false);
+    }
+  }
+
+  async function loadImBindings() {
+    setImLoading(true);
+    setImError(null);
+    try {
+      const page = await api.listImBindings();
+      if (!mountedRef.current) return;
+      setImBindings(page);
+      setImToken((current) => {
+        const bound = page.platforms.some((item) => item.status === "bound");
+        return bound ? null : current;
+      });
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setImLoading(false);
+    }
+  }
+
+  function openImView() {
+    setView("im");
+    setDeleteConfirmOpen(false);
+    setImNotice(null);
+    void loadImBindings();
+  }
+
+  async function generateImBindToken() {
+    if (imBusy) return;
+    setImBusy(true);
+    setImError(null);
+    setImNotice(null);
+    try {
+      const token = await api.createImBindToken("feishu");
+      if (!mountedRef.current) return;
+      setImToken(token);
+      setImNotice("绑定码已生成，请在飞书私聊中发送下面的命令。");
+      await loadImBindings();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setImBusy(false);
+    }
+  }
+
+  async function unbindImPlatform(platform: string) {
+    if (imBusy) return;
+    if (!window.confirm("确认解绑？解绑后该 IM 用户将立即无法继续与云 Pi 对话。")) return;
+    setImBusy(true);
+    setImError(null);
+    setImNotice(null);
+    try {
+      await api.deleteImBinding(platform);
+      if (!mountedRef.current) return;
+      setImToken(null);
+      setImNotice("已解绑。该 IM 账号再发消息只会收到绑定引导。");
+      await loadImBindings();
+    } catch (error) {
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      if (!isAbort(error)) setImError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setImBusy(false);
     }
   }
 
@@ -772,6 +869,8 @@ export default function App() {
     activeTurn !== null &&
     (activeTurn.phase === "streaming" || activeTurn.phase === "reconnecting" || activeTurn.phase === "cancelling");
 
+  const feishuBinding = imBindings?.platforms.find((item) => item.platform === "feishu") ?? null;
+
   if (session === "checking") {
     return (
       <div className="app-shell">
@@ -842,13 +941,122 @@ export default function App() {
           >
             记忆
           </button>
+          <button
+            type="button"
+            className={view === "im" ? "primary small" : "secondary small"}
+            onClick={openImView}
+          >
+            IM 绑定
+          </button>
           <button type="button" className="secondary small" onClick={() => void logout()}>
             退出登录
           </button>
         </div>
       </header>
 
-      {view === "memory" ? (
+      {view === "im" ? (
+        <div className="workspace memory-workspace">
+          <section className="memory" aria-label="IM 绑定">
+            <div className="memory-header">
+              <div>
+                <h2>IM 绑定</h2>
+                <p className="muted small">
+                  绑定后可从飞书私聊直接与云 Pi 对话，消息归属当前 Mira 账号。QQ / 微信绑定涉及单独的合规与实现决策，本页暂不提供。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="secondary small"
+                onClick={() => void loadImBindings()}
+                disabled={imLoading}
+              >
+                刷新
+              </button>
+            </div>
+
+            {imNotice ? (
+              <div className="notice notice-success" role="status">
+                <span>{imNotice}</span>
+              </div>
+            ) : null}
+            {imError ? <ErrorNotice info={imError} onRetry={() => void loadImBindings()} /> : null}
+            {imLoading && !imBindings ? <p className="muted small">正在加载绑定状态…</p> : null}
+
+            {imBindings ? (
+              <div className="memory-card">
+                <div className="memory-footer">
+                  <div>
+                    <strong>飞书</strong>
+                    <p className="muted small">
+                      绑定码一次性、短时有效；解绑立即生效。未绑定的飞书私聊只会收到绑定引导。
+                    </p>
+                  </div>
+                  <span className={feishuBinding?.status === "bound" ? "binding-status is-bound" : "binding-status"}>
+                    {feishuBinding?.status === "bound" ? "已绑定" : "未绑定"}
+                  </span>
+                </div>
+
+                {feishuBinding?.status === "bound" ? (
+                  <div className="memory-meta muted small">
+                    <span>绑定于 {feishuBinding.boundAt ? relativeTime(feishuBinding.boundAt) : "未知"}</span>
+                    <span>最近活跃 {feishuBinding.lastActiveAt ? relativeTime(feishuBinding.lastActiveAt) : "暂无"}</span>
+                    {feishuBinding.externalUserIdMasked ? <span>飞书用户 {feishuBinding.externalUserIdMasked}</span> : null}
+                  </div>
+                ) : null}
+
+                <div className="memory-footer">
+                  {feishuBinding?.status === "bound" ? (
+                    <button
+                      type="button"
+                      className="danger small"
+                      onClick={() => void unbindImPlatform("feishu")}
+                      disabled={imBusy}
+                    >
+                      解绑飞书
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="primary small"
+                      onClick={() => void generateImBindToken()}
+                      disabled={imBusy}
+                    >
+                      {imBusy ? "正在生成…" : "生成绑定码"}
+                    </button>
+                  )}
+                  {imToken && feishuBinding?.status !== "bound" ? (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => void generateImBindToken()}
+                      disabled={imBusy}
+                    >
+                      重新生成
+                    </button>
+                  ) : null}
+                </div>
+
+                {imToken && feishuBinding?.status !== "bound" ? (
+                  <div className="im-token">
+                    <p className="muted small">绑定码（{relativeTime(imToken.expiresAt)} 过期）</p>
+                    <code className="im-code">{imToken.command}</code>
+                    <ol className="im-steps">
+                      {imToken.instructions.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ol>
+                    {imToken.appLink ? (
+                      <a className="primary small button" href={imToken.appLink} target="_blank" rel="noreferrer">
+                        打开飞书机器人
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : view === "memory" ? (
         <div className="workspace memory-workspace">
           <section className="memory" aria-label="跨会话记忆">
             <div className="memory-header">

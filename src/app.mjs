@@ -37,6 +37,7 @@ import { resolveRunsRoot } from "./research/run-store.mjs";
 import { createChatRunRecorder } from "./runs/chat-runs.mjs";
 import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
+import { createImBindingService } from "./im/bindings.mjs";
 import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
 
 /** Environment contract of the unified entry. Values are names only. */
@@ -200,6 +201,7 @@ export const defaultAppDeps = {
   createConversationStore,
   createMemoryStore,
   createConversationService,
+  createImBindingService,
   createInstanceTicketAuthenticator,
   loadConversationAuthConfig,
   async loadResearchDeps({ runsDir, env, log }) {
@@ -216,9 +218,18 @@ export const defaultAppDeps = {
     log({ level: "info", event: "cloud_agent_research_ready", runsDir });
     return { runtimePort, toolLayer, rootDir: runsDir, env, logger: { info: () => {}, warn: () => {} }, generateRunId };
   },
-  async startFeishu({ env, log, chatRuns, generateRunId }) {
+  async startFeishu({ env, log, chatRuns, generateRunId, imBindings, conversation, ask, publicOrigin }) {
     const { startFeishuService } = await import("./channels/feishu/service.mjs");
-    return await startFeishuService({ env, log, chatRuns, generateRunId });
+    return await startFeishuService({
+      env,
+      log,
+      chatRuns,
+      generateRunId,
+      imBindings,
+      conversation,
+      ask,
+      publicOrigin,
+    });
   },
   async startWecom({ env, log, chatRuns, generateRunId, stateDir, runResearch }) {
     const { createWecomService } = await import("./channels/wecom/service.mjs");
@@ -274,6 +285,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   let chatRuns = null;
   const channels = {};
   let feishuSender = null;
+  /** Account-bound Feishu private chat (AGT-129); always present in production. */
+  let imBindings = null;
+  let conversation = null;
+  let askService = null;
   /** Lazily bound WeCom delivery sender: the channel starts after the coordinator. */
   let wecomDelivery = null;
 
@@ -337,6 +352,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         log,
         chatRuns,
         generateRunId: collaborators.generateRunId,
+        imBindings,
+        conversation,
+        ask: askService,
+        publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
       });
       channels.feishu = service;
       // Delivery sends through the channel's own client: no second WebSocket and
@@ -461,7 +480,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       // One Ask service instance owns execution, listeners and terminal hooks;
       // both the HTTP ask routes and conversation turns share it so live SSE
       // deltas reach subscribers no matter which entry created the run.
-      const askService = collaborators.createAskService({
+      askService = collaborators.createAskService({
         store: askStore,
         runtime: askRuntime,
         now,
@@ -479,13 +498,23 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         now,
       });
       const memoryStore = collaborators.createMemoryStore({ stateDir: appConfig.stateDir, env, now });
-      const conversation = collaborators.createConversationService({
+      conversation = collaborators.createConversationService({
         conversationStore,
         memoryStore,
         ask: askService,
         now,
         contextOptions: {},
         logger: { warn: () => {} },
+      });
+      // Account-scoped IM bindings (AGT-129). Durable under the shared state
+      // directory, so a restart keeps both the binding and its conversation.
+      imBindings = collaborators.createImBindingService({
+        stateDir: appConfig.stateDir,
+        env,
+        now,
+        publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
+        feishuAppId: present(env.FEISHU_APP_ID) || undefined,
+        logger: { info: () => {}, warn: () => {} },
       });
       const conversationAuthConfig = collaborators.loadConversationAuthConfig(env, {
         // The registered APP_ID is operator configuration (same env name MCP
@@ -513,6 +542,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         askService,
         conversation,
         instanceAuth,
+        imBindings,
         stateDir: appConfig.stateDir,
         applicationIdentity,
       });

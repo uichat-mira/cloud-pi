@@ -197,6 +197,7 @@ export function createApiController({
   conversation = null,
   instanceAuth = null,
   browserSession = null,
+  imBindings = null,
   publicOrigin = "https://pi.6260381.xyz",
 } = {}) {
   if (!scheduler || typeof scheduler.listSchedules !== "function") {
@@ -213,6 +214,18 @@ export function createApiController({
   function requireConversation() {
     if (!conversation) throw new ApiError(API_ERROR.BUSY, CONVERSATION_UNAVAILABLE_MESSAGE);
     return conversation;
+  }
+
+  function requireImBindings() {
+    if (!imBindings) throw new ApiError(API_ERROR.BUSY, "IM binding service is not configured");
+    return imBindings;
+  }
+
+  function mapImBindingError(error) {
+    if (error?.code === "unsupported_platform") {
+      return new ApiError(API_ERROR.INVALID_REQUEST, "only Feishu IM binding is supported");
+    }
+    return error;
   }
 
   /**
@@ -491,6 +504,37 @@ export function createApiController({
     async appendConversationMessage(conversationId, body, { headers = {} } = {}) {
       const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().appendMessage(conversationId, body, { accountId });
+    },
+
+    async listImBindings(query, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, false);
+      try {
+        return await requireImBindings().listBindings({ accountId });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async createImBindToken(body, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, true);
+      if (body !== undefined && body !== null && !isObject(body)) {
+        throw new ApiError(API_ERROR.INVALID_REQUEST, "request body must be a JSON object");
+      }
+      const platform = body?.platform ?? "feishu";
+      try {
+        return await requireImBindings().createBindToken({ accountId, platform });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
+    },
+
+    async deleteImBinding(platform, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, true);
+      try {
+        return await requireImBindings().unbind({ accountId, platform });
+      } catch (error) {
+        throw mapImBindingError(error);
+      }
     },
 
     async listMemory(query, { headers = {} } = {}) {

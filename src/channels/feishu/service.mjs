@@ -13,6 +13,7 @@ import { createFeishuChannel } from "./channel.mjs";
 import { loadFeishuConfig, describeFeishuConfig, maskId } from "./config.mjs";
 import { createFeishuTransport } from "./transport.mjs";
 import { createFeishuAgentRunner, createFeishuResearchRunner } from "./runtime.mjs";
+import { createFeishuBindingRunner } from "../../im/feishu-binding.mjs";
 
 /**
  * @param {object} [options]
@@ -27,6 +28,11 @@ import { createFeishuAgentRunner, createFeishuResearchRunner } from "./runtime.m
  * @param {object} [options.chatRuns] recorder that persists chat runs into the run
  *   store (`createChatRunRecorder()`); omitted means chat runs are not persisted
  * @param {() => string} [options.generateRunId] run-store compatible id generator
+ * @param {object} [options.imBindings] createImBindingService() instance; when
+ *   present, private chats are gated by an account binding (AGT-129)
+ * @param {object} [options.conversation] conversation service for bound IM turns
+ * @param {object} [options.ask] ask service used to await a conversation turn
+ * @param {string} [options.publicOrigin] Web origin used in binding guidance
  */
 export async function startFeishuService({
   env = process.env,
@@ -36,15 +42,33 @@ export async function startFeishuService({
   researchOptions = {},
   chatRuns,
   generateRunId,
+  imBindings,
+  conversation,
+  ask,
+  publicOrigin,
   createTransport = createFeishuTransport,
   createAgentRunner = createFeishuAgentRunner,
   createResearchRunner = createFeishuResearchRunner,
 } = {}) {
   const config = loadFeishuConfig(env);
+  if (imBindings && (!conversation || !ask)) {
+    throw new TypeError("account-bound Feishu chats require the conversation and ask services");
+  }
   const agent = createAgentRunner({ env, generateRunId, ...runtimeOptions });
   const research = createResearchRunner({ env, log, ...researchOptions });
   let transport;
   let channel;
+
+  const runTurn = imBindings
+    ? createFeishuBindingRunner({
+        bindings: imBindings,
+        conversation,
+        ask,
+        fallbackRunTurn: agent.runTurn,
+        publicOrigin,
+        log,
+      }).runTurn
+    : agent.runTurn;
 
   try {
     transport = createTransport({
@@ -59,7 +83,7 @@ export async function startFeishuService({
 
     channel = createFeishuChannel({
       botOpenId: () => transport.getBotOpenId(),
-      runTurn: agent.runTurn,
+      runTurn,
       runResearch: research.runResearch,
       reply: transport.reply,
       log,

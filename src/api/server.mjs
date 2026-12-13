@@ -267,6 +267,7 @@ export function createManagementApi(options = {}) {
     requireAskAccountHeader,
     conversation: options.conversation ?? null,
     instanceAuth: options.instanceAuth ?? null,
+    imBindings: options.imBindings ?? null,
     browserSession,
     publicOrigin,
   });
