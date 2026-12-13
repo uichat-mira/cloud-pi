@@ -58,11 +58,16 @@ async function tick() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function waitFor(predicate, { attempts = 50 } = {}) {
-  for (let index = 0; index < attempts; index += 1) {
+// Poll on a wall-clock deadline instead of a fixed number of event-loop turns:
+// registration completion crosses async file writes that can lag on a loaded CI
+// runner, which made a fixed 50-turn budget flaky.
+async function waitFor(predicate, { timeoutMs = 5_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  do {
     if (await predicate()) return true;
     await tick();
-  }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } while (Date.now() < deadline);
   return false;
 }
 
