@@ -364,6 +364,7 @@ export default function App() {
   const mountedRef = useRef(true);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const documentInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingAttachment[]>([]);
   const attachmentHistoryRef = useRef<Record<string, DisplayAttachment[]>>({});
   const uploadControllersRef = useRef(new Map<string, AbortController>());
@@ -1223,6 +1224,7 @@ export default function App() {
   function handleAttachmentSelection(files: FileList | null) {
     const selected = files ? Array.from(files) : [];
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (documentInputRef.current) documentInputRef.current.value = "";
     if (selected.length === 0 || !conversation) return;
     const supportsVision = modelSupportsVision(currentModel(conversation, modelsPage));
     const accepted: Array<{ file: File; kind: AttachmentKind }> = [];
@@ -2458,16 +2460,31 @@ export default function App() {
                 />
                 <div className="composer-actions">
                   <label
-                    className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
-                    title={supportsVision ? "插入图片或文本文件" : "当前模型仅支持文本文件"}
+                    className={`secondary attachment-trigger${insertDisabled || !supportsVision ? " is-disabled" : ""}`}
+                    title={supportsVision ? "插入图片（打开相册或相机）" : "当前模型不支持图片"}
                   >
-                    插入
+                    图片
                     <input
                       ref={fileInputRef}
                       type="file"
                       hidden
                       multiple
-                      accept={attachmentAccept(supportsVision)}
+                      accept="image/*"
+                      disabled={insertDisabled || !supportsVision}
+                      onChange={(event) => handleAttachmentSelection(event.target.files)}
+                    />
+                  </label>
+                  <label
+                    className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
+                    title="插入文本文件"
+                  >
+                    文件
+                    <input
+                      ref={documentInputRef}
+                      type="file"
+                      hidden
+                      multiple
+                      accept={attachmentAccept(false)}
                       disabled={insertDisabled}
                       onChange={(event) => handleAttachmentSelection(event.target.files)}
                     />
