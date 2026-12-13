@@ -22,5 +22,14 @@ export {
   createModelRuntime,
   providerRegistration,
 } from "./provider.mjs";
+export {
+  MODEL_REGISTRY_DEFAULTS,
+  MODEL_REGISTRY_ENV,
+  MODEL_REGISTRY_ERROR,
+  ModelRegistryError,
+  SUPPORTED_MODEL_APIS,
+  createModelRegistry,
+  readModelRegistryDocument,
+} from "./models/registry.mjs";
 export { createAgentRuntime, isToolAllowed, runAgentOnce } from "./runtime.mjs";
 export { LOCAL_READ_TOOL_NAME, createLocalReadTool } from "./tools.mjs";

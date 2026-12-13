@@ -51,7 +51,7 @@ export function createAskRuntimeAdapter({
 } = {}) {
   return {
     model: runtimePort?.model ?? null,
-    async run(prompt, { signal, onEvent, customTools } = {}) {
+    async run(prompt, { signal, onEvent, customTools, model } = {}) {
       if (!runtimePort || typeof runtimePort.runAgent !== "function") {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });
       }
@@ -62,6 +62,7 @@ export function createAskRuntimeAdapter({
         systemPrompt: buildAskSystemPrompt({ tools }),
         prompt,
         customTools: tools,
+        ...(model ? { model } : {}),
         // The runtime has no native turn counter; each tool call consumes a
         // turn, so the same number bounds tool-bearing round-trips. This keeps
         // a failed/retried tool sequence from looping indefinitely.

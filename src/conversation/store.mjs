@@ -144,6 +144,13 @@ function assertConversationShape(record, { expectAccountId, expectConversationId
   if (record.activeRunId !== null && typeof record.activeRunId !== "string") {
     fail("activeRunId must be a string or null");
   }
+  if (
+    record.modelId !== undefined &&
+    record.modelId !== null &&
+    (typeof record.modelId !== "string" || record.modelId.length === 0 || record.modelId.length > 200)
+  ) {
+    fail("modelId must be a non-empty string or null");
+  }
   return record;
 }
 
@@ -252,12 +259,19 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
     return clone(record);
   }
 
-  async function createConversation({ accountId, title, createdAt } = {}) {
+  async function createConversation({ accountId, title, modelId, createdAt } = {}) {
     assertAccountId(accountId);
     const conversationId = generateConversationId({ now: clock() });
     const at = createdAt ?? clock().toISOString();
     if (!isIsoTimestamp(at)) {
       throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "createdAt must be an ISO timestamp");
+    }
+    if (
+      modelId !== undefined &&
+      modelId !== null &&
+      (typeof modelId !== "string" || modelId.length === 0 || modelId.length > 200)
+    ) {
+      throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "modelId must be a non-empty string");
     }
     const record = {
       conversationId,
@@ -268,6 +282,7 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
       turnCount: 0,
       lastRunId: null,
       activeRunId: null,
+      modelId: typeof modelId === "string" && modelId.length > 0 ? modelId : null,
     };
     return withLock(`${accountId}\u0000${conversationId}`, async () => {
       await mkdir(messagesDir(accountId, conversationId), { recursive: true });
@@ -325,6 +340,18 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
       if (patch.turnCount !== undefined) record.turnCount = patch.turnCount;
       if (patch.lastRunId !== undefined) record.lastRunId = patch.lastRunId;
       if (patch.activeRunId !== undefined) record.activeRunId = patch.activeRunId;
+      if (patch.modelId !== undefined) {
+        if (
+          patch.modelId !== null &&
+          (typeof patch.modelId !== "string" || patch.modelId.length === 0 || patch.modelId.length > 200)
+        ) {
+          throw new ConversationStoreError(
+            CONVERSATION_ERROR.INVALID_REQUEST,
+            "modelId must be a non-empty string or null",
+          );
+        }
+        record.modelId = patch.modelId;
+      }
       record.updatedAt = patch.updatedAt ?? clock().toISOString();
       return await writeConversation(record);
     });

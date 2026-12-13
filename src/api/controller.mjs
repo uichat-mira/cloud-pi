@@ -542,6 +542,11 @@ export function createApiController({
       return await requireConversation().listMemory(query, { accountId });
     },
 
+    async listModels({ headers = {} } = {}) {
+      await conversationAccountFor(headers, false);
+      return await requireConversation().listModels();
+    },
+
     async deleteMemory(memoryId, { headers = {} } = {}) {
       const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().deleteMemory(memoryId, { accountId });

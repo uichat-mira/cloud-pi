@@ -51,6 +51,15 @@ export {
   deriveConversationTitle,
 } from "./conversation-service.mjs";
 export {
+  MODEL_REGISTRY_DEFAULTS,
+  MODEL_REGISTRY_ENV,
+  MODEL_REGISTRY_ERROR,
+  ModelRegistryError,
+  SUPPORTED_MODEL_APIS,
+  createModelRegistry,
+  readModelRegistryDocument,
+} from "../models/registry.mjs";
+export {
   CONVERSATION_SERVICE_ID,
   CONVERSATION_SCOPE,
   createInstanceTicketAuthenticator,

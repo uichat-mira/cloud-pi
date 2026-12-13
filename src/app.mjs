@@ -39,6 +39,7 @@ import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
 import { createImBindingService } from "./im/bindings.mjs";
 import { loadOrCreateApplicationIdentity } from "./mira/application.mjs";
+import { createModelRegistry } from "./models/registry.mjs";
 
 /** Environment contract of the unified entry. Values are names only. */
 export const APP_ENV = Object.freeze({
@@ -213,6 +214,7 @@ export const defaultAppDeps = {
   createConversationStore,
   createMemoryStore,
   createConversationService,
+  createModelRegistry,
   createImBindingService,
   createInstanceTicketAuthenticator,
   loadConversationAuthConfig,
@@ -436,6 +438,12 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         log,
         chatRuns,
       });
+      const modelRegistry = collaborators.createModelRegistry({ env });
+      log({
+        level: "info",
+        event: "cloud_agent_models_ready",
+        ...(typeof modelRegistry?.describe === "function" ? modelRegistry.describe() : {}),
+      });
       const generateRunId = collaborators.generateRunId ?? researchDeps.generateRunId;
       collaborators.generateRunId = generateRunId;
       delivering = await collaborators.createDeliveringScheduler({
@@ -516,6 +524,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         ask: askService,
         now,
         contextOptions: {},
+        modelRegistry,
         // Tool set is decided here and never by the client. The same read-only
         // search/page definitions the research path uses are wrapped per turn.
         research: {

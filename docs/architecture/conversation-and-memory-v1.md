@@ -1,14 +1,16 @@
 # Contract: cloud-pi Conversation + Memory v1
 
-> 状态：**v1（AGT-117 已实现本地 T1/T2，T3 真机与生产真模型证据待补）**。本文只定义协议语义；
+> 状态：**v1（AGT-117 已实现本地 T1/T2，T3 真机与生产真模型证据待补；AGT-126 新增
+> 服务端多模型注册表与会话级模型选择，字段只增）**。本文只定义协议语义；
 > 本地测试通过不等于真实 Cloud Auth 签发、真机链路或生产部署已完成。
 > 改契约须在同一 PR 同步修改本文。
 > 归属：cloud-pi（云 Agent 运行时）。本文不定义 mira-cloud 产品面，也不改 Cloud Auth 的登记 / OAuth / 短票合同。
 > 维护者决定（2026-12-12）：对话必须**多轮**并具备**跨会话长期记忆**；手机端入口为 Pi 专属；绑定交互采用方案 A（浏览器授权 + 回前台复查），不引入原生回调。
 > 前置：单轮 [Ask + SSE v1](ask-sse-v1.md) 已冻结；本文复用其事件协议，不改变其语义。
 >
-> 实现位置：`src/conversation/`、`src/memory/`、`src/api/conversation-service.mjs`、
-> `src/api/instance-auth.mjs`、`src/api/router.mjs`、`src/mira/conversation.mjs`。
+> 实现位置：`src/conversation/`、`src/memory/`、`src/models/registry.mjs`、
+> `src/api/conversation-service.mjs`、`src/api/instance-auth.mjs`、`src/api/router.mjs`、
+> `src/mira/conversation.mjs`。
 > 存储布局：`<CLOUD_AGENT_STATE_DIR>/conversations/<accountId>/…`、
 > `<CLOUD_AGENT_STATE_DIR>/memory/<accountId>/…`；单个 turn 仍写入既有
 > `<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>/…`。
@@ -29,10 +31,11 @@
 
 | 方法 | 路径 | 语义 | 成功码 |
 | --- | --- | --- | --- |
+| GET | `/v1/models` | 当前账号可用（已启用）模型列表 | `200` |
 | POST | `/v1/conversations` | 创建会话 | `201` |
 | GET | `/v1/conversations` | 列出当前账号会话 | `200` |
 | GET | `/v1/conversations/:conversationId` | 读取会话元信息 | `200` |
-| PATCH | `/v1/conversations/:conversationId` | 重命名会话 | `200` |
+| PATCH | `/v1/conversations/:conversationId` | 重命名会话 / 切换模型 | `200` |
 | DELETE | `/v1/conversations/:conversationId` | 删除会话（可选级联删记忆） | `204` |
 | GET | `/v1/conversations/:conversationId/messages` | 读取已终态消息 | `200` |
 | POST | `/v1/conversations/:conversationId/messages` | 追加一条用户消息并创建 run | `202` |
@@ -50,16 +53,18 @@
 请求（可全部省略）：
 
 ```json
-{ "title": "可选，1–80 字符" }
+{ "title": "可选，1–80 字符", "modelId": "可选，/v1/models 返回的 modelId" }
 ```
 
 响应 `201`：
 
 ```json
-{ "conversationId": "c-20261212T031501-a1b2c3", "title": "新会话", "createdAt": "2026-12-12T03:15:01Z", "updatedAt": "2026-12-12T03:15:01Z" }
+{ "conversationId": "c-20261212T031501-a1b2c3", "title": "新会话", "modelId": "gpt-4o-mini", "createdAt": "2026-12-12T03:15:01Z", "updatedAt": "2026-12-12T03:15:01Z" }
 ```
 
 - 未提供 `title` 时由服务端生成：首条用户消息截断（≤48 字节，按 UTF-8 边界截断），**不额外调用模型**。
+- `modelId` 省略时不固定模型，run 时取实例默认模型；显式指定的 `modelId` 会持久化到会话。
+- 未启用或不存在 `modelId` → `400 INVALID_REQUEST` / `403 FORBIDDEN`，**不回落默认模型**。
 - 创建会话本身不产生 run、不计费。
 
 ### 1.2 GET /v1/conversations
@@ -72,6 +77,7 @@
     {
       "conversationId": "c-…",
       "title": "…",
+      "modelId": "…",
       "createdAt": "…",
       "updatedAt": "…",
       "turnCount": 3,
@@ -88,12 +94,12 @@
 ### 1.3 GET /v1/conversations/:conversationId
 
 ```json
-{ "conversationId": "…", "title": "…", "createdAt": "…", "updatedAt": "…", "turnCount": 3, "lastRunId": "r-…|null" }
+{ "conversationId": "…", "title": "…", "modelId": "…", "createdAt": "…", "updatedAt": "…", "turnCount": 3, "lastRunId": "r-…|null" }
 ```
 
 ### 1.4 PATCH /v1/conversations/:conversationId
 
-请求 `{ "title": "1–80 字符" }`，响应 `200` 同 1.3。空标题、超长、控制字符 → `400 INVALID_REQUEST`。
+请求 `{ "title": "1–80 字符" }` 或 `{ "modelId": "…" }`（可同时提供），响应 `200` 同 1.3。空标题、超长、控制字符、未启用/不存在 `modelId` → `400` / `403`。切换只影响后续 run，已产生的历史消息不变。
 
 ### 1.5 DELETE /v1/conversations/:conversationId
 
@@ -167,6 +173,34 @@
 
 - 同一会话同时只允许一个在飞 run；已有在飞 run 时新消息 → `409 CONFLICT`，客户端应先取消或等待终态。
 - 会话不存在 / 不属于当前账号 → `404 NOT_FOUND`。
+- 每个 run 实际使用的模型由会话当前 `modelId`（或实例默认模型）决定；请求体不能覆盖模型。
+- 输出上限与上下文裁剪按所选模型计算；所选模型的上限小于请求的 `maxOutputTokens` 时 → `400 INVALID_REQUEST`。
+
+### 1.8 GET /v1/models
+
+响应 `200`：
+
+```json
+{
+  "models": [
+    {
+      "modelId": "gpt-4o-mini",
+      "name": "GPT-4o mini",
+      "provider": "openai",
+      "supportsVision": false,
+      "contextWindow": 128000,
+      "maxOutputTokens": 4096,
+      "enabled": true,
+      "default": true
+    }
+  ],
+  "defaultModelId": "gpt-4o-mini"
+}
+```
+
+- 只返回服务端注册表中**已启用**的模型；不含 API Key、key 环境变量名、base URL 或任何内部地址。
+- 未启用模型不出现在列表中；用其创建/切换会话 → `403 FORBIDDEN`；不存在的 `modelId` → `400 INVALID_REQUEST`。
+- 本卡不做按账号模型 ACL、BYOK、自动路由或客户端自定义 base URL。
 
 ---
 
@@ -175,6 +209,7 @@
 - **服务端历史是唯一真相**：客户端不得提交历史消息，也不得改写历史。
 - 每次 run 的输入由服务端组装：`system` + 记忆注入 + 最近 N 轮终态 turn + 当前用户消息。
 - 默认 `N = 20` 轮（可配）；输入 token 预算默认 24000（可配）。超限时从最旧开始裁剪，**至少保留最近 2 轮 + 当前用户消息**；`system` 不裁剪，记忆受 §4 预算约束。
+- 输入预算与输出上限按**所选模型**的可配置上限收紧，不能沿用单一全局常量；模型 `contextWindow` 较小时预算相应减少。
 - 组装必须确定性：同一存储状态 + 同一配置 → 同一输入序列。
 - `meta` 事件增补可解释字段（见 §3）：`contextTurns`、`trimmed`、`memoryIdsUsed`。
 
@@ -203,6 +238,7 @@
 ```
 
 - `delta` / `done` / `error` 语义不变；取消仍为 `error{code:"CANCELLED"}`。
+- `meta.model` 是该 run 实际使用的公开 `modelId`；同一会话切换模型后，新 run 的 `meta.model` 变化，历史 run 的 `meta.model` 与消息内容不变。
 - `done` 产生前，服务端必须已持久化助手消息；客户端可在 `done` 后立即 `GET messages` 校验一致。
 - 未知事件类型必须被忽略而不是崩溃。
 
@@ -287,6 +323,7 @@
 - manifest `manifestRevision` 由 1 升到 2，新增 `conversation` 服务声明；这是**只增**变更，`ask` MCP 服务声明不变。
 - 单轮 `POST /v1/ask` 行为保持不变，但新特性只在 conversation 端点提供。
 - 字段只增不改、错误码只增不删；移除字段或改变语义 = 升 `v2`，且双跑一个发布周期。
+- AGT-126 只增：`GET /v1/models`、会话 `modelId`、run `model` 与 `meta.model`；未指定模型的既有会话行为不变。
 - 客户端必须容忍未知 `event` 类型与未知字段（前向兼容）。
 - 新增 API 错误类：`unauthenticated`（401）、`forbidden`（403）；既有错误类不变。
 - 本卡不改变 `<CLOUD_AGENT_STATE_DIR>/ask/<accountId>/<runId>` 的既有布局，只在其上增加 `conversations/` 与 `memory/` 两个账号隔离目录。
@@ -309,6 +346,7 @@
 8. 并发第 4 个 run → `429`；日预算超额 → `402`；同会话第二个在飞 run → `409`。
 9. 超长历史 → `trimmed: true` 且最近 2 轮 + 当前消息保留。
 10. 取消 → `error{code:"CANCELLED"}`，助手消息 `status=cancelled`。
+11. 多模型：`GET /v1/models` 只含已启用模型且无密钥/地址；指定会话模型后 `meta.model` 与 run `model` 一致；切换后新 run 使用新模型；未启用/不存在模型 → `400`/`403`，不回落默认。
 
 **传输（手工，必须做）**
 
@@ -330,6 +368,7 @@
 3. **账号停用 / 注销**：本卡不实现自动清除或保留期；不得自行发明保留策略。当前仅提供用户主动删除会话/记忆。
 4. 上下文轮数、输入预算、记忆条数默认值：冻结为 §2 / §6 / §4 的值（20 轮、24000 token、10 条、15% 记忆预算），可通过 `contextOptions` 调整但仍受同一契约约束。
 5. 会话正文静态加密：本卡未实现，仅依赖状态目录权限；作为已知缺口记录，不声称已加密。
+6. 多模型选择：服务端注册表（`CLOUD_PI_MODELS` / `CLOUD_PI_MODELS_FILE`）只暴露公开元数据；会话级 `modelId` 由创建或 `PATCH` 选择，未指定时用实例默认模型。注册表默认值、密钥与接入步骤见 [model-registry-v1.md](model-registry-v1.md)。
 
 ---
 

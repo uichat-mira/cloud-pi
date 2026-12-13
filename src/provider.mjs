@@ -11,21 +11,9 @@ import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { RuntimeError } from "./errors.mjs";
 import { redactSecrets } from "./config.mjs";
+import { OPENAI_COMPATIBLE_COMPAT } from "./models/compat.mjs";
 
-/**
- * Conservative OpenAI-compatible defaults.
- *
- * New API and most compatible gateways accept `max_tokens`, do not understand
- * the `store`/`developer` fields and do not implement `reasoning_effort`.
- * Sending the OpenAI defaults instead produces 400s on those gateways.
- */
-export const OPENAI_COMPATIBLE_COMPAT = Object.freeze({
-  supportsStore: false,
-  supportsDeveloperRole: false,
-  supportsReasoningEffort: false,
-  supportsUsageInStreaming: true,
-  maxTokensField: "max_tokens",
-});
+export { OPENAI_COMPATIBLE_COMPAT };
 
 /** The declarative Pi provider/model registration for this configuration. */
 export function providerRegistration(config) {
@@ -72,7 +60,7 @@ export async function createModelRuntime(config) {
     rmSync(runtimeDir, { recursive: true, force: true });
     throw new RuntimeError(
       "config_error",
-      `Could not assemble the Pi model runtime: ${redactSecrets(String(error?.message ?? error), [config.apiKey])}`,
+      `Could not assemble the Pi model runtime: ${redactSecrets(String(error?.message ?? error), [config.apiKey, config.baseUrl].filter(Boolean))}`,
     );
   }
 

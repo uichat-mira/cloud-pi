@@ -132,6 +132,12 @@ const ROUTES = [
     run: (c, { params, headers }) => c.cancelAsk(params.runId, { headers }),
   },
   {
+    name: "models.list",
+    method: "GET",
+    pattern: ["v1", "models"],
+    run: (c, { headers }) => c.listModels({ headers }),
+  },
+  {
     name: "conversations.list",
     method: "GET",
     pattern: ["v1", "conversations"],

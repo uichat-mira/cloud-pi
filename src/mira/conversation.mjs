@@ -18,6 +18,7 @@ export const CONVERSATION_CAPABILITIES = Object.freeze([
     title: "多轮对话与长期记忆",
     description: "按账号隔离的多轮会话、历史读取、删除与跨会话长期记忆。",
     endpoints: Object.freeze([
+      Object.freeze({ method: "GET", path: "/v1/models" }),
       Object.freeze({ method: "GET", path: "/v1/conversations" }),
       Object.freeze({ method: "POST", path: "/v1/conversations" }),
       Object.freeze({ method: "GET", path: "/v1/conversations/:conversationId/messages" }),

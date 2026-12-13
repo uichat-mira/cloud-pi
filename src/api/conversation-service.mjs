@@ -23,6 +23,7 @@ import {
   isValidMessageId,
 } from "../conversation/store.mjs";
 import { MemoryStoreError, isValidMemoryId } from "../memory/store.mjs";
+import { MODEL_REGISTRY_ERROR, ModelRegistryError } from "../models/registry.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 
 export const CONVERSATION_LIMITS = Object.freeze({
@@ -62,6 +63,19 @@ function notFound(message = "not found") {
 
 function conflict(message) {
   return new ApiError(API_ERROR.CONFLICT, message);
+}
+
+function forbidden(message) {
+  return new ApiError(API_ERROR.FORBIDDEN, message);
+}
+
+/** Map a registry refusal onto the conversation HTTP contract (no fallback). */
+function mapModelRegistryError(error) {
+  if (error instanceof ModelRegistryError) {
+    if (error.code === MODEL_REGISTRY_ERROR.MODEL_DISABLED) return forbidden("model is not enabled");
+    return invalid("model is not available");
+  }
+  return error;
 }
 
 function mapStoreError(error) {
@@ -134,6 +148,14 @@ function parseBefore(raw) {
   return value;
 }
 
+function validateModelSelection(value) {
+  if (typeof value !== "string") throw invalid("modelId must be a string");
+  const modelId = value.trim();
+  if (modelId.length === 0) throw invalid("modelId must not be empty");
+  if (modelId.length > 200) throw invalid("modelId must not exceed 200 characters");
+  return modelId;
+}
+
 function encodeCursor(cursor) {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
@@ -152,7 +174,7 @@ function decodeCursor(raw) {
   }
 }
 
-function toConversationView(record) {
+function toConversationView(record, { defaultModelId = null } = {}) {
   return {
     conversationId: record.conversationId,
     title: record.title,
@@ -160,6 +182,7 @@ function toConversationView(record) {
     updatedAt: record.updatedAt,
     turnCount: record.turnCount,
     lastRunId: record.lastRunId,
+    modelId: record.modelId ?? defaultModelId,
   };
 }
 
@@ -203,6 +226,8 @@ function resolveResearchPolicy(research, accountId) {
  * @param {object} [options.contextOptions]
  * @param {object|Function} [options.research] server-side research policy:
  *   `{ enabled, tools, limits }` or `({ accountId }) => policy`
+ * @param {object} [options.modelRegistry] multi-model registry; when omitted the
+ *   legacy single-model runtime configuration is used unchanged
  * @param {object} [options.logger]
  */
 export function createConversationService({
@@ -212,6 +237,7 @@ export function createConversationService({
   now = () => new Date(),
   contextOptions = {},
   research = null,
+  modelRegistry = null,
   logger = {},
 } = {}) {
   if (!conversationStore) throw new TypeError("createConversationService requires conversationStore");
@@ -221,6 +247,59 @@ export function createConversationService({
   const clock = typeof now === "function" ? now : () => new Date(now);
   const contextConfig = { ...CONTEXT_DEFAULTS, ...contextOptions };
   const idempotency = new Map();
+  const models = modelRegistry;
+
+  function defaultModelId() {
+    return models?.defaultModelId ?? null;
+  }
+
+  function viewOf(record) {
+    return toConversationView(record, { defaultModelId: defaultModelId() });
+  }
+
+  /**
+   * Resolve an explicit selection without falling back. An unknown or disabled
+   * model is a hard refusal; a missing registry means selection is unavailable.
+   */
+  function resolveExplicitModel(modelId) {
+    if (!models) throw new ApiError(API_ERROR.BUSY, "model selection is not configured");
+    try {
+      return models.resolve(modelId);
+    } catch (error) {
+      throw mapModelRegistryError(error);
+    }
+  }
+
+  /**
+   * Resolve the model a new run in this conversation must use. A persisted
+   * model that later became disabled is refused instead of silently reverting
+   * to the instance default.
+   */
+  function resolveConversationModel(record) {
+    if (!models) {
+      if (record.modelId) throw new ApiError(API_ERROR.BUSY, "model registry is not configured");
+      return null;
+    }
+    const modelId = record.modelId ?? models.defaultModelId;
+    if (!modelId) throw new ApiError(API_ERROR.BUSY, "no model is available");
+    try {
+      return models.resolve(modelId);
+    } catch (error) {
+      throw mapModelRegistryError(error);
+    }
+  }
+
+  /** Per-run context budget derived from the selected model, not one constant. */
+  function contextOptionsFor(model, maxOutputTokens) {
+    if (!model || !Number.isFinite(model.contextWindow)) return contextConfig;
+    const available = Math.max(0, model.contextWindow - maxOutputTokens);
+    const maxInputTokens = Math.min(contextConfig.maxInputTokens, available);
+    return {
+      ...contextConfig,
+      maxInputTokens,
+      maxMessageTokens: Math.min(contextConfig.maxMessageTokens, maxInputTokens),
+    };
+  }
 
   function pruneIdempotency(at) {
     for (const [key, entry] of idempotency) {
@@ -228,18 +307,17 @@ export function createConversationService({
     }
   }
 
-  function viewOf(record) {
-    return toConversationView(record);
-  }
-
   async function createConversation(body, { accountId } = {}) {
     if (body !== undefined && body !== null && !isObject(body)) {
       throw invalid("request body must be a JSON object");
     }
     const title = body?.title === undefined ? undefined : validateTitle(body.title);
+    const requestedModelId = body?.modelId === undefined ? undefined : validateModelSelection(body.modelId);
+    if (requestedModelId !== undefined) resolveExplicitModel(requestedModelId);
     const record = await conversationStore.createConversation({
       accountId,
       title,
+      modelId: requestedModelId,
       createdAt: clock().toISOString(),
     });
     return viewOf(record);
@@ -281,13 +359,18 @@ export function createConversationService({
     if (!isValidConversationId(conversationId)) throw notFound();
     if (!isObject(body)) throw invalid("request body must be a JSON object");
     const keys = Object.keys(body);
-    if (keys.length !== 1 || keys[0] !== "title") throw invalid("only title can be updated");
-    const title = validateTitle(body.title);
+    if (keys.length === 0 || keys.some((key) => key !== "title" && key !== "modelId")) {
+      throw invalid("only title and modelId can be updated");
+    }
+    const patch = { updatedAt: clock().toISOString() };
+    if (body.title !== undefined) patch.title = validateTitle(body.title);
+    if (body.modelId !== undefined) {
+      const modelId = validateModelSelection(body.modelId);
+      resolveExplicitModel(modelId);
+      patch.modelId = modelId;
+    }
     try {
-      const record = await conversationStore.updateConversation(accountId, conversationId, {
-        title,
-        updatedAt: clock().toISOString(),
-      });
+      const record = await conversationStore.updateConversation(accountId, conversationId, patch);
       return viewOf(record);
     } catch (error) {
       throw mapStoreError(error);
@@ -329,18 +412,24 @@ export function createConversationService({
     }
   }
 
-  function validateAppendBody(body) {
+  function validateAppendBody(
+    body,
+    {
+      maxOutputTokens: maxOutputTokensLimit = CONVERSATION_LIMITS.maxOutputTokens,
+      defaultMaxOutputTokens = CONVERSATION_LIMITS.defaultMaxOutputTokens,
+    } = {},
+  ) {
     if (!isObject(body)) throw invalid("request body must be a JSON object");
     const content = validateContent(body.content);
     const maxOutputTokens = body.maxOutputTokens === undefined
-      ? CONVERSATION_LIMITS.defaultMaxOutputTokens
+      ? defaultMaxOutputTokens
       : body.maxOutputTokens;
     if (
       !Number.isInteger(maxOutputTokens) ||
       maxOutputTokens < 1 ||
-      maxOutputTokens > CONVERSATION_LIMITS.maxOutputTokens
+      maxOutputTokens > maxOutputTokensLimit
     ) {
-      throw invalid(`maxOutputTokens must be an integer between 1 and ${CONVERSATION_LIMITS.maxOutputTokens}`);
+      throw invalid(`maxOutputTokens must be an integer between 1 and ${maxOutputTokensLimit}`);
     }
     let clientRequestId;
     if (body.clientRequestId !== undefined) {
@@ -415,9 +504,22 @@ export function createConversationService({
 
   async function appendMessage(conversationId, body, { accountId } = {}) {
     if (!isValidConversationId(conversationId)) throw notFound();
-    const input = validateAppendBody(body);
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
     const record = await conversationStore.getConversation(accountId, conversationId);
     if (!record) throw notFound();
+
+    const selectedModel = resolveConversationModel(record);
+    const modelOutputLimit = selectedModel
+      ? Math.min(CONVERSATION_LIMITS.maxOutputTokens, selectedModel.maxOutputTokens)
+      : CONVERSATION_LIMITS.maxOutputTokens;
+    const modelDefaultOutput = selectedModel
+      ? Math.min(CONVERSATION_LIMITS.defaultMaxOutputTokens, modelOutputLimit)
+      : CONVERSATION_LIMITS.defaultMaxOutputTokens;
+    const input = validateAppendBody(body, {
+      maxOutputTokens: modelOutputLimit,
+      defaultMaxOutputTokens: modelDefaultOutput,
+    });
+    const runContextOptions = contextOptionsFor(selectedModel, input.maxOutputTokens);
 
     const nowMs = clock().getTime();
     pruneIdempotency(nowMs);
@@ -432,13 +534,13 @@ export function createConversationService({
 
     const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
     const memories = await memoryStore.recall(accountId, input.content, {
-      limit: contextConfig.memoryLimit,
+      limit: runContextOptions.memoryLimit,
     });
     const assembled = assembleConversationPrompt({
       history,
       memories: memories.map((entry) => ({ memoryId: entry.memoryId, content: entry.content })),
       userContent: input.content,
-      options: contextConfig,
+      options: runContextOptions,
     });
 
     const createdAt = clock().toISOString();
@@ -491,12 +593,14 @@ export function createConversationService({
           accountId,
           assembled: true,
           customTools: [...researchTools, memoryTool],
+          ...(selectedModel ? { model: selectedModel } : {}),
           meta: {
             conversationId,
             turnIndex: terminalAssistantCount + 1,
             contextTurns: assembled.contextTurns,
             trimmed: assembled.trimmed,
             memoryIdsUsed: assembled.memoryIdsUsed,
+            ...(selectedModel ? { model: selectedModel.id } : {}),
           },
           onTerminal: async (view) => {
             try {
@@ -602,6 +706,15 @@ export function createConversationService({
     return { memoryId, deleted: true };
   }
 
+  /**
+   * Account-visible enabled models. There is no per-account model ACL in this
+   * card, but the response is still the public projection only.
+   */
+  async function listModels() {
+    if (!models) return { models: [], defaultModelId: null };
+    return { models: models.listPublic(), defaultModelId: models.defaultModelId };
+  }
+
   return {
     createConversation,
     listConversations,
@@ -612,6 +725,7 @@ export function createConversationService({
     appendMessage,
     listMemory,
     deleteMemory,
+    listModels,
     // Exposed for the reproducible local two-turn + memory script.
     assembleConversationPrompt,
     deriveConversationTitle,

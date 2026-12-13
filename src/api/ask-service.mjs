@@ -122,6 +122,7 @@ function toAskView(run) {
     answer: typeof run.answer === "string" ? run.answer : "",
     finishReason: typeof run.finishReason === "string" ? run.finishReason : null,
     usage: projectUsage(run.usage),
+    ...(typeof run.model === "string" ? { model: run.model } : {}),
     createdAt: typeof run.createdAt === "string" ? run.createdAt : null,
     startedAt: typeof run.startedAt === "string" ? run.startedAt : null,
     endedAt: typeof run.endedAt === "string" ? run.endedAt : null,
@@ -467,6 +468,7 @@ export function createAskService({
         maxOutputTokens: input.maxOutputTokens,
         clientRequestId: input.clientRequestId,
         createdAt: nowDate.toISOString(),
+        ...(extras.model?.id ? { model: extras.model.id } : {}),
       });
       if (!isValidAskRunId(run?.runId)) {
         throw new Error("ask store returned an invalid runId");
@@ -485,7 +487,7 @@ export function createAskService({
           v: 1,
           runId: run.runId,
           accountIdHash: accountIdHash(ownerAccountId),
-          model: runtime.model?.modelId ?? null,
+          model: extras.model?.id ?? runtime.model?.modelId ?? null,
           maxOutputTokens: input.maxOutputTokens,
           startedAt,
         },
@@ -497,17 +499,17 @@ export function createAskService({
     }
     if (grant) quotaGrants.set(runKey(ownerAccountId, run.runId), grant);
 
-    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools);
+    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools, extras.model);
     const current = (await readRun(ownerAccountId, run.runId)) ?? run;
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
 
-  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, assembled = false } = {}) {
+  async function create(body, { accountId: requestAccountId, meta, customTools, onTerminal, model, assembled = false } = {}) {
     const ownerAccountId = accountFor(requestAccountId);
     const input = validateCreateBody(body, { assembled });
     const nowDate = clock();
     const nowMs = nowDate.getTime();
-    const extras = { meta, customTools, onTerminal };
+    const extras = { meta, customTools, onTerminal, model };
     prune(nowMs);
 
     if (input.clientRequestId) {
@@ -532,7 +534,7 @@ export function createAskService({
     return await createNew(ownerAccountId, input, nowDate, nowMs, null, extras);
   }
 
-  function startExecution(ownerAccountId, runId, prompt, customTools) {
+  function startExecution(ownerAccountId, runId, prompt, customTools, model) {
     const key = runKey(ownerAccountId, runId);
     const controller = new AbortController();
     activeRuns.set(key, controller);
@@ -541,13 +543,13 @@ export function createAskService({
         activeRuns.delete(key);
         return;
       }
-      void execute(ownerAccountId, runId, prompt, controller, customTools).catch((error) => {
+      void execute(ownerAccountId, runId, prompt, controller, customTools, model).catch((error) => {
         logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
       });
     });
   }
 
-  async function execute(ownerAccountId, runId, prompt, controller, customTools) {
+  async function execute(ownerAccountId, runId, prompt, controller, customTools, model) {
     const key = runKey(ownerAccountId, runId);
     if (terminalOps.has(key)) {
       activeRuns.delete(key);
@@ -558,6 +560,7 @@ export function createAskService({
       record = await runtime.run(prompt, {
         signal: controller.signal,
         customTools,
+        ...(model ? { model } : {}),
         onEvent: (event) => {
           if (terminalOps.has(key)) return;
           if (event?.type !== "text_delta") return;

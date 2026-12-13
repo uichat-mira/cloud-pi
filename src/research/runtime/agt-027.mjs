@@ -83,6 +83,29 @@ export function mapAgentRuntimeRecord(record) {
 }
 
 /**
+ * Build an AGT-027 config from a registry-selected model descriptor. The
+ * descriptor is server-owned; it is never logged or placed in a run record.
+ */
+function selectedModelConfig(model, limits, env = process.env) {
+  if (!model || typeof model !== "object") return undefined;
+  const config = {
+    baseUrl: model.baseUrl,
+    apiKey: model.apiKey,
+    modelId: model.modelId,
+    api: model.api,
+    providerId: model.providerId,
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.maxOutputTokens,
+  };
+  const runTimeoutMs = typeof env?.CLOUD_PI_RUN_TIMEOUT_MS === "string" ? env.CLOUD_PI_RUN_TIMEOUT_MS.trim() : "";
+  if (runTimeoutMs) config.runTimeoutMs = runTimeoutMs;
+  if (Number.isFinite(limits.maxToolCalls)) {
+    config.maxToolCalls = Math.max(1, Math.trunc(limits.maxToolCalls));
+  }
+  return config;
+}
+
+/**
  * @param {{ module: object, env?: Record<string,string> }} options
  *   `module` is the imported AGT-027 module namespace.
  */
@@ -92,17 +115,19 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
   }
   return {
     portVersion: RUNTIME_PORT_VERSION,
-    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent } = {}) {
+    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model } = {}) {
       const tools = Array.isArray(customTools) ? customTools : [];
       const names = tools.map((tool) => tool.name).filter((name) => typeof name === "string");
       // Research must not load a repository AGENTS.md into the model context.
       const cwd = mkdtempSync(join(tmpdir(), "cloud-pi-research-cwd-"));
       try {
-        const baseConfig = typeof module.loadConfig === "function" ? module.loadConfig(env) : undefined;
-        const config =
-          baseConfig && Number.isFinite(limits.maxToolCalls)
-            ? { ...baseConfig, maxToolCalls: Math.max(1, Math.trunc(limits.maxToolCalls)) }
-            : baseConfig;
+        const config = selectedModelConfig(model, limits, env) ??
+          (() => {
+            const baseConfig = typeof module.loadConfig === "function" ? module.loadConfig(env) : undefined;
+            return baseConfig && Number.isFinite(limits.maxToolCalls)
+              ? { ...baseConfig, maxToolCalls: Math.max(1, Math.trunc(limits.maxToolCalls)) }
+              : baseConfig;
+          })();
         const extensionFactories = [];
         if (typeof systemPrompt === "string" && systemPrompt.trim()) {
           extensionFactories.push(researchSystemPromptExtension(systemPrompt));

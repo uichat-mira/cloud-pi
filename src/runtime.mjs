@@ -184,7 +184,9 @@ export async function createAgentRuntime(options = {}) {
   // credential is set; removing it stops extension-spawned child processes
   // (for example native MCP stdio servers) from inheriting it.
   if (usingProcessEnv) delete process.env[CONFIG_KEYS.apiKey];
-  const secrets = [config.apiKey].filter(Boolean);
+  // The endpoint address is internal configuration, not user-visible content:
+  // keep it out of run records and tool previews alongside the credential.
+  const secrets = [config.apiKey, config.baseUrl].filter(Boolean);
 
   const allowedTools = normalizePatterns(options.allowedTools, "allowedTools");
   const exposedTools =
