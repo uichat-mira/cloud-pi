@@ -29,6 +29,11 @@ import { resolve, sep } from "node:path";
 import { isValidAccountId } from "../ask/store.mjs";
 import { atomicWriteFile } from "../fs/atomic.mjs";
 import { createFeishuRegistrationManager } from "./feishu-registration.mjs";
+import {
+  DEFAULT_IM_TRANSPORT,
+  IM_TRANSPORT_ENV,
+  normalizeImTransport,
+} from "./native/index.mjs";
 
 export const IM_PLATFORMS = Object.freeze(["feishu", "qq", "wechat"]);
 
@@ -277,9 +282,12 @@ export function createImBindingService({
   feishuAppId,
   octopClient = null,
   octopLifecycle = null,
+  nativeTransport = null,
+  transport = null,
   feishuRegistration = null,
   feishuRegisterApp = null,
   onFeishuActivated = null,
+  onQrBindingChanged = null,
   logger = {},
 } = {}) {
   const clock = typeof now === "function" ? now : () => new Date(now);
@@ -288,8 +296,13 @@ export function createImBindingService({
   const qrTtl = resolveQrTtl(qrTtlMs ?? env?.CLOUD_AGENT_IM_QR_TTL_MS);
   const origin = typeof publicOrigin === "string" && publicOrigin.trim() ? publicOrigin.trim() : null;
   const envAppId = typeof feishuAppId === "string" && feishuAppId.trim() ? feishuAppId.trim() : null;
-  const sidecar = octopClient;
-  const lifecycle = octopLifecycle;
+  // Transport selection is configuration-driven. `octop` keeps the existing
+  // Python sidecar path; `native` talks to the platforms from Node and is the
+  // default. A selected transport with no client fails as `not_configured`
+  // rather than silently falling back to the other one.
+  const transportMode = normalizeImTransport(transport ?? env?.[IM_TRANSPORT_ENV] ?? DEFAULT_IM_TRANSPORT);
+  const qrTransport = transportMode === "native" ? nativeTransport : octopClient;
+  const lifecycle = transportMode === "octop" ? octopLifecycle : null;
   const locks = new Map();
   const configuredAppId = isValidFeishuAppId(envAppId) ? envAppId : null;
 
@@ -735,13 +748,57 @@ export function createImBindingService({
     }
   }
 
+  /**
+   * Notify the native channel manager that a QR binding appeared or was
+   * removed. A failure to reconcile must never fail the binding operation.
+   */
+  async function notifyQrChanged() {
+    if (typeof onQrBindingChanged !== "function") return;
+    try {
+      await onQrBindingChanged();
+    } catch {
+      logger.warn?.("im: QR binding change notification failed");
+    }
+  }
+
+  /** Active QR bindings, used by the native channel manager on reconcile. */
+  async function listActiveQrBindings() {
+    let accounts;
+    try {
+      accounts = await readdir(safeJoin(root, "bindings"), { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
+      throw error;
+    }
+    const records = [];
+    for (const account of accounts) {
+      if (!account.isDirectory()) continue;
+      for (const platform of QR_IM_PLATFORMS) {
+        const binding = await readBinding(account.name, platform);
+        if (binding) records.push(binding);
+      }
+    }
+    return records;
+  }
+
+  /** Read the persisted bot credential for one QR binding (server-side only). */
+  async function readCredentials(accountId, platform) {
+    assertAccountId(accountId);
+    assertQrPlatform(platform);
+    const value = await readJson(credentialsPath(accountId, platform));
+    if (!value || typeof value !== "object") return null;
+    return value;
+  }
+
   async function startQrBind({ accountId, platform } = {}) {
     assertAccountId(accountId);
     assertQrPlatform(platform);
-    if (!sidecar) {
+    if (!qrTransport) {
       throw new ImBindingError(
-        "sidecar_not_configured",
-        "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)",
+        transportMode === "octop" ? "sidecar_not_configured" : "not_configured",
+        transportMode === "octop"
+          ? "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)"
+          : `${IM_TRANSPORT_ENV}=native requires the native QQ/WeChat transport to be wired`,
       );
     }
     return await withLock(`qr:${accountId}:${platform}`, async () => {
@@ -761,8 +818,8 @@ export function createImBindingService({
         }
       }
 
-      if (typeof sidecar.waitForReady === "function") {
-        const ready = await sidecar.waitForReady();
+      if (typeof qrTransport.waitForReady === "function") {
+        const ready = await qrTransport.waitForReady();
         if (!ready) {
           throw new ImBindingError(
             "sidecar_unreachable",
@@ -773,11 +830,13 @@ export function createImBindingService({
 
       let result;
       try {
-        result = await sidecar.fetchQrCode(platform);
+        result = await qrTransport.fetchQrCode(platform);
       } catch (error) {
         throw new ImBindingError(
-          sidecarErrorCode(error),
-          "the octop-gateway sidecar could not create a QR code",
+          qrErrorCode(error, transportMode),
+          transportMode === "octop"
+            ? "the octop-gateway sidecar could not create a QR code"
+            : "the native QR transport could not create a QR code",
           error?.summary ?? null,
         );
       }
@@ -823,10 +882,12 @@ export function createImBindingService({
     assertAccountId(accountId);
     assertQrPlatform(platform);
     if (!isValidTaskId(taskId)) throw new ImBindingError("invalid_task", "a valid QR task id is required");
-    if (!sidecar) {
+    if (!qrTransport) {
       throw new ImBindingError(
-        "sidecar_not_configured",
-        "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)",
+        transportMode === "octop" ? "sidecar_not_configured" : "not_configured",
+        transportMode === "octop"
+          ? "the octop-gateway sidecar is not configured (set CLOUD_AGENT_OCTOP_URL and CLOUD_AGENT_OCTOP_SECRET)"
+          : `${IM_TRANSPORT_ENV}=native requires the native QQ/WeChat transport to be wired`,
       );
     }
     return await withLock(`qr:${accountId}:${platform}`, async () => {
@@ -852,14 +913,20 @@ export function createImBindingService({
 
       let result;
       try {
-        result = await sidecar.pollQr(platform, taskId);
+        result = await qrTransport.pollQr(platform, taskId);
       } catch (error) {
-        // Distinguish a broken sidecar from a scannable code with a transient
+        // Distinguish a broken transport from a scannable code with a transient
         // error. Connection-level failures must surface as their own code so the
         // Web page can tell "not configured" from "unreachable".
-        const code = sidecarErrorCode(error);
-        if (code === "sidecar_unreachable" || code === "sidecar_not_configured" || code === "sidecar_rejected") {
-          throw new ImBindingError(code, "the octop-gateway sidecar is unavailable", error?.summary ?? null);
+        const code = qrErrorCode(error, transportMode);
+        if (isTransportFailureCode(code)) {
+          throw new ImBindingError(
+            code,
+            transportMode === "octop"
+              ? "the octop-gateway sidecar is unavailable"
+              : "the native QR transport is unavailable",
+            error?.summary ?? null,
+          );
         }
         return qrView(
           await finishQrSession(session, accountId, platform, {
@@ -940,6 +1007,7 @@ export function createImBindingService({
         bindingId: bound.binding?.bindingId ?? null,
         error: null,
       });
+      await notifyQrChanged();
       return { ...qrView(next), binding: bound.binding ?? null };
     });
   }
@@ -1084,17 +1152,17 @@ export function createImBindingService({
       await rm(qrSessionPath(accountId, platform), { force: true });
       await rm(credentialsPath(accountId, platform), { force: true });
       if (!binding) return { platform, unbound: false };
-      if (sidecar && isQrImPlatform(platform) && typeof sidecar.disconnect === "function") {
-        // Local removal is authoritative: a sidecar failure must not keep a
+      if (qrTransport && isQrImPlatform(platform) && typeof qrTransport.disconnect === "function") {
+        // Local removal is authoritative: a transport failure must not keep a
         // binding that the user explicitly removed.
         try {
-          await sidecar.disconnect(platform, {
+          await qrTransport.disconnect(platform, {
             accountId,
             bindingId: binding.bindingId,
             externalUserId: binding.externalUserId,
           });
         } catch (error) {
-          logger.warn?.("im: sidecar disconnect failed");
+          logger.warn?.("im: QR transport disconnect failed");
           void error;
         }
       }
@@ -1102,6 +1170,7 @@ export function createImBindingService({
       await rm(bindingPath(accountId, platform), { force: true });
       logger.info?.("im: binding removed");
       await maybeStopSidecar();
+      await notifyQrChanged();
       return { platform, unbound: true };
     });
   }
@@ -1118,7 +1187,10 @@ export function createImBindingService({
       supported: [...IM_PLATFORMS],
       deferred: [...DEFERRED_IM_PLATFORMS],
       qrPlatforms: [...QR_IM_PLATFORMS],
-      sidecar: sidecar ? { configured: true } : { configured: false },
+      transport: transportMode,
+      qr: { configured: Boolean(qrTransport), transport: transportMode },
+      // Kept for older clients: in native mode there is no Python sidecar.
+      sidecar: { configured: Boolean(qrTransport), transport: transportMode },
       feishu: await feishuCapability(accountId),
       bindingPage: origin ? `${origin}/im` : null,
       feishuAppLink: appLink(),
@@ -1129,6 +1201,7 @@ export function createImBindingService({
     root,
     tokenTtlMs: ttlMs,
     qrTtlMs: qrTtl,
+    transport: transportMode,
     createBindToken,
     bindFromInbound,
     startQrBind,
@@ -1141,6 +1214,9 @@ export function createImBindingService({
     markBindingInvalid,
     unbind,
     listBindings,
+    // Exposed for the native channel runner/tests; never a Web surface.
+    listActiveQrBindings,
+    readCredentials,
     // Exposed for the channel runner/tests; never a Web surface.
     getBinding: ({ accountId, platform = "feishu" } = {}) => {
       assertAccountId(accountId);
@@ -1165,4 +1241,34 @@ function sidecarErrorCode(error) {
     default:
       return "sidecar_error";
   }
+}
+
+/**
+ * Native transports already speak the three product-level codes. The octop
+ * path keeps its historical `sidecar_*` codes so existing clients and tests do
+ * not break.
+ */
+function qrErrorCode(error, transportMode) {
+  if (transportMode !== "native") return sidecarErrorCode(error);
+  const code = typeof error?.code === "string" ? error.code : "";
+  switch (code) {
+    case "not_configured":
+    case "unreachable":
+    case "upstream_rejected":
+    case "invalid_response":
+      return code;
+    default:
+      return "upstream_rejected";
+  }
+}
+
+function isTransportFailureCode(code) {
+  return (
+    code === "not_configured" ||
+    code === "unreachable" ||
+    code === "upstream_rejected" ||
+    code === "sidecar_not_configured" ||
+    code === "sidecar_unreachable" ||
+    code === "sidecar_rejected"
+  );
 }

@@ -4,6 +4,11 @@ Status: implementation landed on `dev` candidate branch; **live QQ/WeChat scan
 and private-chat round trip are not verified** in this environment. See
 [Verification status](#verification-status).
 
+> AGT-138 adds a Node-native QQ / WeChat transport and makes it the default
+> (`CLOUD_AGENT_IM_TRANSPORT=native`). The sidecar described here remains
+> selectable with `CLOUD_AGENT_IM_TRANSPORT=octop` and is not removed. See
+> [agt-138-native-im.md](agt-138-native-im.md).
+
 ## What this adds
 
 The existing IM binding framework from AGT-129 (account-scoped binding records

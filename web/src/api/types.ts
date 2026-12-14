@@ -174,7 +174,9 @@ export interface ImBindingsView {
   supported: string[];
   deferred: string[];
   qrPlatforms: string[];
-  sidecar?: { configured: boolean };
+  transport?: "native" | "octop";
+  qr?: { configured: boolean; transport: string };
+  sidecar?: { configured: boolean; transport?: string };
   feishu?: {
     configured: boolean;
     appIdMasked: string | null;

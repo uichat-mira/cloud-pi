@@ -40,6 +40,8 @@ import { createChatRunRecorder } from "./runs/chat-runs.mjs";
 import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
 import { createImBindingService } from "./im/bindings.mjs";
+import { createNativeImChannelManager } from "./im/native/channel.mjs";
+import { createNativeImTransport, normalizeImTransport } from "./im/native/index.mjs";
 import { createOctopBindingRunner } from "./im/octop-binding.mjs";
 import { createOctopBridgeServer } from "./im/octop-bridge.mjs";
 import { createOctopClient } from "./im/octop-client.mjs";
@@ -59,6 +61,8 @@ export const APP_ENV = Object.freeze({
   tickIntervalMs: "CLOUD_AGENT_TICK_INTERVAL_MS",
   shutdownTimeoutMs: "CLOUD_AGENT_SHUTDOWN_TIMEOUT_MS",
   wecomSecrets: "CLOUD_AGENT_WECOM_SECRETS",
+  /** QQ / WeChat QR transport: `native` (default) or `octop` (sidecar). */
+  imTransport: "CLOUD_AGENT_IM_TRANSPORT",
   /**
    * Instance-level switch for conversation research tools. Enabled unless the
    * operator sets it to a false-like value; tools still come only from the
@@ -247,6 +251,8 @@ export const defaultAppDeps = {
   createWorkspaceStore,
   createModelRegistry,
   createImBindingService,
+  createNativeImTransport,
+  createNativeImChannelManager,
   createOctopClient,
   createOctopLifecycle,
   createOctopBindingRunner,
@@ -346,6 +352,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   /** Optional octop-gateway QR sidecar client + inbound bridge (AGT-133). */
   let octopClient = null;
   let octopBridge = null;
+  /** Native Node QQ/WeChat transport + private-chat runtime (AGT-138). */
+  let nativeTransport = null;
+  let nativeChannels = null;
+  let imTransportMode = "native";
   let conversation = null;
   let conversationStore = null;
   let accountSchedules = null;
@@ -376,6 +386,10 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     octop: {
       sidecarConfigured: Boolean(octopClient),
       bridge: octopBridge?.address ?? null,
+    },
+    im: {
+      transport: imTransportMode,
+      nativeChannels: nativeChannels?.size ?? 0,
     },
   });
 
@@ -642,10 +656,14 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       });
       // Account-scoped IM bindings (AGT-129). Durable under the shared state
       // directory, so a restart keeps both the binding and its conversation.
+      imTransportMode = normalizeImTransport(present(env[APP_ENV.imTransport]) || "native");
       const octopUrl = present(env.CLOUD_AGENT_OCTOP_URL);
       const octopSecret = present(env.CLOUD_AGENT_OCTOP_SECRET);
       let octopLifecycle = null;
-      if (octopUrl) {
+      if (imTransportMode === "native") {
+        nativeTransport = collaborators.createNativeImTransport({ env, logger: { warn: () => {} } });
+      }
+      if (imTransportMode === "octop" && octopUrl) {
         if (octopSecret.length < 16) {
           throw new AppConfigError(
             ["CLOUD_AGENT_OCTOP_SECRET"],
@@ -667,10 +685,15 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         stateDir: appConfig.stateDir,
         env,
         now,
+        transport: imTransportMode,
+        nativeTransport,
         publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
         feishuAppId: present(env.FEISHU_APP_ID) || undefined,
         octopClient,
         octopLifecycle,
+        // A QR binding appearing or disappearing must not wait for the next
+        // reconcile interval before the native private-chat channel reacts.
+        onQrBindingChanged: () => nativeChannels?.reconcile(),
         // A successful Feishu QR registration produces real app credentials.
         // Persist them (in the binding store) and open the WebSocket channel for
         // this process without requiring a restart or a public callback URL.
@@ -720,7 +743,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       // 5b. octop-gateway inbound bridge (AGT-133). It is a separate loopback
       // listener, signed with the same local secret the sidecar uses, so IM
       // messages never arrive through the public owner gateway.
-      if (octopClient) {
+      if (imTransportMode === "octop" && octopClient) {
         const bridgeHost = present(env.CLOUD_AGENT_OCTOP_BRIDGE_HOST) || "127.0.0.1";
         const bridgePort =
           parsePositiveInt("CLOUD_AGENT_OCTOP_BRIDGE_PORT", env.CLOUD_AGENT_OCTOP_BRIDGE_PORT, {
@@ -746,6 +769,20 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
           },
         });
         await octopBridge.start();
+      }
+
+      // 5c. native QQ/WeChat private-chat runtime (AGT-138). No Python process
+      // is started: the official QQ SDK and the iLink HTTP API run in-process.
+      if (imTransportMode === "native") {
+        nativeChannels = collaborators.createNativeImChannelManager({
+          bindings: imBindings,
+          conversation,
+          ask: askService,
+          publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
+          env,
+          logger: { warn: (detail) => log({ level: "warn", event: "cloud_agent_native_im", detail }) },
+        });
+        await nativeChannels.start();
       }
 
       // 6. channels, then the tick loop so recovered deliveries have a sender.
@@ -777,7 +814,15 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     log({ level: "info", event: "cloud_agent_stopping", reason, timeoutMs });
 
     const channelDrained = {};
-    // 0. stop the octop inbound bridge first: no new IM message may create work.
+    // 0. stop IM inbound paths first: no new IM message may create work.
+    if (nativeChannels) {
+      try {
+        await withTimeout(Promise.resolve(nativeChannels.stop()), timeoutMs, "native_im_stop_timeout");
+      } catch (error) {
+        logError(log, "cloud_agent_native_im_stop_failed", error);
+      }
+      nativeChannels = null;
+    }
     if (octopBridge) {
       try {
         await withTimeout(Promise.resolve(octopBridge.stop()), timeoutMs, "octop_bridge_stop_timeout");
