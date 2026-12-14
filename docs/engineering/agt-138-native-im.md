@@ -1,0 +1,126 @@
+# AGT-138 — Native Node QQ / WeChat (iLink) transport
+
+Status: implementation landed on the delivery branch; **a real QR scan and a
+real private-chat round trip are not verified** in CI. See
+[Verification status](#verification-status).
+
+## What this adds
+
+AGT-133 bound QQ / WeChat through a Python `octop-gateway` sidecar. This card
+adds an in-process Node transport and makes it the default; the sidecar path is
+kept as an explicit fallback.
+
+| Platform | QR login | Private text |
+| --- | --- | --- |
+| `qq` | `@tencent-connect/qqbot-connector` `startQrConnect` | `@tencent-connect/qqbot-nodejs` `QQBot` WebSocket, C2C only |
+| `wechat` | iLink `get_bot_qrcode` / `get_qrcode_status` | iLink `getupdates` / `sendmessage`, text only |
+
+```text
+Web /im ── POST /v1/im/bindings/qr ──► bindings.mjs
+                                          │ native transport
+                ┌─────────────────────────┴────────────────────────┐
+                ▼                                                  ▼
+       qq.mjs (connector callbacks)                    weixin.mjs (iLink HTTP)
+                │                                                  │
+                └──────────────► binding store ◄───────────────────┘
+                                          │
+                         native/channel.mjs (one worker per binding)
+                                          │  binding-turn.mjs
+                                          ▼
+                              account conversation + model answer
+                                          │
+                                          ▼
+                              original IM private chat (reply)
+```
+
+## Web QR rendering
+
+Both QR endpoints return `qrcodeUrl` and, when the platform already supplies an
+image, an optional `qrcodeImageUrl`. The Web client renders `qrcodeUrl` in-page
+with `qrcode.react` (`QRCodeSVG`); it no longer falls back to an external
+`target="_blank"` link. An expired QR keeps its status text and the
+"重新生成二维码" action, so the page can request a fresh code without leaving the
+manager.
+
+## Transport selection
+
+```sh
+CLOUD_AGENT_IM_TRANSPORT=native   # default
+CLOUD_AGENT_IM_TRANSPORT=octop    # legacy Python sidecar
+```
+
+`native` starts **no Python process**. `octop` keeps the AGT-133 sidecar,
+systemd wake marker and signed loopback bridge unchanged. Selecting a transport
+whose client is missing fails as `not_configured`; it does not silently fall
+back to the other transport.
+
+## Failure codes
+
+`startQrBind` / `pollQrBind` surface the three product-level categories:
+
+| Code | Meaning |
+| --- | --- |
+| `not_configured` | native dependency/config missing, or a disallowed base URL |
+| `unreachable` | network/timeout talking to the platform |
+| `upstream_rejected` | platform rejected the request, or returned invalid/redirected data |
+
+The legacy `sidecar_*` codes are unchanged for the `octop` path.
+
+## Security boundaries
+
+- The WeChat iLink base URL **must** be `https://ilinkai.weixin.qq.com/`
+  (default port, no credentials). A server-returned `baseurl` or
+  `redirect_host` outside that host is rejected as `upstream_rejected`, so an
+  upstream response cannot redirect the client to an arbitrary origin (SSRF).
+- QR sessions are account-scoped. `bindings.mjs` still owns binding and
+  `0600` credential writes; the native transport never writes files.
+- Inbound text resolves its account only from the persisted binding index; an
+  IM sender cannot supply an account id. Unbound users receive binding
+  guidance and never reach the model.
+- Only C2C text is handled. Group messages, files, images, voice and streaming
+  are intentionally out of scope.
+
+## Dependency and license notes
+
+Pinned exact versions in `package.json`:
+
+| Package | Version | License (npm metadata) | Use |
+| --- | --- | --- | --- |
+| `@tencent-connect/qqbot-connector` | `1.2.0` | `UNLICENSED` | official QQ QR login only |
+| `@tencent-connect/qqbot-nodejs` | `1.1.0` | `MIT` (package ships `LICENSE`) | official QQ C2C messaging |
+
+The connector is the package named by the work item and is used only through
+its documented `startQrConnect` callback API; it is not vendored. Its npm
+metadata says `UNLICENSED`, so redistribution/legal confirmation is a follow-up
+for the maintainer before any public distribution. The messaging SDK is MIT and
+its optional voice peers (`silk-wasm`, `mpg123-decoder`) are not required for
+text. No personal-account reverse-engineering protocol is used; WeChat goes
+through the documented iLink bot endpoints.
+
+## Verification status
+
+Automated (`npm run test:native`):
+
+- transport selection defaults to `native`; explicit `octop` still uses the
+  injected sidecar client;
+- QQ connector callbacks map to pending/success/expired/failed and produce a
+  `0600` credential record;
+- iLink wait/scaned/confirmed/expired mapping, host allowlist, redirect
+  rejection, `unreachable` vs `upstream_rejected`;
+- one native worker per binding routes QQ C2C and WeChat text through the real
+  account conversation and stops on unbind.
+
+Web client (`web/`): `npm run typecheck` and `npm run build` pass. The `/im`
+manager renders `qrcodeUrl` in-page with `QRCodeSVG` and no longer emits a
+`target="_blank"` link for the QQ / WeChat QR.
+
+Not verified here (requires real credentials, a real phone scan and a browser):
+
+- an in-browser screenshot of the scannable QR and masked binding records;
+- real QQ / WeChat QR scans and a real private-chat question/answer round trip;
+- the same flow with the Python sidecar stopped on a real host;
+- Sonar new-code duplication (the Sonar gate runs in trusted CI, not here).
+
+Those must be recorded on the target host before the work item is accepted; the
+fixture tests and a local Web build are not evidence of real provider
+integration or production deployment.

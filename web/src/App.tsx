@@ -316,6 +316,9 @@ function qrFailureText(error?: string, summary?: string): string {
     invalid_response: "扫码服务返回了无法识别的结果，请重试。",
     sidecar_unreachable: "扫码服务当前无法连接。",
     sidecar_rejected: "扫码服务拒绝了请求。",
+    not_configured: "服务端未启用扫码绑定能力。",
+    unreachable: "扫码服务当前无法连接。",
+    upstream_rejected: "IM 平台拒绝了扫码请求。",
   };
   const base = known[error ?? ""] ?? "扫码绑定失败，请重新生成二维码。";
   return summary ? `${base}（平台返回：${summary}）` : base;
@@ -1677,7 +1680,8 @@ export default function App() {
     const qr = imQr[platform];
     const bound = binding?.status === "bound";
     const invalid = binding?.status === "invalid";
-    const sidecarConfigured = imBindings?.sidecar?.configured !== false;
+    const sidecarConfigured = imBindings?.qr?.configured ?? imBindings?.sidecar?.configured !== false;
+    const transportLabel = (imBindings?.transport ?? imBindings?.qr?.transport) === "octop" ? "octop sidecar" : "Node 原生";
     const active = qr?.status === "pending" || qr?.status === "scanned";
     return (
       <div className="memory-card" key={platform}>
@@ -1695,9 +1699,8 @@ export default function App() {
 
         {!sidecarConfigured ? (
           <p className="muted small">
-            服务端尚未部署 octop-gateway sidecar，暂时无法生成 {title} 二维码。需要设置
-            <code> CLOUD_AGENT_OCTOP_URL</code> / <code>CLOUD_AGENT_OCTOP_SECRET</code> 并部署
-            <code> deploy/octop-gateway</code>。
+            服务端尚未启用 {title} 扫码绑定（当前 transport：{transportLabel}）。请确认已安装原生依赖或配置
+            <code> CLOUD_AGENT_IM_TRANSPORT</code>。
           </p>
         ) : null}
 
@@ -1722,11 +1725,10 @@ export default function App() {
             </p>
             {qr.qrcodeImageUrl ? (
               <img className="im-qr" src={qr.qrcodeImageUrl} alt={`${title} 绑定二维码`} />
-            ) : null}
-            {qr.qrcodeUrl ? (
-              <a className="primary small button" href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
-                打开 {title} 二维码页面
-              </a>
+            ) : qr.qrcodeUrl && active ? (
+              <div className="im-qr-wrap">
+                <QRCodeSVG value={qr.qrcodeUrl} size={180} level="M" marginSize={2} title={`${title} 绑定二维码`} />
+              </div>
             ) : null}
             {qr.status === "failed" ? (
               <p className="notice notice-transient small" role="alert">

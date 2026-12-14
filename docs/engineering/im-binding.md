@@ -5,18 +5,20 @@ Worker 环境未验证**；离线 fixture 只证明状态机、持久化、错�
 平台授权或生产部署。
 
 本文覆盖 AGT-136 之后的绑定交互。历史背景见
-[AGT-133 octop-gateway](agt-133-octop-gateway.md)。
+[AGT-133 octop-gateway](agt-133-octop-gateway.md)。AGT-138 起 QQ / 微信默认走
+[Node 原生 transport](agt-138-native-im.md)，sidecar 仅作显式回退。
 
 ## 绑定方式一览
 
 | 平台 | 主路径 | 兜底 | 前置条件 |
 | --- | --- | --- | --- |
 | 飞书 | 飞书 App 扫码创建/授权应用（官方 SDK `registerApp`） | 一次性 `/bind <token>` 绑定码 | 无预置应用凭证；扫码结果即为 `cli_*` 应用凭证 |
-| QQ | 官方扫码机器人 | 无 | 已部署 `deploy/octop-gateway` sidecar |
-| 微信 (iLink) | 官方 iLink 扫码 | 无 | 已部署 `deploy/octop-gateway` sidecar |
+| QQ | 官方 connector 扫码 + 官方 QQBot 私聊 | `octop` transport 的 sidecar | 默认 `CLOUD_AGENT_IM_TRANSPORT=native`；回退时需部署 sidecar |
+| 微信 (iLink) | 官方 iLink 扫码 + `getupdates` 私聊 | `octop` transport 的 sidecar | 默认 `CLOUD_AGENT_IM_TRANSPORT=native`；回退时需部署 sidecar |
 
-QQ / 微信的二维码由 sidecar 调官方扫码接口生成，凭证是扫码产物，不需要预先申请机器人
-资质。飞书同样通过官方 SDK 扫码创建应用，不需要用户先去开放平台手工建应用。
+QQ / 微信的二维码由官方扫码接口生成，凭证是扫码产物，不需要预先申请机器人资质。
+`native` 模式不启动任何 Python 进程；`octop` 模式保留 AGT-133 的 sidecar 路径。
+飞书同样通过官方 SDK 扫码创建应用，不需要用户先去开放平台手工建应用。
 
 ## Web 接口
 
@@ -25,7 +27,7 @@ QQ / 微信的二维码由 sidecar 调官方扫码接口生成，凭证是扫码
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| `GET` | `/v1/im/bindings` | 三平台绑定状态、sidecar / 飞书能力 |
+| `GET` | `/v1/im/bindings` | 三平台绑定状态、transport / 飞书能力 |
 | `POST` | `/v1/im/bindings/feishu/qr` | 启动飞书扫码注册，返回 `registrationId` 与二维码 URL |
 | `GET` | `/v1/im/bindings/feishu/qr/{registrationId}` | 轮询飞书注册状态与剩余有效期 |
 | `POST` | `/v1/im/bindings/qr` | 启动 QQ / 微信扫码任务 |
@@ -56,8 +58,16 @@ QQ / 微信的二维码由 sidecar 调官方扫码接口生成，凭证是扫码
 ### QQ / 微信扫码状态
 
 `pending → scanned → success`，任一步可进入 `expired` / `failed`。二维码与轮询由
-sidecar 完成；成功后的机器人凭证写入 `im/credentials/<account>/<platform>.json`
-（`0600`）。
+所选 transport 完成；成功后的机器人凭证写入 `im/credentials/<account>/<platform>.json`
+（`0600`）。Web 端用 `qrcode.react` 在本地渲染 `qrcodeUrl`，不依赖外部跳转；过期后可
+重新生成二维码。
+
+- `native`：QQ 通过 `startQrConnect` 回调映射状态；微信调用 iLink
+  `get_bot_qrcode` / `get_qrcode_status`，只允许 `ilinkai.weixin.qq.com`。
+- `octop`：沿用 AGT-133 的 sidecar 会话状态机。
+- 扫码成功后，原生运行时为每个账号/平台维护一个私聊连接：QQ 走官方 QQBot
+  WebSocket，微信走 iLink `getupdates` / `sendmessage`；只处理私聊文本，并复用
+  `binding-turn.mjs` 的账号解析、会话与模型调用链路。
 
 ## 错误码
 
@@ -80,9 +90,12 @@ sidecar 完成；成功后的机器人凭证写入 `im/credentials/<account>/<pl
 
 | `imCode` | 含义 | 页面行为 |
 | --- | --- | --- |
-| `sidecar_not_configured` | 未配置 `CLOUD_AGENT_OCTOP_URL` / `CLOUD_AGENT_OCTOP_SECRET`，或未部署 sidecar | 显示「扫码服务未配置」与所需配置项，禁止出码 |
-| `sidecar_unreachable` | 已配置但连接失败 / 超时 / 启动失败 | 显示「扫码服务无法连接」，可重试 |
-| `sidecar_rejected` | sidecar 拒绝请求（共享密钥不一致等） | 显示「扫码服务拒绝了请求」，提示检查密钥 |
+| `sidecar_not_configured` | `octop` 模式未配置 `CLOUD_AGENT_OCTOP_URL` / `CLOUD_AGENT_OCTOP_SECRET`，或未部署 sidecar | 显示「扫码服务未配置」与所需配置项，禁止出码 |
+| `sidecar_unreachable` | `octop` 已配置但连接失败 / 超时 / 启动失败 | 显示「扫码服务无法连接」，可重试 |
+| `sidecar_rejected` | `octop` sidecar 拒绝请求（共享密钥不一致等） | 显示「扫码服务拒绝了请求」，提示检查密钥 |
+| `not_configured` | `native` 依赖/配置缺失，或微信 base URL 不在允许 host | 显示「服务端未启用扫码绑定」，提示检查服务端配置 |
+| `unreachable` | `native` 访问 IM 平台网络失败 / 超时 | 显示「扫码服务无法连接」，可重试 |
+| `upstream_rejected` | `native` 平台拒绝请求或返回非法/跨 host 数据 | 显示「IM 平台拒绝了扫码请求」，可重新生成 |
 | `invalid_credentials` | 平台扫码结果缺少可用凭证 | 提示重新扫码 |
 | `qr_failed` / `sidecar_error` / `invalid_response` | sidecar 未能完成扫码 | 提示重新生成二维码 |
 | `registration_in_progress` | 同一账号已有飞书扫码注册 | 提示完成或等待过期 |
@@ -97,12 +110,16 @@ token 形态的字符串。
 Node / Agent：
 
 ```sh
-CLOUD_AGENT_OCTOP_URL=http://127.0.0.1:8795          # 未设置 = QQ/微信不可用
+CLOUD_AGENT_IM_TRANSPORT=native                      # 默认；octop 回退旧 sidecar
+CLOUD_AGENT_WEIXIN_BASE_URL=https://ilinkai.weixin.qq.com/  # 可选，host 必须匹配
+CLOUD_AGENT_IM_QR_TTL_MS=600000                      # 可选
+CLOUD_AGENT_IM_FEISHU_REG_TTL_MS=600000              # 可选，飞书注册任务上限
+
+# 仅 CLOUD_AGENT_IM_TRANSPORT=octop 时需要：
+CLOUD_AGENT_OCTOP_URL=http://127.0.0.1:8795
 CLOUD_AGENT_OCTOP_SECRET=<>=16 字符，与 sidecar 共享>
 CLOUD_AGENT_OCTOP_UNIT=cloud-pi-octop-gateway        # 可选
 CLOUD_AGENT_OCTOP_WAKE_FILE=/var/lib/cloud-pi/state/im/octop-sidecar.wake
-CLOUD_AGENT_IM_QR_TTL_MS=600000                      # 可选
-CLOUD_AGENT_IM_FEISHU_REG_TTL_MS=600000              # 可选，飞书注册任务上限
 ```
 
 飞书可选预配置（扫码会覆盖/创建并持久化）：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`。
@@ -125,6 +142,10 @@ Sidecar：见 [AGT-133 文档的配置段](agt-133-octop-gateway.md#配置)。
 ## 验证状态
 
 - 离线测试：`tests/agt-136-im-binding-qr.test.mjs` 覆盖飞书注册状态机、单账号单任务、
-  过期、身份冲突、`0600` 凭证持久化、一次性绑定码兜底、三种 sidecar 错误码与错误脱敏。
+  过期、身份冲突、`0600` 凭证持久化、一次性绑定码兜底、`octop` 三种错误码与错误脱敏。
+- 离线测试：`tests/agt-138-native-im.test.mjs` 覆盖 transport 选择、QQ connector 回调
+  映射、iLink 扫码状态与 host 白名单、`not_configured` / `unreachable` /
+  `upstream_rejected`，以及原生私聊文本完成一轮账号会话与回复。
 - 真实飞书扫码：**未验证**（当前环境没有真实飞书应用所有者账号）。
-- 真实 QQ / 微信扫码与私聊往返：**未验证**（当前 Worker 环境未连接生产 sidecar）。
+- 真实 QQ / 微信扫码与私聊往返：**未验证**（当前 Worker 环境没有真实平台凭证，也未连接
+  生产 host）；fixture 结果不证明真实平台授权或生产部署。
