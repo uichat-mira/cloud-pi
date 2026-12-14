@@ -53,6 +53,19 @@ export function isToolAllowed(toolName, patterns) {
   return patterns.some((pattern) => typeof pattern === "string" && pattern.length > 0 && globToRegExp(pattern).test(toolName));
 }
 
+/** Count image blocks in a rendered message content. */
+function imageBlockCount(content) {
+  if (!Array.isArray(content)) return 0;
+  return content.filter((part) => part?.type === "image").length;
+}
+
+/** Images the runtime actually kept on the latest user turn. */
+function deliveredImageCount(messages) {
+  if (!Array.isArray(messages)) return 0;
+  const lastUser = messages.findLast((message) => message.role === "user");
+  return imageBlockCount(lastUser?.content);
+}
+
 function textOfContent(content) {
   if (!Array.isArray(content)) return "";
   return content
@@ -246,6 +259,21 @@ export async function createAgentRuntime(options = {}) {
         throw new TypeError("runOptions.timeoutMs must be a positive number");
       }
 
+      // The provider registration derives image input from this same flag. If an
+      // image reaches a runtime whose model is not declared vision-capable, Pi
+      // would replace it with a placeholder and the model would answer without
+      // seeing it. Fail explicitly instead of silently dropping the image.
+      if (
+        Array.isArray(runOptions.images) &&
+        runOptions.images.length > 0 &&
+        config.supportsVision !== true
+      ) {
+        throw new RuntimeError(
+          "vision_not_supported",
+          "当前模型不支持图片输入，请切换到支持视觉的模型后再发送图片",
+        );
+      }
+
       // Channel and research runs share one id space (AGT-037 trace): callers that
       // persist runs into the run store pass `generateRunId` so a chat runId is
       // readable from `/v1/runs/<id>` like a research runId. The default stays a
@@ -406,6 +434,23 @@ export async function createAgentRuntime(options = {}) {
                 idleTimedOut = (await raceTimeout(idle, IDLE_GRACE_MS, false)) === false;
               }
 
+              // The gate can pass while Pi's own conversion/resize step drops
+              // the image and replaces it with a text placeholder. Treat that as
+              // a failed run instead of returning an answer that never saw it.
+              if (
+                !promptError &&
+                !timedOut &&
+                !cancelled &&
+                Array.isArray(runOptions.images) &&
+                runOptions.images.length > 0 &&
+                deliveredImageCount(session.messages) < runOptions.images.length
+              ) {
+                promptError = new RuntimeError(
+                  "vision_not_supported",
+                  "图片处理失败，未能送达模型；请更换图片（PNG/JPG/WebP）后重试",
+                );
+              }
+
               record = buildRunRecord({
                 runId,
                 config,
@@ -551,7 +596,12 @@ function buildRunRecord({ runId, config, capture, session, promptError, timedOut
     });
   }
 
-  const text = redactOpaqueHandles(redactSecrets(textOfContent(lastAssistant?.content ?? []), secrets));
+  // A run that never delivered its image must not surface the model's answer to
+  // the placeholder text as if it had seen the attachment.
+  const text =
+    promptError?.code === "vision_not_supported"
+      ? ""
+      : redactOpaqueHandles(redactSecrets(textOfContent(lastAssistant?.content ?? []), secrets));
   const toolCalls = capture.order.map((record) => ({
     name: record.name,
     toolCallId: record.id,

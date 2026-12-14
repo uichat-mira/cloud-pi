@@ -74,6 +74,9 @@ export function attachmentAccept(supportsVision: boolean): string {
   return supportsVision ? `image/png,image/jpeg,image/webp,${text}` : text;
 }
 
+/** Visible fallback when a thumbnail cannot be decoded instead of a black box. */
+export const ATTACHMENT_THUMB_FAILURE_LABEL = "预览失败";
+
 export type AttachmentRejectionCode =
   | "unsupported_type"
   | "vision_required"

@@ -125,7 +125,7 @@ test("AGT-137 a text-only model still refuses images without running the model",
       { content: "看图", attachmentIds: [stored.attachmentId] },
       { accountId: ACCOUNT },
     ),
-    (error) => error.status === 422 && /does not support image/i.test(error.message),
+    (error) => error.status === 422 && /不支持图片/.test(error.message),
   );
   assert.equal(h.port.calls.length, 0, "the model must not run with the image dropped");
 });
@@ -161,7 +161,17 @@ test("AGT-137 the AGT-027 port forwards image blocks into runtime.run", async ()
   };
   const port = createAgt027RuntimePort({ module, env: {} });
   const images = [{ type: "image", data: PNG_BASE64, mimeType: "image/jpeg" }];
-  const result = await port.runAgent({ systemPrompt: "sys", prompt: "图里写了什么", images });
+  const model = {
+    baseUrl: "https://vision.example.test/v1",
+    apiKey: "sk-test-0123456789abcdef",
+    modelId: "vision-model",
+    api: "openai-completions",
+    providerId: "test",
+    contextWindow: 131072,
+    maxOutputTokens: 4096,
+    supportsVision: true,
+  };
+  const result = await port.runAgent({ systemPrompt: "sys", prompt: "图里写了什么", model, images });
 
   assert.equal(result.status, "completed");
   assert.equal(runs.length, 1);

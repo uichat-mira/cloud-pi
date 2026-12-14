@@ -193,6 +193,10 @@ describe("AGT-027 T1: failure classification", () => {
       classifyError(Object.assign(new Error("budget"), { code: "tool_budget_exhausted" })).code,
       "tool_budget_exhausted",
     );
+    assert.equal(
+      classifyError(Object.assign(new Error("看图"), { code: "vision_not_supported" })).code,
+      "vision_not_supported",
+    );
   });
 
   test("never leaks a provider key embedded in an error message", () => {

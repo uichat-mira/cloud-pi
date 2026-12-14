@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ATTACHMENT_LIMITS,
+  ATTACHMENT_THUMB_FAILURE_LABEL,
   attachmentAccept,
   classifyAttachment,
   formatFileSize,
@@ -104,6 +105,11 @@ test("AGT-128 file sizes and truncation are surfaced as readable copy", () => {
   assert.equal(truncationNotice(undefined), null);
   assert.equal(truncationNotice([]), null);
   assert.match(truncationNotice(["att-20261213T060000-abcdef"]), /截断/);
+});
+
+test("AGT-128 a failed image thumbnail has visible Chinese fallback copy", () => {
+  assert.match(ATTACHMENT_THUMB_FAILURE_LABEL, /失败/);
+  assert.doesNotMatch(ATTACHMENT_THUMB_FAILURE_LABEL, /[A-Za-z]/);
 });
 
 test("AGT-128 current model prefers the conversation selection and never guesses capabilities", () => {

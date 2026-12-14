@@ -743,7 +743,7 @@ export function createConversationService({
     if (attachments.images.length > 0 && selectedModel?.supportsVision !== true) {
       throw new ApiError(
         API_ERROR.UNPROCESSABLE_ENTITY,
-        "the selected model does not support image attachments; switch to a vision-capable model",
+        "当前模型不支持图片输入，请切换到支持视觉的模型后再发送图片",
       );
     }
 

@@ -66,6 +66,7 @@ export function classifyError(error, { secrets = [], timedOut = false, cancelled
 
   const explicit = codeOf(error);
   if (explicit === "config_error") return build("config_error");
+  if (explicit === "vision_not_supported") return build("vision_not_supported");
   if (explicit === "tool_not_granted") return build("tool_denied");
   if (explicit === "tool_budget_exhausted") return build("tool_budget_exhausted");
   if (explicit === "aborted" || error?.name === "AbortError") return build("cancelled");
