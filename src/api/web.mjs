@@ -18,7 +18,7 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mira Cloud Pi</title>
+<title>烤派 Mira Cloud Pi</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
