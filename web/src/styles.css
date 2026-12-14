@@ -615,6 +615,21 @@ button.full {
   display: inline-flex;
 }
 
+.attachment-thumb-failed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  border: 1px solid #614040;
+  background: #241a1a;
+  color: #f0b4b4;
+  font-size: 0.66rem;
+  line-height: 1.1;
+  text-align: center;
+}
+
 .attachment-file-icon {
   display: inline-flex;
   align-items: center;

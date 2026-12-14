@@ -22,6 +22,7 @@ import { MarkdownContent } from "./components/Markdown";
 import { Schedules } from "./components/Schedules";
 import { backoffDelay, sleep } from "./lib/backoff";
 import {
+  ATTACHMENT_THUMB_FAILURE_LABEL,
   attachmentAccept,
   formatFileSize,
   truncationNotice,
@@ -159,6 +160,23 @@ function createLocalAttachmentId(): string {
   return `local-${Date.now()}-${localAttachmentSeq}`;
 }
 
+function AttachmentThumb({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span
+        className="attachment-thumb-failed"
+        role="img"
+        aria-label={`${alt}：${ATTACHMENT_THUMB_FAILURE_LABEL}`}
+        title={ATTACHMENT_THUMB_FAILURE_LABEL}
+      >
+        {ATTACHMENT_THUMB_FAILURE_LABEL}
+      </span>
+    );
+  }
+  return <img className="attachment-thumb" src={src} alt={alt} onError={() => setFailed(true)} />;
+}
+
 function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) {
   if (attachments.length === 0) return null;
   return (
@@ -173,7 +191,7 @@ function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) 
               rel="noreferrer"
               title="查看图片"
             >
-              <img className="attachment-thumb" src={attachment.previewUrl} alt={attachment.filename} />
+              <AttachmentThumb src={attachment.previewUrl} alt={attachment.filename} />
             </a>
           ) : (
             <span
@@ -2578,11 +2596,7 @@ export default function App() {
                           className={`attachment-chip attachment-chip-${attachment.status}`}
                         >
                           {attachment.kind === "image" && attachment.previewUrl ? (
-                            <img
-                              className="attachment-thumb"
-                              src={attachment.previewUrl}
-                              alt={attachment.filename}
-                            />
+                            <AttachmentThumb src={attachment.previewUrl} alt={attachment.filename} />
                           ) : (
                             <span className="attachment-file-icon" aria-hidden="true">
                               文件

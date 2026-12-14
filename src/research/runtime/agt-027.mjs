@@ -97,8 +97,8 @@ function selectedModelConfig(model, limits, env = process.env) {
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
     // The registry is the single source of truth for image input support; if it
-    // is not forwarded, Pi degrades every image to a "model does not support
-    // images" note and the attachment never reaches the model.
+    // is not forwarded, Pi replaces every image with a placeholder note and the
+    // attachment never reaches the model.
     supportsVision: model.supportsVision === true,
   };
   const runTimeoutMs = typeof env?.CLOUD_PI_RUN_TIMEOUT_MS === "string" ? env.CLOUD_PI_RUN_TIMEOUT_MS.trim() : "";
@@ -132,6 +132,13 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
               ? { ...baseConfig, maxToolCalls: Math.max(1, Math.trunc(limits.maxToolCalls)) }
               : baseConfig;
           })();
+        // Never hand images to a config that does not declare image input: Pi
+        // would downgrade them to a placeholder instead of failing the run.
+        if (Array.isArray(images) && images.length > 0 && config?.supportsVision !== true) {
+          const error = new Error("当前模型不支持图片输入，请切换到支持视觉的模型后再发送图片");
+          error.code = "vision_not_supported";
+          throw error;
+        }
         const extensionFactories = [];
         if (typeof systemPrompt === "string" && systemPrompt.trim()) {
           extensionFactories.push(researchSystemPromptExtension(systemPrompt));

@@ -397,7 +397,7 @@ test("AGT-127 a model without vision rejects images instead of silently dropping
   });
   assert.equal(appended.status, 422, JSON.stringify(appended.body));
   assert.equal(appended.body.error.code, "unprocessable_entity");
-  assert.match(appended.body.error.message, /does not support image/i);
+  assert.match(appended.body.error.message, /不支持图片/);
   assert.equal(h.runtime.calls.length, 0, "the model must not run with the image dropped");
   assert.deepEqual(await h.messages(conversationId), []);
 });
