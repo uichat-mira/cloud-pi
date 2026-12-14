@@ -14,9 +14,9 @@
 			<key>PayloadVersion</key>
 			<integer>1</integer>
 			<key>PayloadDisplayName</key>
-			<string>云 Pi 主屏图标</string>
+			<string>烤派 主屏图标</string>
 			<key>Label</key>
-			<string>云 Pi</string>
+			<string>烤派</string>
 			<key>URL</key>
 			<string>https://pi.6260381.xyz/</string>
 			<key>IsRemovable</key>
@@ -36,11 +36,11 @@
 	<key>PayloadVersion</key>
 	<integer>1</integer>
 	<key>PayloadDisplayName</key>
-	<string>云 Pi 主屏入口</string>
+	<string>烤派 主屏入口</string>
 	<key>PayloadOrganization</key>
 	<string>Mira</string>
 	<key>PayloadDescription</key>
-	<string>把「云 Pi」网页以图标形式添加到 iOS 主屏。本描述文件仅创建快捷图标，不包含账号、密码或登录凭证，也不改变系统安全设置。安装后打开图标仍需使用 Mira ID 登录，可随时删除本描述文件移除图标。</string>
+	<string>把「烤派」网页以图标形式添加到 iOS 主屏。本描述文件仅创建快捷图标，不包含账号、密码或登录凭证，也不改变系统安全设置。安装后打开图标仍需使用 Mira ID 登录，可随时删除本描述文件移除图标。</string>
 	<key>IsRemovable</key>
 	<true/>
 </dict>

@@ -24,11 +24,11 @@
 | --- | --- |
 | `PayloadType`（根） | `Configuration` |
 | `PayloadIdentifier`（根） | `xyz.6260381.pi.webclip` |
-| `PayloadDisplayName`（根） | `云 Pi 主屏入口` |
+| `PayloadDisplayName`（根） | `烤派 主屏入口` |
 | `PayloadOrganization`（根） | `Mira` |
 | `IsRemovable`（根） | `true` |
 | `PayloadContent[0].PayloadType` | `com.apple.webClip.managed` |
-| `PayloadContent[0].Label` | `云 Pi` |
+| `PayloadContent[0].Label` | `烤派` |
 | `PayloadContent[0].URL` | `https://pi.6260381.xyz/` |
 | `PayloadContent[0].IsRemovable` | `true` |
 | `PayloadContent[0].FullScreen` | `true` |
@@ -52,13 +52,13 @@ payload，**不含** `com.apple.security.root`、VPN、Wi-Fi、代理、账号�
 
 1. 用 Safari 打开 `https://pi.6260381.xyz/` 并点击页脚下载描述文件。
 2. 打开「设置」→「已下载的描述文件」→「安装」。
-3. 回到主屏，点击「云 Pi」图标打开站点。
+3. 回到主屏，点击「烤派」图标打开站点。
 
 未签名描述文件在 iOS 上会显示“未验证”，这是预期提示；本卡不做签名或 MDM 静默下发。
 
 ### 3.2 移除方式
 
-「设置」→「通用」→「VPN 与设备管理」→ 选择「云 Pi 主屏入口」→「移除描述文件」，
+「设置」→「通用」→「VPN 与设备管理」→ 选择「烤派 主屏入口」→「移除描述文件」，
 主屏图标随之消失。
 
 ### 3.3 iOS 限制
