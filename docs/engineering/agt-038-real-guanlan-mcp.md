@@ -30,9 +30,15 @@ Cloud Auth 签发的服务令牌、真实 `https://…workers.dev/mcp` 端点、
 - **最小暴露**：`toolExposure` 默认 `"*": "hidden"`，只把本卡的两个读工具设为 `direct`。运行期
   `allowedTools` 是精确名，`exposedTools` 是 `mcp__guanlan__*`（MCP 工具在扩展连接后才注册，
   会话白名单必须是模式；究竟哪些工具能出现仍由 `toolExposure` 决定）。
-- **接线**：`src/research/runtime/agt-027.mjs` 在 `GUANLAN_MCP_URL` 存在时加载绑定（动态 import，
-  未启用时不依赖该模块），并在 `createAgentRuntime({ extensionFactories, allowedTools, exposedTools })`
-  注入。
+- **接线（仅 owner 研究运行）**：`src/research/runtime/agt-027.mjs` 只有在 `GUANLAN_MCP_URL` 非空、
+  运行 `metadata.purpose === "research"`、且 `metadata.accountId` 等于非空
+  `CLOUD_AGENT_OWNER_ACCOUNT_ID` 时才加载绑定（动态 import，未启用时不依赖该模块），并在
+  `createAgentRuntime({ extensionFactories, allowedTools, exposedTools })` 注入。Ask/对话、
+  无受信账号的请求、其他账号，以及未配置 `CLOUD_AGENT_OWNER_ACCOUNT_ID` 的部署都 fail closed
+  （完全不装载 Guanlan，其余研究工具与执行不受影响）。受信账号只由服务端链路传递：调度器把
+  持久化 schedule 的 owner 账号（含 legacy `defaultAccountId`）写入 research deps，执行器放入
+  runtime metadata；`src/app.mjs` 与 `src/research/port.mjs` 把应用 env 传给适配器；
+  `scripts/research.mjs` 与维护者脚本作为受信本地入口传递 owner。
 
 ## 3. 令牌
 
@@ -92,9 +98,11 @@ run: status=succeeded  durationMs=9926  usage{input:596,output:364}
   运行侧把该文件路径给 `GUANLAN_MCP_TOKEN_FILE`；本项目只用副本 `t9-token.txt`，避免与其它任务抢同一文件。
 - **过期怎么办**：重跑签发命令即可——绑定按文件指纹自动重读，不需要重启进程。签不出来（会话过期 →
   401）时，运行会以 `mcp_credential_unavailable` 失败，不会静默降级。
-- **环境变量**：`GUANLAN_MCP_URL`（必填，https）、`GUANLAN_MCP_TOKEN_FILE` 或 `GUANLAN_MCP_TOKEN`
-  （二选一）、`GUANLAN_MCP_AUDIENCE`、`GUANLAN_MCP_TIMEOUT_SEC`、`GUANLAN_MCP_ALLOW_WRITE`、
-  `GUANLAN_MCP_PROXY`（显式出网代理；**不**继承 `RESEARCH_HTTPS_PROXY`）。
+- **环境变量**：`GUANLAN_MCP_URL`（启用时必填，https）、`GUANLAN_MCP_TOKEN_FILE` 或
+  `GUANLAN_MCP_TOKEN`（二选一）、`GUANLAN_MCP_AUDIENCE`、`GUANLAN_MCP_TIMEOUT_SEC`、
+  `GUANLAN_MCP_ALLOW_WRITE`、`GUANLAN_MCP_PROXY`（显式出网代理；**不**继承
+  `RESEARCH_HTTPS_PROXY`）。`CLOUD_AGENT_OWNER_ACCOUNT_ID` 必须配置且非空，且仅等于该账号的
+  owner 研究运行会装载 Guanlan；未配置或为空时即使设置了 `GUANLAN_MCP_URL` 也禁用 Guanlan。
 - **排障顺序**：`401` → 先看令牌是否过期（重签），再确认 Worker 的 JWKS 变量指向当前发布地址；
   `503` → Worker 变量非法（如 issuer 非 https），不是令牌问题；`UND_ERR_CONNECT_TIMEOUT` → 出网路径，
   检查 `GUANLAN_MCP_PROXY`。

@@ -266,7 +266,7 @@ export const defaultAppDeps = {
       import("./research/tools/read-page.mjs"),
       import("./research/execute.mjs"),
     ]);
-    const runtimePort = await loadAgentRuntimePort({ moduleSpecifier: env.AGENT_RUNTIME_MODULE });
+    const runtimePort = await loadAgentRuntimePort({ moduleSpecifier: env.AGENT_RUNTIME_MODULE, env });
     const toolLayer = {
       tools: [searchModule.createWebSearchTool({}), readModule.createReadPageTool({})],
     };
