@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 
-import { createAskService } from "../src/api/ask-service.mjs";
-import { createConversationService } from "../src/api/conversation-service.mjs";
-import { createAskStore } from "../src/ask/store.mjs";
-import { createConversationStore } from "../src/conversation/store.mjs";
-import { createImBindingService } from "../src/im/bindings.mjs";
 import { createNativeImChannelManager } from "../src/im/native/channel.mjs";
 import { WEIXIN_ILINK_HOST } from "../src/im/native/weixin.mjs";
-import { createMemoryStore } from "../src/memory/store.mjs";
-import { createClock, createEchoRuntime, createFakeOctop } from "./helpers/octop-fixture.mjs";
-import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
+import { bindQr, startHarness } from "./helpers/octop-fixture.mjs";
+import { addCleanupStop } from "./helpers/temp-app.mjs";
 
 const ACCOUNT_A = "acct_native_alice";
 const ACCOUNT_B = "acct_native_bob";
@@ -26,33 +17,10 @@ const WECHAT_CREDENTIALS = {
 };
 
 async function startNativeHarness(t) {
-  const dir = await mkdtemp(join(tmpdir(), "cloud-pi-agt140-"));
-  useTempDir(t, dir);
-  const stateDir = join(dir, "state");
-  const clock = createClock();
-  const now = () => clock.now();
-  const runtime = createEchoRuntime();
-  const askStore = createAskStore({ stateDir, env: {}, now });
-  const conversationStore = createConversationStore({ stateDir, env: {}, now });
-  const memoryStore = createMemoryStore({ stateDir, env: {}, now });
-  const ask = createAskService({ store: askStore, runtime, now, quota: false, logger: { warn() {} } });
-  const conversation = createConversationService({
-    conversationStore,
-    memoryStore,
-    ask,
-    now,
-    logger: { warn() {} },
+  return await startHarness(t, {
+    prefix: "cloud-pi-agt140-",
+    bindings: { transport: "native" },
   });
-  const nativeTransport = createFakeOctop(clock);
-  const bindings = createImBindingService({
-    stateDir,
-    env: {},
-    now,
-    transport: "native",
-    nativeTransport,
-    publicOrigin: "https://pi.example.test",
-  });
-  return { dir, stateDir, clock, now, runtime, ask, conversation, bindings, nativeTransport };
 }
 
 function spyServices(h) {
@@ -87,10 +55,19 @@ function spyServices(h) {
   return { conversation, ask, conversationCalls, askCalls };
 }
 
-async function bindQr(h, { accountId, platform, credentials, externalUserId }) {
-  const started = await h.bindings.startQrBind({ accountId, platform });
-  h.nativeTransport.complete(started.taskId, { credentials, externalUserId });
-  return await h.bindings.pollQrBind({ accountId, platform, taskId: started.taskId });
+function startManager(t, h, services, { qq, wx, warnings = [] } = {}) {
+  const manager = createNativeImChannelManager({
+    bindings: h.bindings,
+    conversation: services.conversation,
+    ask: services.ask,
+    ...(qq ? { qqBotFactory: qq.factory } : {}),
+    ...(wx ? { weixinClientFactory: wx.factory } : {}),
+    logger: { warn: (message) => warnings.push(message) },
+    pollIntervalMs: 5,
+    timeoutMs: 2_000,
+  });
+  addCleanupStop(t, () => manager.stop());
+  return manager;
 }
 
 function createQqBotFactory() {
@@ -148,6 +125,22 @@ async function waitFor(predicate, timeoutMs = 2_000) {
   assert.fail("timed out waiting for condition");
 }
 
+async function startWeixinCase(t, messages) {
+  const h = await startNativeHarness(t);
+  await bindQr(h, {
+    accountId: ACCOUNT_B,
+    platform: "wechat",
+    credentials: WECHAT_CREDENTIALS,
+    externalUserId: "wx-user-a",
+  });
+  const services = spyServices(h);
+  const wx = createWeixinClientFactory();
+  wx.state.firstResponse = { get_updates_buf: "cursor-1", msgs: messages };
+  const warnings = [];
+  const manager = startManager(t, h, services, { wx, warnings });
+  return { h, services, wx, warnings, manager };
+}
+
 test("AGT-140 QQ inbound from a foreign or missing sender is dropped without side effects", async (t) => {
   const h = await startNativeHarness(t);
   await bindQr(h, {
@@ -160,16 +153,7 @@ test("AGT-140 QQ inbound from a foreign or missing sender is dropped without sid
   const services = spyServices(h);
   const qq = createQqBotFactory();
   const warnings = [];
-  const manager = createNativeImChannelManager({
-    bindings: h.bindings,
-    conversation: services.conversation,
-    ask: services.ask,
-    qqBotFactory: qq.factory,
-    logger: { warn(message) { warnings.push(message); } },
-    pollIntervalMs: 5,
-    timeoutMs: 2_000,
-  });
-  addCleanupStop(t, () => manager.stop());
+  const manager = startManager(t, h, services, { qq, warnings });
   await manager.start();
   assert.equal(typeof qq.state.handler, "function");
 
@@ -210,16 +194,7 @@ test("AGT-140 QQ inbound from the bound sender still runs and replies", async (t
 
   const services = spyServices(h);
   const qq = createQqBotFactory();
-  const manager = createNativeImChannelManager({
-    bindings: h.bindings,
-    conversation: services.conversation,
-    ask: services.ask,
-    qqBotFactory: qq.factory,
-    logger: { warn() {} },
-    pollIntervalMs: 5,
-    timeoutMs: 2_000,
-  });
-  addCleanupStop(t, () => manager.stop());
+  const manager = startManager(t, h, services, { qq });
   await manager.start();
 
   await qq.state.handler(null, {
@@ -249,41 +224,17 @@ test("AGT-140 QQ inbound from the bound sender still runs and replies", async (t
 });
 
 test("AGT-140 WeChat inbound from a foreign or missing sender is dropped without side effects", async (t) => {
-  const h = await startNativeHarness(t);
-  await bindQr(h, {
-    accountId: ACCOUNT_B,
-    platform: "wechat",
-    credentials: WECHAT_CREDENTIALS,
-    externalUserId: "wx-user-a",
-  });
-
-  const services = spyServices(h);
-  const wx = createWeixinClientFactory();
-  wx.state.firstResponse = {
-    get_updates_buf: "cursor-1",
-    msgs: [
-      {
-        from_user_id: "wx-intruder",
-        context_token: "ctx-x",
-        item_list: [{ type: 1, text_item: { text: "hello-b" } }],
-      },
-      {
-        context_token: "ctx-y",
-        item_list: [{ type: 1, text_item: { text: "hello-b" } }],
-      },
-    ],
-  };
-  const warnings = [];
-  const manager = createNativeImChannelManager({
-    bindings: h.bindings,
-    conversation: services.conversation,
-    ask: services.ask,
-    weixinClientFactory: wx.factory,
-    logger: { warn(message) { warnings.push(message); } },
-    pollIntervalMs: 5,
-    timeoutMs: 2_000,
-  });
-  addCleanupStop(t, () => manager.stop());
+  const { h, services, wx, warnings, manager } = await startWeixinCase(t, [
+    {
+      from_user_id: "wx-intruder",
+      context_token: "ctx-x",
+      item_list: [{ type: 1, text_item: { text: "hello-b" } }],
+    },
+    {
+      context_token: "ctx-y",
+      item_list: [{ type: 1, text_item: { text: "hello-b" } }],
+    },
+  ]);
   await manager.start();
   await wx.processed;
 
@@ -296,36 +247,13 @@ test("AGT-140 WeChat inbound from a foreign or missing sender is dropped without
 });
 
 test("AGT-140 WeChat inbound from the bound sender still runs and replies", async (t) => {
-  const h = await startNativeHarness(t);
-  await bindQr(h, {
-    accountId: ACCOUNT_B,
-    platform: "wechat",
-    credentials: WECHAT_CREDENTIALS,
-    externalUserId: "wx-user-a",
-  });
-
-  const services = spyServices(h);
-  const wx = createWeixinClientFactory();
-  wx.state.firstResponse = {
-    get_updates_buf: "cursor-1",
-    msgs: [
-      {
-        from_user_id: "wx-user-a",
-        context_token: "ctx-a",
-        item_list: [{ type: 1, text_item: { text: "hello-b" } }],
-      },
-    ],
-  };
-  const manager = createNativeImChannelManager({
-    bindings: h.bindings,
-    conversation: services.conversation,
-    ask: services.ask,
-    weixinClientFactory: wx.factory,
-    logger: { warn() {} },
-    pollIntervalMs: 5,
-    timeoutMs: 2_000,
-  });
-  addCleanupStop(t, () => manager.stop());
+  const { h, services, wx, manager } = await startWeixinCase(t, [
+    {
+      from_user_id: "wx-user-a",
+      context_token: "ctx-a",
+      item_list: [{ type: 1, text_item: { text: "hello-b" } }],
+    },
+  ]);
   await manager.start();
   await waitFor(() => wx.sent.length > 0);
 
