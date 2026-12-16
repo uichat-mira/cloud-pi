@@ -151,6 +151,7 @@ export async function startHarness(
     logger: { warn() {} },
   });
   const octop = withOctop ? createFakeOctop(clock) : null;
+  const nativeTransport = bindingOptions.transport === "native" ? createFakeOctop(clock) : null;
   const bindings = createImBindingService({
     stateDir,
     env: {},
@@ -158,14 +159,16 @@ export async function startHarness(
     publicOrigin: PUBLIC_ORIGIN,
     transport: "octop",
     ...(octop ? { octopClient: octop } : {}),
+    ...(nativeTransport ? { nativeTransport } : {}),
     ...bindingOptions,
   });
-  return { dir, stateDir, clock, now, runtime, ask, conversation, bindings, octop };
+  return { dir, stateDir, clock, now, runtime, ask, conversation, bindings, octop, nativeTransport };
 }
 
 export async function bindQr(harness, { accountId, platform, credentials, externalUserId }) {
+  const transport = harness.nativeTransport ?? harness.octop;
   const started = await harness.bindings.startQrBind({ accountId, platform });
-  harness.octop.complete(started.taskId, { credentials, externalUserId });
+  transport.complete(started.taskId, { credentials, externalUserId });
   return await harness.bindings.pollQrBind({ accountId, platform, taskId: started.taskId });
 }
 

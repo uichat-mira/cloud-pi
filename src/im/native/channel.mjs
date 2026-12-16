@@ -42,6 +42,12 @@ function keyOf(binding) {
   return `${binding.accountId}:${binding.platform}`;
 }
 
+function senderMatchesBinding(binding, senderId) {
+  const expected = text(binding?.externalUserId);
+  const actual = text(senderId);
+  return Boolean(expected) && Boolean(actual) && actual === expected;
+}
+
 function extractWeixinText(message) {
   const items = Array.isArray(message?.item_list) ? message.item_list : [];
   const parts = [];
@@ -158,6 +164,10 @@ export function createNativeImChannelManager({
       const externalUserId = text(message?.author?.id ?? message?.senderId);
       const content = text(message?.content);
       if (!externalUserId || !content) return;
+      if (!senderMatchesBinding(binding, externalUserId)) {
+        logger.warn?.("native: qq inbound dropped (sender_mismatch)");
+        return;
+      }
       try {
         const result = await runTurn({
           accountId: binding.accountId,
@@ -237,6 +247,10 @@ export function createNativeImChannelManager({
           const externalUserId = text(message?.from_user_id);
           const content = extractWeixinText(message);
           if (!externalUserId || !content) continue;
+          if (!senderMatchesBinding(binding, externalUserId)) {
+            logger.warn?.("native: weixin inbound dropped (sender_mismatch)");
+            continue;
+          }
           try {
             const result = await runTurn({
               accountId: binding.accountId,
