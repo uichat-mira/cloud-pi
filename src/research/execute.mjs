@@ -664,7 +664,13 @@ async function runPreparedExecution(context) {
           }
         }
       },
-      metadata: { runId, purpose: "research" },
+      metadata: {
+        runId,
+        purpose: "research",
+        ...(typeof deps.accountId === "string" && deps.accountId.trim()
+          ? { accountId: deps.accountId.trim() }
+          : {}),
+      },
     });
     if (!runtimeResult || typeof runtimeResult !== "object") {
       runtimeError = toErrorRecord({

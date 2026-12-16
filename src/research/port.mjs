@@ -38,7 +38,7 @@ export class RuntimeUnavailableError extends Error {
  *   not silently cap a research run below them.
  * @property {AbortSignal} [signal]
  * @property {(event: AgentRunEvent) => void} [onEvent]  Observation only.
- * @property {{ runId: string, purpose: "research" }} metadata
+ * @property {{ runId: string, purpose: "research", accountId?: string }} metadata
  */
 
 /**
@@ -91,7 +91,7 @@ export function assertAgentRuntimePort(port) {
  * model-controlled. The module must export `createAgentRuntimePort()` or a
  * ready `agentRuntimePort`.
  *
- * @param {{ moduleSpecifier?: string|null }} [options]
+ * @param {{ moduleSpecifier?: string|null, env?: Record<string,string|undefined> }} [options]
  * @returns {Promise<AgentRuntimePort>}
  */
 /** Candidate location of AGT-027's runtime once it lives on the same branch. */
@@ -114,7 +114,7 @@ export function resolveRuntimeModuleSpecifier(
   return existsSync(fileURLToPath(fallbackUrl)) ? fallbackUrl.href : null;
 }
 
-export async function loadAgentRuntimePort({ moduleSpecifier } = {}) {
+export async function loadAgentRuntimePort({ moduleSpecifier, env = process.env } = {}) {
   // After AGT-027 lands on the same branch, its runtime is the sibling
   // `src/index.mjs`; before that the live path still fails closed.
   const specifier = resolveRuntimeModuleSpecifier(moduleSpecifier);
@@ -135,12 +135,12 @@ export async function loadAgentRuntimePort({ moduleSpecifier } = {}) {
   }
   let port =
     typeof mod.createAgentRuntimePort === "function"
-      ? await mod.createAgentRuntimePort({ purpose: "research" })
+      ? await mod.createAgentRuntimePort({ purpose: "research", env })
       : mod.agentRuntimePort;
   if (!port && typeof mod.createAgentRuntime === "function") {
     // AGT-027 shape: adapt the official runtime instead of duplicating it.
     const { createAgt027RuntimePort } = await import("./runtime/agt-027.mjs");
-    port = createAgt027RuntimePort({ module: mod });
+    port = createAgt027RuntimePort({ module: mod, env });
   }
   return assertAgentRuntimePort(port);
 }

@@ -897,6 +897,9 @@ class Scheduler {
     try {
       const deps = {
         ...this._researchDeps,
+        // Trusted schedule owner from persisted state; never from the request
+        // or model content, and always overrides an injected default.
+        accountId: this._accountOf(schedule),
         now: () => this._now(),
         signal: controller.signal,
         logger: this._researchDeps.logger ?? this._logger,

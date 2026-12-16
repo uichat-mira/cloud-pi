@@ -119,7 +119,7 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
   }
   return {
     portVersion: RUNTIME_PORT_VERSION,
-    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model, images } = {}) {
+    async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model, images, metadata } = {}) {
       const tools = Array.isArray(customTools) ? customTools : [];
       const names = tools.map((tool) => tool.name).filter((name) => typeof name === "string");
       // Research must not load a repository AGENTS.md into the model context.
@@ -143,15 +143,30 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
         if (typeof systemPrompt === "string" && systemPrompt.trim()) {
           extensionFactories.push(researchSystemPromptExtension(systemPrompt));
         }
-        // Opt-in: with GUANLAN_MCP_URL set, the research run also reaches Guanlan
-        // through Pi's native MCP extension. A bad config or an unusable
-        // credential fails the run instead of silently dropping the tools.
+        // Guanlan is a maintainer-delegated private service: only a trusted
+        // owner research run may load its MCP tools. The caller's purpose and
+        // account id are supplied by the server-owned execution path, never by
+        // the model or request body, and an unset owner disables Guanlan.
         let allowedNames = names;
         let exposedNames = names;
         let guanlanBinding = null;
-        if (typeof env.GUANLAN_MCP_URL === "string" && env.GUANLAN_MCP_URL.trim()) {
+        const ownerAccountId =
+          typeof env.CLOUD_AGENT_OWNER_ACCOUNT_ID === "string"
+            ? env.CLOUD_AGENT_OWNER_ACCOUNT_ID.trim()
+            : "";
+        const runAccountId =
+          typeof metadata?.accountId === "string" ? metadata.accountId.trim() : "";
+        const guanlanUrl =
+          typeof env.GUANLAN_MCP_URL === "string" ? env.GUANLAN_MCP_URL.trim() : "";
+        if (
+          guanlanUrl &&
+          metadata?.purpose === "research" &&
+          ownerAccountId &&
+          runAccountId === ownerAccountId
+        ) {
           // Loaded only when enabled: a research deployment without Guanlan must
-          // not depend on the MCP module being present.
+          // not depend on the MCP module being present. A bad config or an
+          // unusable credential fails the run instead of silently dropping tools.
           const { createGuanlanMcpBinding } = await import("../../mcp/guanlan.mjs");
           guanlanBinding = createGuanlanMcpBinding({ env, log: () => {} });
           // Fail the run now if the credential is missing or stale: otherwise the

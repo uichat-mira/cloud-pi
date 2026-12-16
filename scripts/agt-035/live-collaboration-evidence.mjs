@@ -147,7 +147,7 @@ async function waitForPrivateMessage(transport, seconds, challenge) {
 
 async function buildResearchDeps() {
   const runtimeModule = process.env[RESEARCH_ENV.AGENT_RUNTIME_MODULE];
-  const runtimePort = await loadAgentRuntimePort({ moduleSpecifier: runtimeModule });
+  const runtimePort = await loadAgentRuntimePort({ moduleSpecifier: runtimeModule, env: process.env });
   const [{ createWebSearchTool }, { createReadPageTool }] = await Promise.all([
     import("../../src/research/tools/search.mjs"),
     import("../../src/research/tools/read-page.mjs"),
@@ -262,10 +262,17 @@ async function main() {
 
     // 4) Real research dependencies (AGT-027 runtime + real research tools).
     const researchDeps = await buildResearchDeps();
+    const ownerAccountId =
+      typeof process.env.CLOUD_AGENT_OWNER_ACCOUNT_ID === "string"
+        ? process.env.CLOUD_AGENT_OWNER_ACCOUNT_ID.trim()
+        : "";
     delivering = await createDeliveringScheduler({
       schedulerOptions: {
         stateDir: schedulerDir,
         env: process.env,
+        // Owner CLI: attribute schedules to the configured owner account so the
+        // research run can load owner-only Guanlan tools.
+        defaultAccountId: ownerAccountId || "owner",
         researchDeps: { ...researchDeps, rootDir: runsDir, env: process.env },
       },
       delivery: {

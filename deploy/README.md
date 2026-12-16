@@ -91,6 +91,13 @@ is implemented and verified, Guanlan cannot be claimed unattended-ready.
 Authorized background research and owner-private tool access require separate
 permissions. Regular IM chat does not inherit owner-private Guanlan access.
 
+Guanlan MCP tools are loaded only for an owner research run whose trusted
+account id equals the configured `CLOUD_AGENT_OWNER_ACCOUNT_ID`: scheduled
+research uses the schedule owner, and the trusted local research CLI uses the
+owner env value. Ask, chat and research under any other or missing account
+never load Guanlan. If `CLOUD_AGENT_OWNER_ACCOUNT_ID` is unset or empty,
+Guanlan is disabled fail-closed even when `GUANLAN_MCP_URL` is configured.
+
 ## Security and operations
 
 - The container uses host networking **only** because existing New API

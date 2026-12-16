@@ -132,9 +132,13 @@ async function readRun(options) {
 
 async function runLive(options) {
   const runtimeModule = options.runtimeModule ?? process.env[ENV.AGENT_RUNTIME_MODULE];
+  const ownerAccountId =
+    typeof process.env.CLOUD_AGENT_OWNER_ACCOUNT_ID === "string"
+      ? process.env.CLOUD_AGENT_OWNER_ACCOUNT_ID.trim()
+      : "";
   let runtimePort;
   try {
-    runtimePort = await loadAgentRuntimePort({ moduleSpecifier: runtimeModule });
+    runtimePort = await loadAgentRuntimePort({ moduleSpecifier: runtimeModule, env: process.env });
   } catch (error) {
     if (error instanceof RuntimeUnavailableError) {
       console.error(`runtime_unavailable: ${error.message}`);
@@ -171,7 +175,13 @@ async function runLive(options) {
       timeRange: options.timeRange ?? TIME_RANGE.ANY,
       limits,
     },
-    { runtimePort, toolLayer: { tools: [searchTool, readPageTool] }, rootDir, env: process.env },
+    {
+      runtimePort,
+      toolLayer: { tools: [searchTool, readPageTool] },
+      rootDir,
+      env: process.env,
+      ...(ownerAccountId ? { accountId: ownerAccountId } : {}),
+    },
   );
 
   for (const line of artifactLines(record, rootDir)) console.log(line);
