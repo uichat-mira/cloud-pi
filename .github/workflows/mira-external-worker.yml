@@ -126,8 +126,9 @@ jobs:
   worker:
     needs: enrollment
     permissions:
+      actions: read
       contents: write
-      issues: read
+      issues: write
       pull-requests: write
     # Immutable Organization main revision verified at enrollment time.
     uses: uichat-mira/.github/.github/workflows/mira-external-worker.yml@ffafbf0c79ad59daeaf3f78f88f9942a219a02e1
