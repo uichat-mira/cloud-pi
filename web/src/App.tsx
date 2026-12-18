@@ -20,6 +20,20 @@ import type {
 } from "./api/types";
 import { MarkdownContent } from "./components/Markdown";
 import { Schedules } from "./components/Schedules";
+import {
+  IconArrowLeft,
+  IconArrowUp,
+  IconChat,
+  IconChevronRight,
+  IconDownload,
+  IconLink,
+  IconLogout,
+  IconMe,
+  IconMemory,
+  IconRefresh,
+  IconSparkles,
+  IconTasks,
+} from "./components/Icons";
 import { backoffDelay, sleep } from "./lib/backoff";
 import {
   ATTACHMENT_THUMB_FAILURE_LABEL,
@@ -60,7 +74,7 @@ import {
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
-type AppView = "chat" | "memory" | "im" | "schedules";
+type AppView = "chat" | "memory" | "im" | "schedules" | "me";
 
 const QR_STATUS_TEXT: Record<ImQrBindView["status"], string> = {
   pending: "等待扫码",
@@ -230,6 +244,37 @@ function phaseLabel(phase: ActiveTurnView["phase"]): string {
   return "已完成";
 }
 
+function turnMetaText(meta: AskEventMeta): string {
+  const parts: string[] = [];
+  if (meta.turnIndex) parts.push(`第 ${meta.turnIndex} 轮`);
+  if (typeof meta.contextTurns === "number") parts.push(`参考 ${meta.contextTurns} 轮上下文`);
+  if (meta.trimmed) parts.push("已裁剪过长历史");
+  if (meta.memoryIdsUsed?.length) parts.push(`使用 ${meta.memoryIdsUsed.length} 条记忆`);
+  return parts.join(" · ");
+}
+
+function greetingForNow(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "早上好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
+
+function PiBadge({
+  size = "md",
+  online = false,
+}: {
+  size?: "sm" | "md" | "lg" | "xl";
+  online?: boolean;
+}) {
+  return (
+    <span className={`pi-badge pi-badge-${size}`} aria-hidden="true">
+      π
+      {online ? <span className="pi-online-dot" /> : null}
+    </span>
+  );
+}
+
 const TOOL_START_LABELS: Record<string, string> = {
   research_web_search: "正在搜索…",
   research_read_page: "正在打开页面…",
@@ -358,6 +403,34 @@ function WebClipButton() {
   );
 }
 
+function WebClipLinkRow() {
+  const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const isIOS = detectWebClipPlatform(userAgent) === "ios";
+  return (
+    <a
+      className="me-row"
+      href={WEB_CLIP_DOWNLOAD_HREF}
+      download={WEB_CLIP_FILE}
+      title={
+        isIOS
+          ? "下载 iOS 描述文件（.mobileconfig）"
+          : "仅 iOS 可安装 Web Clip；其他平台请直接收藏本页"
+      }
+    >
+      <span className="me-row-icon" aria-hidden="true">
+        <IconDownload />
+      </span>
+      <span className="me-row-body">
+        <span>iOS 描述文件</span>
+        <span className="me-row-sub">安装到 iPhone，自动创建主屏图标</span>
+      </span>
+      <span className="me-row-chevron" aria-hidden="true">
+        <IconChevronRight />
+      </span>
+    </a>
+  );
+}
+
 export default function App() {
   const api = useMemo(() => createApiClient(), []);
 
@@ -383,6 +456,7 @@ export default function App() {
   const [lastTurnTools, setLastTurnTools] = useState<{ runId: string; tools: ToolStepView[] } | null>(null);
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [turnMetas, setTurnMetas] = useState<Record<string, AskEventMeta>>({});
 
   const [modelsPage, setModelsPage] = useState<ModelListPage | null>(null);
   const [modelsLoading, setModelsLoading] = useState(false);
@@ -881,6 +955,39 @@ export default function App() {
     void loadImBindings();
   }
 
+  function openMeView() {
+    setView("me");
+    setDeleteConfirmOpen(false);
+  }
+
+  function refreshCurrentView() {
+    if (view === "chat") void loadFirstPage();
+    else if (view === "memory") void loadMemories({ limit: memoryLimit });
+    else if (view === "im") void loadImBindings();
+  }
+
+  function goBackToList() {
+    stopActiveTurn();
+    releasePendingAttachments();
+    clearAttachmentHistory();
+    setModelManagerOpen(false);
+    setDeleteConfirmOpen(false);
+    setRenaming(false);
+    setActionError(null);
+    setNotice(null);
+    setSelectedId(null);
+    setConversation(null);
+    setMessages([]);
+    setMessageCursor(null);
+    setMessagesError(null);
+    setMessagesLoading(false);
+  }
+
+  async function startConversationFromHome(prefill?: string) {
+    if (prefill !== undefined) setDraft(prefill);
+    await createConversation();
+  }
+
   async function generateImBindToken() {
     if (imBusy) return;
     setImBusy(true);
@@ -1114,6 +1221,10 @@ export default function App() {
     if (activeRef.current !== turn) return;
     cancelFlush();
     const snapshot = turn.assembler.snapshot();
+    if (snapshot.meta) {
+      const meta = snapshot.meta;
+      setTurnMetas((current) => ({ ...current, [turn.runId]: meta }));
+    }
     if (snapshot.tools.length > 0) {
       // Keep the completed step list attached to its persisted message so the
       // finished state does not silently lose what the turn did.
@@ -1652,6 +1763,9 @@ export default function App() {
     setMemoryNotice(null);
     setDeletingMemoryId(null);
     setDeleteConfirmOpen(false);
+    setTurnMetas({});
+    setLastTurnTools(null);
+    setModelManagerOpen(false);
   }
 
   const cancellable =
@@ -1900,14 +2014,215 @@ export default function App() {
     );
   }
 
+  function renderModelManager() {
+    if (!modelManagerOpen) return null;
+    return (
+              <section className="model-manager" aria-label="模型管理">
+                <div className="model-manager-head">
+                  <h3>模型管理</h3>
+                  <div className="model-manager-head-actions">
+                    <button type="button" className="secondary small" onClick={() => void loadAdminModels()} disabled={adminModelsLoading}>
+                      {adminModelsLoading ? "刷新中…" : "刷新"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => {
+                        setModelManagerOpen(false);
+                        setEditingModelId(null);
+                        setModelForm(emptyModelForm());
+                      }}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                </div>
+                <p className="muted small">
+                  密钥只保存在服务端，保存后仅显示“已配置”。停用或删除默认模型前需先指定新的默认模型。
+                </p>
+                {adminModelNotice ? (
+                  <div className="notice notice-success" role="status">
+                    <span>{adminModelNotice}</span>
+                  </div>
+                ) : null}
+                {adminModelsError ? <ErrorNotice info={adminModelsError} /> : null}
+
+                <ul className="model-manager-list">
+                  {adminModels.map((model) => (
+                    <li key={model.id} className={`model-manager-item${model.enabled ? "" : " model-manager-item-disabled"}`}>
+                      <div className="model-manager-meta">
+                        <strong>{model.name || model.id}</strong>
+                        <span className="muted small">
+                          {model.id} · {model.provider}/{model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxOutputTokens}
+                        </span>
+                        <span className="model-badges">
+                          {model.isDefault ? <span className="model-badge">默认</span> : null}
+                          {model.enabled ? <span className="model-badge">已启用</span> : <span className="model-badge model-badge-off">已停用</span>}
+                          {model.supportsVision ? <span className="model-badge">支持图片</span> : null}
+                          <span className={`model-badge${model.hasApiKey ? "" : " model-badge-off"}`}>
+                            {model.hasApiKey ? "已配置密钥" : "未配置密钥"}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="model-manager-actions">
+                        <button type="button" className="secondary small" onClick={() => beginEditModel(model)}>
+                          编辑
+                        </button>
+                        {!model.isDefault ? (
+                          <button type="button" className="secondary small" onClick={() => void setDefaultModel(model)}>
+                            设为默认
+                          </button>
+                        ) : null}
+                        <button type="button" className="secondary small" onClick={() => void toggleModel(model)}>
+                          {model.enabled ? "停用" : "启用"}
+                        </button>
+                        <button type="button" className="danger small" onClick={() => void removeModel(model)}>
+                          删除
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                  {!adminModelsLoading && adminModels.length === 0 ? (
+                    <li className="muted small">还没有模型，使用下方表单新增。</li>
+                  ) : null}
+                </ul>
+
+                <form className="model-form" onSubmit={(event) => void submitModelForm(event)}>
+                  <h4>{editingModelId ? `编辑模型 ${editingModelId}` : "新增模型"}</h4>
+                  <div className="model-form-grid">
+                    <label>
+                      <span className="muted small">模型 ID</span>
+                      <input
+                        value={modelForm.id}
+                        onChange={(event) => setModelForm((form) => ({ ...form, id: event.target.value }))}
+                        disabled={Boolean(editingModelId)}
+                        placeholder="例如 chat-small"
+                        maxLength={128}
+                      />
+                    </label>
+                    <label>
+                      <span className="muted small">展示名称</span>
+                      <input
+                        value={modelForm.name}
+                        onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
+                        placeholder="例如 Chat Small"
+                        maxLength={200}
+                      />
+                    </label>
+                    <label>
+                      <span className="muted small">Provider</span>
+                      <input
+                        value={modelForm.provider}
+                        onChange={(event) => setModelForm((form) => ({ ...form, provider: event.target.value }))}
+                        placeholder="留空使用模型 ID"
+                        maxLength={100}
+                      />
+                    </label>
+                    <label>
+                      <span className="muted small">上游模型 ID</span>
+                      <input
+                        value={modelForm.modelId}
+                        onChange={(event) => setModelForm((form) => ({ ...form, modelId: event.target.value }))}
+                        placeholder="留空使用模型 ID"
+                        maxLength={200}
+                      />
+                    </label>
+                    <label className="model-form-wide">
+                      <span className="muted small">Base URL</span>
+                      <input
+                        value={modelForm.baseUrl}
+                        onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
+                        placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
+                      />
+                    </label>
+                    <label className="model-form-wide">
+                      <span className="muted small">API 密钥</span>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={modelForm.apiKey}
+                        onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
+                        placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
+                      />
+                    </label>
+                    <label>
+                      <span className="muted small">上下文上限</span>
+                      <input
+                        inputMode="numeric"
+                        value={modelForm.contextWindow}
+                        onChange={(event) => setModelForm((form) => ({ ...form, contextWindow: event.target.value }))}
+                        placeholder="131072"
+                      />
+                    </label>
+                    <label>
+                      <span className="muted small">输出上限</span>
+                      <input
+                        inputMode="numeric"
+                        value={modelForm.maxOutputTokens}
+                        onChange={(event) => setModelForm((form) => ({ ...form, maxOutputTokens: event.target.value }))}
+                        placeholder="4096"
+                      />
+                    </label>
+                  </div>
+                  <div className="model-form-checks">
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={modelForm.supportsVision}
+                        onChange={(event) => setModelForm((form) => ({ ...form, supportsVision: event.target.checked }))}
+                      />
+                      支持图片
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={modelForm.enabled}
+                        onChange={(event) => setModelForm((form) => ({ ...form, enabled: event.target.checked }))}
+                      />
+                      启用
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={modelForm.isDefault}
+                        onChange={(event) => setModelForm((form) => ({ ...form, isDefault: event.target.checked }))}
+                      />
+                      设为默认
+                    </label>
+                  </div>
+                  <div className="model-form-actions">
+                    <button type="submit" className="primary small" disabled={modelSaving}>
+                      {modelSaving ? "保存中…" : editingModelId ? "保存修改" : "新增模型"}
+                    </button>
+                    {editingModelId ? (
+                      <button
+                        type="button"
+                        className="secondary small"
+                        onClick={() => {
+                          setEditingModelId(null);
+                          setModelForm(emptyModelForm());
+                        }}
+                      >
+                        取消编辑
+                      </button>
+                    ) : null}
+                  </div>
+                </form>
+              </section>
+    );
+  }
+
   if (session === "checking") {
     return (
-      <div className="app-shell">
-        <div className="app-topbar"><WebClipButton /></div>
-        <main className="centered">
-          <div className="card">
-            <h1>Mira Cloud Pi</h1>
-            <p className="muted">正在检查登录状态…</p>
+      <div className="auth-shell">
+        <div className="auth-topbar">
+          <WebClipButton />
+        </div>
+        <main className="auth-main">
+          <div className="auth-card card">
+            <PiBadge size="xl" />
+            <h1>烤派 Mira Cloud Pi</h1>
+            <p>正在检查登录状态…</p>
           </div>
         </main>
       </div>
@@ -1916,11 +2231,14 @@ export default function App() {
 
   if (session === "anonymous") {
     return (
-      <div className="app-shell">
-        <div className="app-topbar"><WebClipButton /></div>
-        <main className="centered">
-          <div className="card">
-            <h1>Mira Cloud Pi</h1>
+      <div className="auth-shell">
+        <div className="auth-topbar">
+          <WebClipButton />
+        </div>
+        <main className="auth-main">
+          <div className="auth-card card">
+            <PiBadge size="xl" />
+            <h1>烤派 Mira Cloud Pi</h1>
             <p>{sessionHint || "需要 Mira ID 登录后才能使用云 Agent 对话。"}</p>
             <a className="primary button" href="/oauth/start">
               使用 Mira ID 登录
@@ -1933,11 +2251,14 @@ export default function App() {
 
   if (session === "offline") {
     return (
-      <div className="app-shell">
-        <div className="app-topbar"><WebClipButton /></div>
-        <main className="centered">
-          <div className="card">
-            <h1>Mira Cloud Pi</h1>
+      <div className="auth-shell">
+        <div className="auth-topbar">
+          <WebClipButton />
+        </div>
+        <main className="auth-main">
+          <div className="auth-card card">
+            <PiBadge size="xl" />
+            <h1>烤派 Mira Cloud Pi</h1>
             <p>暂时无法连接 Cloud Pi 服务。</p>
             <button type="button" className="secondary" onClick={() => void bootstrap()}>
               重新连接
@@ -1948,38 +2269,47 @@ export default function App() {
     );
   }
 
+  const activeTab: "chat" | "memory" | "schedules" | "me" =
+    view === "chat" ? "chat" : view === "memory" ? "memory" : view === "schedules" ? "schedules" : "me";
+  const showMobileRefresh = view === "chat" || view === "memory" || view === "im";
+
   return (
     <div className="app-shell">
       <header className="app-header">
-        <div>
-          <h1>Mira Cloud Pi</h1>
-          <p className="muted small">账号：{subject || "已登录"}</p>
+        <div className="brand">
+          <PiBadge size="md" online />
+          <div className="brand-copy">
+            <h1>
+              Mira <span className="brand-cloud">Cloud Pi</span>
+            </h1>
+            <p className="muted small brand-account">账号：{subject || "已登录"}</p>
+          </div>
         </div>
-        <div className="header-actions">
+        <div className="header-actions desktop-nav" aria-label="主导航">
           <button
             type="button"
-            className={view === "chat" ? "primary small" : "secondary small"}
+            className={`nav-pill${view === "chat" ? " is-active" : ""}`}
             onClick={() => setView("chat")}
           >
             对话
           </button>
           <button
             type="button"
-            className={view === "memory" ? "primary small" : "secondary small"}
+            className={`nav-pill${view === "memory" ? " is-active" : ""}`}
             onClick={openMemoryView}
           >
             记忆
           </button>
           <button
             type="button"
-            className={view === "schedules" ? "primary small" : "secondary small"}
+            className={`nav-pill${view === "schedules" ? " is-active" : ""}`}
             onClick={() => setView("schedules")}
           >
             定时任务
           </button>
           <button
             type="button"
-            className={view === "im" ? "primary small" : "secondary small"}
+            className={`nav-pill${view === "im" ? " is-active" : ""}`}
             onClick={openImView}
           >
             IM 绑定
@@ -1989,740 +2319,816 @@ export default function App() {
             退出登录
           </button>
         </div>
+        <div className="mobile-topbar-actions">
+          {showMobileRefresh ? (
+            <button type="button" className="icon-button" aria-label="刷新" title="刷新" onClick={refreshCurrentView}>
+              <IconRefresh />
+            </button>
+          ) : null}
+        </div>
       </header>
 
-      {view === "schedules" ? (
-        <Schedules api={api} />
-      ) : view === "im" ? (
-        <div className="workspace memory-workspace">
-          <section className="memory" aria-label="IM 绑定">
-            <div className="memory-header">
-              <div>
-                <h2>IM 绑定</h2>
-                <p className="muted small">
-                  绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书、QQ 与微信(iLink) 都使用扫码绑定；飞书应用由扫码直接创建，QQ/微信二维码由独立 sidecar 生成。绑定码仅作为飞书扫码失败时的兜底。
-                </p>
-              </div>
-              <button
-                type="button"
-                className="secondary small"
-                onClick={() => void loadImBindings()}
-                disabled={imLoading}
-              >
-                刷新
-              </button>
-            </div>
-
-            {imNotice ? (
-              <div className="notice notice-success" role="status">
-                <span>{imNotice}</span>
-              </div>
-            ) : null}
-            {imError ? <ErrorNotice info={imError} onRetry={() => void loadImBindings()} /> : null}
-            {imLoading && !imBindings ? <p className="muted small">正在加载绑定状态…</p> : null}
-
-            {imBindings ? (
-              <>
-              {renderFeishuCard()}
-              {renderQrCard("qq", "QQ")}
-              {renderQrCard("wechat", "微信(iLink)")}
-              </>
-            ) : null}
-          </section>
-        </div>
-      ) : view === "memory" ? (
-        <div className="workspace memory-workspace">
-          <section className="memory" aria-label="跨会话记忆">
-            <div className="memory-header">
-              <div>
-                <h2>跨会话记忆</h2>
-                <p className="muted small">
-                  这些记忆按最近使用排序。删除后，后续回答不会再召回；已产生的历史回答不会改写。删除会话默认保留由它产生的记忆。
-                </p>
-              </div>
-              <button
-                type="button"
-                className="secondary small"
-                onClick={() => void loadMemories({ limit: memoryLimit })}
-                disabled={memoryLoading}
-              >
-                刷新
-              </button>
-            </div>
-
-            {memoryNotice ? (
-              <div className="notice notice-success" role="status">
-                <span>{memoryNotice}</span>
-                <button type="button" className="link-button" onClick={() => setMemoryNotice(null)}>
-                  关闭
-                </button>
-              </div>
-            ) : null}
-
-            {memoryError ? (
-              <ErrorNotice info={memoryError} onRetry={() => void loadMemories({ limit: memoryLimit })} />
-            ) : null}
-
-            {memoryLoading && memories.length === 0 ? (
-              <p className="muted small">正在加载记忆…</p>
-            ) : null}
-
-            {!memoryLoading && memories.length === 0 && !memoryError ? (
-              <div className="empty-chat">
-                <h2>还没有跨会话记忆</h2>
-                <p className="muted">当对话中值得长期记住的信息被写入后，会显示在这里。</p>
-              </div>
-            ) : null}
-
-            <ul className="memory-list">
-              {memories.map((memory) => (
-                <li key={memory.memoryId} className="memory-card">
-                  <div className="memory-content">{memory.content}</div>
-                  <div className="memory-meta muted small">
-                    <span>创建于 {relativeTime(memory.createdAt)}</span>
-                    <span>最近使用 {relativeTime(memory.lastUsedAt)}</span>
-                  </div>
-                  <div className="memory-footer">
-                    {memory.sourceConversationId ? (
-                      <button
-                        type="button"
-                        className="link-button"
-                        onClick={() => openConversationFromMemory(memory.sourceConversationId!)}
-                      >
-                        查看来源会话
-                      </button>
-                    ) : (
-                      <span className="muted small">来源会话已删除</span>
-                    )}
-                    <button
-                      type="button"
-                      className="danger small"
-                      onClick={() => void deleteMemoryEntry(memory)}
-                      disabled={deletingMemoryId !== null}
-                    >
-                      {deletingMemoryId === memory.memoryId ? "正在删除…" : "删除"}
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-
-            {nextMemoryLimit(memories.length, memoryTotal) !== null ? (
-              <button
-                type="button"
-                className="secondary small full"
-                onClick={() => {
-                  const limit = nextMemoryLimit(memories.length, memoryTotal);
-                  if (limit !== null) void loadMemories({ limit });
-                }}
-                disabled={memoryLoading}
-              >
-                {memoryLoading ? "正在加载…" : "加载更多记忆"}
-              </button>
-            ) : null}
-          </section>
-        </div>
-      ) : (
-      <div className="workspace">
-        <aside className="sidebar" aria-label="会话列表">
-          <div className="sidebar-top">
-            <button type="button" className="primary" onClick={() => void createConversation()}>
-              新建会话
-            </button>
-            <button type="button" className="secondary small" onClick={() => void loadFirstPage()} disabled={listLoading}>
-              刷新
-            </button>
-          </div>
-
-          {listError ? <ErrorNotice info={listError} onRetry={() => void loadFirstPage()} /> : null}
-
-          {listLoading && conversations.length === 0 ? <p className="muted small">正在加载会话…</p> : null}
-          {!listLoading && conversations.length === 0 && !listError ? (
-            <p className="muted small">还没有会话。新建一个会话开始提问。</p>
-          ) : null}
-
-          <ul className="conversation-list">
-            {conversations.map((item) => (
-              <li key={item.conversationId}>
+      <main className="app-main">
+        {view === "schedules" ? (
+          <Schedules api={api} />
+        ) : view === "im" ? (
+          <div className="workspace memory-workspace">
+            <section className="memory" aria-label="IM 绑定">
+              <div className="memory-header">
+                <div>
+                  <button type="button" className="secondary small mobile-back" onClick={openMeView}>
+                    <IconArrowLeft /> 我的
+                  </button>
+                  <h2>IM 绑定</h2>
+                  <p className="muted small">
+                    绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书、QQ 与微信(iLink) 都使用扫码绑定；飞书应用由扫码直接创建，QQ/微信二维码由独立 sidecar 生成。绑定码仅作为飞书扫码失败时的兜底。
+                  </p>
+                </div>
                 <button
                   type="button"
-                  className={`conversation-item ${item.conversationId === selectedId ? "selected" : ""}`}
-                  onClick={() => void openConversation(item.conversationId)}
+                  className="secondary small"
+                  onClick={() => void loadImBindings()}
+                  disabled={imLoading}
                 >
-                  <span className="conversation-title">{item.title || "未命名会话"}</span>
-                  <span className="muted small">
-                    {item.turnCount} 轮 · {relativeTime(item.updatedAt)}
-                  </span>
+                  刷新
                 </button>
-              </li>
-            ))}
-          </ul>
+              </div>
 
-          {nextCursor ? (
-            <button type="button" className="secondary small full" onClick={() => void loadMoreConversations()} disabled={listLoading}>
-              {listLoading ? "正在加载…" : "加载更多会话"}
-            </button>
-          ) : null}
-        </aside>
+              {imNotice ? (
+                <div className="notice notice-success" role="status">
+                  <span>{imNotice}</span>
+                </div>
+              ) : null}
+              {imError ? <ErrorNotice info={imError} onRetry={() => void loadImBindings()} /> : null}
+              {imLoading && !imBindings ? <p className="muted small">正在加载绑定状态…</p> : null}
 
-        <section className="chat" aria-label="对话">
-          {notice ? (
-            <div className="notice notice-success" role="status">
-              <span>{notice}</span>
-              <button type="button" className="link-button" onClick={() => setNotice(null)}>
-                关闭
-              </button>
-            </div>
-          ) : null}
-          {actionError ? <ErrorNotice info={actionError} /> : null}
-          {modelsError ? <ErrorNotice info={modelsError} onRetry={() => void loadModels()} /> : null}
+              {imBindings ? (
+                <>
+                  {renderFeishuCard()}
+                  {renderQrCard("qq", "QQ")}
+                  {renderQrCard("wechat", "微信(iLink)")}
+                </>
+              ) : null}
+            </section>
+          </div>
+        ) : view === "memory" ? (
+          <div className="workspace memory-workspace">
+            <section className="memory" aria-label="跨会话记忆">
+              <div className="memory-header">
+                <div>
+                  <h2>记忆</h2>
+                  <p className="muted small">
+                    跨会话记忆 · 共 {memoryTotal} 条。按最近使用排序。删除后，后续回答不会再召回；已产生的历史回答不会改写。删除会话默认保留由它产生的记忆。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="secondary small"
+                  onClick={() => void loadMemories({ limit: memoryLimit })}
+                  disabled={memoryLoading}
+                >
+                  刷新
+                </button>
+              </div>
 
-          {modelManagerOpen ? (
-            <section className="model-manager" aria-label="模型管理">
-              <div className="model-manager-head">
-                <h3>模型管理</h3>
-                <div className="model-manager-head-actions">
-                  <button type="button" className="secondary small" onClick={() => void loadAdminModels()} disabled={adminModelsLoading}>
-                    {adminModelsLoading ? "刷新中…" : "刷新"}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary small"
-                    onClick={() => {
-                      setModelManagerOpen(false);
-                      setEditingModelId(null);
-                      setModelForm(emptyModelForm());
-                    }}
-                  >
+              {memoryNotice ? (
+                <div className="notice notice-success" role="status">
+                  <span>{memoryNotice}</span>
+                  <button type="button" className="link-button" onClick={() => setMemoryNotice(null)}>
                     关闭
                   </button>
                 </div>
-              </div>
-              <p className="muted small">
-                密钥只保存在服务端，保存后仅显示“已配置”。停用或删除默认模型前需先指定新的默认模型。
-              </p>
-              {adminModelNotice ? (
-                <div className="notice notice-success" role="status">
-                  <span>{adminModelNotice}</span>
+              ) : null}
+
+              {memoryError ? (
+                <ErrorNotice info={memoryError} onRetry={() => void loadMemories({ limit: memoryLimit })} />
+              ) : null}
+
+              {memoryLoading && memories.length === 0 ? (
+                <p className="muted small">正在加载记忆…</p>
+              ) : null}
+
+              {!memoryLoading && memories.length === 0 && !memoryError ? (
+                <div className="empty-chat">
+                  <h2>还没有跨会话记忆</h2>
+                  <p className="muted">当对话中值得长期记住的信息被写入后，会显示在这里。</p>
                 </div>
               ) : null}
-              {adminModelsError ? <ErrorNotice info={adminModelsError} /> : null}
 
-              <ul className="model-manager-list">
-                {adminModels.map((model) => (
-                  <li key={model.id} className={`model-manager-item${model.enabled ? "" : " model-manager-item-disabled"}`}>
-                    <div className="model-manager-meta">
-                      <strong>{model.name || model.id}</strong>
-                      <span className="muted small">
-                        {model.id} · {model.provider}/{model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxOutputTokens}
-                      </span>
-                      <span className="model-badges">
-                        {model.isDefault ? <span className="model-badge">默认</span> : null}
-                        {model.enabled ? <span className="model-badge">已启用</span> : <span className="model-badge model-badge-off">已停用</span>}
-                        {model.supportsVision ? <span className="model-badge">支持图片</span> : null}
-                        <span className={`model-badge${model.hasApiKey ? "" : " model-badge-off"}`}>
-                          {model.hasApiKey ? "已配置密钥" : "未配置密钥"}
-                        </span>
-                      </span>
+              <ul className="memory-list">
+                {memories.map((memory) => (
+                  <li key={memory.memoryId} className="memory-card">
+                    <div className="memory-content">{memory.content}</div>
+                    <div className="memory-meta muted small">
+                      <span>创建于 {relativeTime(memory.createdAt)}</span>
+                      <span>最近使用 {relativeTime(memory.lastUsedAt)}</span>
                     </div>
-                    <div className="model-manager-actions">
-                      <button type="button" className="secondary small" onClick={() => beginEditModel(model)}>
-                        编辑
-                      </button>
-                      {!model.isDefault ? (
-                        <button type="button" className="secondary small" onClick={() => void setDefaultModel(model)}>
-                          设为默认
+                    <div className="memory-footer">
+                      {memory.sourceConversationId ? (
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={() => openConversationFromMemory(memory.sourceConversationId!)}
+                        >
+                          查看来源会话
                         </button>
-                      ) : null}
-                      <button type="button" className="secondary small" onClick={() => void toggleModel(model)}>
-                        {model.enabled ? "停用" : "启用"}
-                      </button>
-                      <button type="button" className="danger small" onClick={() => void removeModel(model)}>
-                        删除
+                      ) : (
+                        <span className="muted small">来源会话已删除</span>
+                      )}
+                      <button
+                        type="button"
+                        className="danger small"
+                        onClick={() => void deleteMemoryEntry(memory)}
+                        disabled={deletingMemoryId !== null}
+                      >
+                        {deletingMemoryId === memory.memoryId ? "正在删除…" : "删除"}
                       </button>
                     </div>
                   </li>
                 ))}
-                {!adminModelsLoading && adminModels.length === 0 ? (
-                  <li className="muted small">还没有模型，使用下方表单新增。</li>
-                ) : null}
               </ul>
 
-              <form className="model-form" onSubmit={(event) => void submitModelForm(event)}>
-                <h4>{editingModelId ? `编辑模型 ${editingModelId}` : "新增模型"}</h4>
-                <div className="model-form-grid">
-                  <label>
-                    <span className="muted small">模型 ID</span>
-                    <input
-                      value={modelForm.id}
-                      onChange={(event) => setModelForm((form) => ({ ...form, id: event.target.value }))}
-                      disabled={Boolean(editingModelId)}
-                      placeholder="例如 chat-small"
-                      maxLength={128}
-                    />
-                  </label>
-                  <label>
-                    <span className="muted small">展示名称</span>
-                    <input
-                      value={modelForm.name}
-                      onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
-                      placeholder="例如 Chat Small"
-                      maxLength={200}
-                    />
-                  </label>
-                  <label>
-                    <span className="muted small">Provider</span>
-                    <input
-                      value={modelForm.provider}
-                      onChange={(event) => setModelForm((form) => ({ ...form, provider: event.target.value }))}
-                      placeholder="留空使用模型 ID"
-                      maxLength={100}
-                    />
-                  </label>
-                  <label>
-                    <span className="muted small">上游模型 ID</span>
-                    <input
-                      value={modelForm.modelId}
-                      onChange={(event) => setModelForm((form) => ({ ...form, modelId: event.target.value }))}
-                      placeholder="留空使用模型 ID"
-                      maxLength={200}
-                    />
-                  </label>
-                  <label className="model-form-wide">
-                    <span className="muted small">Base URL</span>
-                    <input
-                      value={modelForm.baseUrl}
-                      onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
-                      placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
-                    />
-                  </label>
-                  <label className="model-form-wide">
-                    <span className="muted small">API 密钥</span>
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={modelForm.apiKey}
-                      onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
-                      placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
-                    />
-                  </label>
-                  <label>
-                    <span className="muted small">上下文上限</span>
-                    <input
-                      inputMode="numeric"
-                      value={modelForm.contextWindow}
-                      onChange={(event) => setModelForm((form) => ({ ...form, contextWindow: event.target.value }))}
-                      placeholder="131072"
-                    />
-                  </label>
-                  <label>
-                    <span className="muted small">输出上限</span>
-                    <input
-                      inputMode="numeric"
-                      value={modelForm.maxOutputTokens}
-                      onChange={(event) => setModelForm((form) => ({ ...form, maxOutputTokens: event.target.value }))}
-                      placeholder="4096"
-                    />
-                  </label>
-                </div>
-                <div className="model-form-checks">
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={modelForm.supportsVision}
-                      onChange={(event) => setModelForm((form) => ({ ...form, supportsVision: event.target.checked }))}
-                    />
-                    支持图片
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={modelForm.enabled}
-                      onChange={(event) => setModelForm((form) => ({ ...form, enabled: event.target.checked }))}
-                    />
-                    启用
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={modelForm.isDefault}
-                      onChange={(event) => setModelForm((form) => ({ ...form, isDefault: event.target.checked }))}
-                    />
-                    设为默认
-                  </label>
-                </div>
-                <div className="model-form-actions">
-                  <button type="submit" className="primary small" disabled={modelSaving}>
-                    {modelSaving ? "保存中…" : editingModelId ? "保存修改" : "新增模型"}
-                  </button>
-                  {editingModelId ? (
-                    <button
-                      type="button"
-                      className="secondary small"
-                      onClick={() => {
-                        setEditingModelId(null);
-                        setModelForm(emptyModelForm());
-                      }}
-                    >
-                      取消编辑
-                    </button>
-                  ) : null}
-                </div>
-              </form>
+              {nextMemoryLimit(memories.length, memoryTotal) !== null ? (
+                <button
+                  type="button"
+                  className="secondary small full"
+                  onClick={() => {
+                    const limit = nextMemoryLimit(memories.length, memoryTotal);
+                    if (limit !== null) void loadMemories({ limit });
+                  }}
+                  disabled={memoryLoading}
+                >
+                  {memoryLoading ? "正在加载…" : "加载更多记忆"}
+                </button>
+              ) : null}
             </section>
-          ) : null}
-
-          {!conversation ? (
-            <div className="empty-chat">
-              <h2>开始一段多轮对话</h2>
-              <p className="muted">
-                从左侧选择历史会话，或新建一个会话。多轮上下文由服务端组装，浏览器不会提交历史。
-              </p>
-              <button type="button" className="primary" onClick={() => void createConversation()}>
-                新建会话
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="chat-header">
-                {renaming ? (
-                  <form
-                    className="rename-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void submitRename();
-                    }}
-                  >
-                    <input
-                      ref={renameInputRef}
-                      value={renameValue}
-                      onChange={(event) => setRenameValue(event.target.value)}
-                      maxLength={80}
-                      aria-label="会话标题"
-                    />
-                    <button type="submit" className="primary small">
-                      保存
-                    </button>
-                    <button type="button" className="secondary small" onClick={() => setRenaming(false)}>
-                      取消
-                    </button>
-                  </form>
-                ) : (
-                  <>
-                    <div>
-                      <h2>{conversation.title || "未命名会话"}</h2>
-                      <div className="chat-model-row">
-                        <label htmlFor="model-select" className="muted small">
-                          模型
-                        </label>
-                        {availableModels.length > 0 ? (
-                          <select
-                            id="model-select"
-                            className="model-select"
-                            value={modelSelectValue}
-                            onChange={(event) => void changeModel(event.target.value)}
-                            disabled={switchingModel || activeTurn !== null}
-                          >
-                            {modelSelectValue &&
-                            !availableModels.some((model) => model.modelId === modelSelectValue) ? (
-                              <option value={modelSelectValue} disabled>
-                                不可用（{modelSelectValue}）
-                              </option>
-                            ) : null}
-                            {availableModels.map((model) => (
-                              <option key={model.modelId} value={model.modelId}>
-                                {model.name || model.modelId}
-                                {model.supportsVision ? "（支持图片）" : "（仅文本）"}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="muted small">
-                            {modelsLoading
-                              ? "正在加载模型列表…"
-                              : modelsError
-                                ? "模型列表加载失败，暂时使用默认模型进行纯文本对话。"
-                                : "服务端未启用多模型，将使用默认模型进行纯文本对话。"}
-                          </span>
-                        )}
-                        {switchingModel ? <span className="muted small">切换中…</span> : null}
-                        <button type="button" className="secondary small" onClick={openModelManager}>
-                          管理模型
-                        </button>
-                      </div>
-                      {availableModels.length > 0 && !supportsVision ? (
-                        <p className="muted small">当前模型不支持图片；插入图片已禁用，仍可插入文本类文件。</p>
-                      ) : null}
-                      <p className="muted small">
-                        {conversation.turnCount} 轮 · 更新于 {relativeTime(conversation.updatedAt)}
-                      </p>
-                    </div>
-                    <div className="chat-actions">
-                      <button
-                        type="button"
-                        className="secondary small"
-                        onClick={() => {
-                          setRenameValue(conversation.title);
-                          setRenaming(true);
-                        }}
-                      >
-                        重命名
-                      </button>
-                      <button type="button" className="danger small" onClick={requestDeleteConversation}>
-                        删除
-                      </button>
-                    </div>
-                  </>
-                )}
+          </div>
+        ) : view === "me" ? (
+          <div className="workspace me-workspace">
+            <section className="me-page" aria-label="我的">
+              <div className="account-card">
+                <PiBadge size="lg" online />
+                <div className="account-copy">
+                  <h2>Mira Cloud Pi</h2>
+                  <p>账号：{subject || "已登录"}</p>
+                  <p className="account-status">
+                    <span className="online-dot" aria-hidden="true" /> 在线
+                  </p>
+                </div>
               </div>
 
-              {deleteConfirmOpen ? (
-                <div className="notice notice-danger" role="alertdialog" aria-label="确认删除会话">
-                  <div className="delete-confirm-body">
-                    <strong>确认删除会话“{conversation.title || "未命名会话"}”？</strong>
-                    <span>历史消息将一并删除。由该会话产生的记忆默认保留。</span>
-                  </div>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={deleteCascadeMemory}
-                      onChange={(event) => setDeleteCascadeMemory(event.target.checked)}
-                    />
-                    同时删除由该会话产生的记忆（cascade=memory）
-                  </label>
-                  <div className="memory-footer">
-                    <button type="button" className="danger small" onClick={() => void performDeleteConversation()}>
-                      确认删除
-                    </button>
-                    <button type="button" className="secondary small" onClick={() => setDeleteConfirmOpen(false)}>
-                      取消
-                    </button>
-                  </div>
+              <div className="me-group">
+                <h3>连接</h3>
+                <div className="me-card">
+                  <WebClipLinkRow />
+                  <button type="button" className="me-row" onClick={openImView}>
+                    <span className="me-row-icon" aria-hidden="true">
+                      <IconLink />
+                    </span>
+                    <span className="me-row-body">
+                      <span>IM 绑定</span>
+                      <span className="me-row-sub">飞书 / QQ / 微信</span>
+                    </span>
+                    <span className="me-row-chevron" aria-hidden="true">
+                      <IconChevronRight />
+                    </span>
+                  </button>
                 </div>
-              ) : null}
+              </div>
 
-              <div className="messages" aria-live="polite">
-                {messageCursor !== null ? (
+              <div className="me-group">
+                <h3>模型</h3>
+                <div className="me-card">
                   <button
                     type="button"
-                    className="secondary small load-older"
-                    onClick={() => void loadOlderMessages()}
-                    disabled={messagesLoading}
+                    className="me-row"
+                    onClick={() => openModelManager()}
                   >
-                    {messagesLoading ? "正在加载…" : "加载更早消息"}
+                    <span className="me-row-icon" aria-hidden="true">
+                      <IconSparkles />
+                    </span>
+                    <span className="me-row-body">
+                      <span>模型管理</span>
+                      <span className="me-row-sub">模型列表、默认模型与密钥配置</span>
+                    </span>
+                    <span className="me-row-chevron" aria-hidden="true">
+                      <IconChevronRight />
+                    </span>
                   </button>
-                ) : null}
-
-                {messagesError ? <ErrorNotice info={messagesError} onRetry={() => void openConversation(conversation.conversationId)} /> : null}
-                {messagesLoading && messages.length === 0 ? <p className="muted small">正在加载消息…</p> : null}
-
-                {messages.map((message) => (
-                  <article key={message.messageId} className={`message message-${message.role}`}>
-                    <div className="message-role">
-                      {message.role === "user" ? "你" : "Pi"}
-                      {message.role === "assistant" && message.status !== "done" ? (
-                        <span className={`status status-${message.status}`}>
-                          {message.status === "cancelled" ? "已取消" : message.status === "error" ? "失败" : "生成中"}
-                        </span>
-                      ) : null}
-                    </div>
-                    {message.role === "assistant" && lastTurnTools?.runId === message.runId ? (
-                      <ToolSteps steps={lastTurnTools.tools} />
-                    ) : null}
-                    {message.role === "user" && message.runId ? (
-                      <AttachmentChips attachments={attachmentHistory[message.runId] ?? []} />
-                    ) : null}
-                    <div className="message-content">
-                      {message.role === "assistant" ? (
-                        message.content ? (
-                          <MarkdownContent source={message.content} />
-                        ) : message.status === "cancelled" ? (
-                          "（已取消，尚未生成内容）"
-                        ) : null
-                      ) : (
-                        message.content
-                      )}
-                    </div>
-                  </article>
-                ))}
-
-                {!messagesLoading && messages.length === 0 && !activeTurn ? (
-                  <p className="muted small">这个会话还没有已完成的问答。发送第一条消息开始。</p>
-                ) : null}
-
-                {activeTurn ? (
-                  <>
-                    <article className="message message-user">
-                      <div className="message-role">你</div>
-                      <AttachmentChips attachments={activeTurn.attachments} />
-                      <div className="message-content">{activeTurn.userText}</div>
-                    </article>
-                    <article className="message message-assistant">
-                      <div className="message-role">
-                        Pi
-                        <span className={`status status-${activeTurn.phase}`}>{phaseLabel(activeTurn.phase)}</span>
-                      </div>
-                    <ToolSteps steps={activeTurn.tools} />
-                    {activeTurn.text ? (
-                        <div className="message-content">
-                          <MarkdownContent source={activeTurn.text} />
-                        </div>
-                      ) : (
-                        <div className="typing" aria-label="等待首个字">
-                          <span />
-                          <span />
-                          <span />
-                        </div>
-                      )}
-                      {activeTurn.error ? <ErrorNotice info={activeTurn.error} /> : null}
-                      {activeTurn.meta?.turnIndex ? (
-                        <p className="muted small">
-                          第 {activeTurn.meta.turnIndex} 轮
-                          {typeof activeTurn.meta.contextTurns === "number" ? ` · 参考 ${activeTurn.meta.contextTurns} 轮上下文` : ""}
-                          {activeTurn.meta.trimmed ? " · 已裁剪过长历史" : ""}
-                          {activeTurn.meta.memoryIdsUsed?.length ? ` · 使用 ${activeTurn.meta.memoryIdsUsed.length} 条记忆` : ""}
-                        </p>
-                      ) : null}
-                    </article>
-                  </>
-                ) : null}
+                </div>
+                {renderModelManager()}
               </div>
 
-              {pendingAttachments.length > 0 || attachmentError ? (
-                <div className="attachment-dock" aria-label="待发送附件">
-                  {pendingAttachments.length > 0 ? (
-                    <ul className="attachment-chips attachment-pending">
-                      {pendingAttachments.map((attachment) => (
-                        <li
-                          key={attachment.localId}
-                          className={`attachment-chip attachment-chip-${attachment.status}`}
-                        >
-                          {attachment.kind === "image" && attachment.previewUrl ? (
-                            <AttachmentThumb src={attachment.previewUrl} alt={attachment.filename} />
-                          ) : (
-                            <span className="attachment-file-icon" aria-hidden="true">
-                              文件
-                            </span>
-                          )}
-                          <span className="attachment-name" title={attachment.filename}>
-                            {attachment.filename}
-                          </span>
-                          <span className="muted small">{formatFileSize(attachment.size)}</span>
-                          {attachment.status === "uploading" ? (
-                            <span className="attachment-progress" role="status">
-                              <span
-                                className="attachment-progress-bar"
-                                style={{ width: `${Math.round(attachment.progress * 100)}%` }}
-                              />
-                              <span className="attachment-progress-text">
-                                {Math.round(attachment.progress * 100)}%
-                              </span>
-                            </span>
-                          ) : attachment.status === "ready" ? (
-                            <span className="muted small">已上传</span>
-                          ) : (
-                            <span className="attachment-error-text">
-                              {attachment.error?.title ?? "上传失败"}
-                            </span>
-                          )}
-                          {attachment.status === "error" ? (
-                            <button
-                              type="button"
-                              className="link-button"
-                              onClick={() => retryPendingAttachment(attachment.localId)}
-                            >
-                              重试
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="link-button"
-                            onClick={() => removePendingAttachment(attachment.localId)}
-                          >
-                            移除
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {attachmentError ? (
-                    <div className="notice notice-invalid" role="alert">
-                      <span>{attachmentError}</span>
-                      <button type="button" className="link-button" onClick={() => setAttachmentError(null)}>
-                        关闭
-                      </button>
-                    </div>
-                  ) : null}
+              <div className="me-group">
+                <h3>通用</h3>
+                <div className="me-card">
+                  <button type="button" className="me-row danger-row" onClick={() => void logout()}>
+                    <span className="me-row-icon" aria-hidden="true">
+                      <IconLogout />
+                    </span>
+                    <span className="me-row-body">
+                      <span>退出登录</span>
+                      <span className="me-row-sub">退出当前 Mira 账号</span>
+                    </span>
+                    <span className="me-row-chevron" aria-hidden="true">
+                      <IconChevronRight />
+                    </span>
+                  </button>
                 </div>
+              </div>
+
+              <p className="version-line">Mira Cloud Pi · Web</p>
+            </section>
+          </div>
+        ) : (
+          <div className={`workspace${selectedId ? " has-selection" : ""}`}>
+            <aside className="sidebar" aria-label="会话列表">
+              <div className="mobile-home-hero">
+                <p className="greeting">{greetingForNow()}</p>
+                <h2 className="home-title">
+                  今天想让 <span className="brand-word">Mira</span> 做什么？
+                </h2>
+                <p className="online-line">
+                  <span className="online-dot" aria-hidden="true" /> 云端在线
+                </p>
+                <form
+                  className="home-composer"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void startConversationFromHome();
+                  }}
+                >
+                  <input
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    placeholder="和 Mira 说点什么…"
+                    aria-label="和 Mira 说点什么"
+                    maxLength={32_768}
+                  />
+                  <button type="submit" className="home-send" aria-label="新建会话" title="新建会话">
+                    <IconArrowUp />
+                  </button>
+                </form>
+                <div className="quick-chips" aria-label="快捷开始">
+                  {["整理今天的消息", "设一个提醒", "回顾偏好"].map((label) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className="quick-chip"
+                      onClick={() => void startConversationFromHome(label)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sidebar-top">
+                <button type="button" className="primary" onClick={() => void createConversation()}>
+                  新建会话
+                </button>
+                <button
+                  type="button"
+                  className="secondary small"
+                  onClick={() => void loadFirstPage()}
+                  disabled={listLoading}
+                >
+                  刷新
+                </button>
+              </div>
+
+              <div className="sidebar-section-head">
+                <h2>最近对话</h2>
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => void loadFirstPage()}
+                  disabled={listLoading}
+                >
+                  {listLoading ? "正在刷新…" : "刷新"}
+                </button>
+              </div>
+
+              {listError ? <ErrorNotice info={listError} onRetry={() => void loadFirstPage()} /> : null}
+
+              {listLoading && conversations.length === 0 ? <p className="muted small">正在加载会话…</p> : null}
+              {!listLoading && conversations.length === 0 && !listError ? (
+                <p className="muted small">还没有会话。新建一个会话开始提问。</p>
               ) : null}
 
-              <form
-                className="composer"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void sendMessage();
-                }}
-              >
-                <textarea
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本类文件"
-                  rows={3}
-                  maxLength={32_768}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              <ul className="conversation-list recent-list">
+                {conversations.map((item) => (
+                  <li key={item.conversationId}>
+                    <button
+                      type="button"
+                      className={`conversation-item ${item.conversationId === selectedId ? "selected" : ""}`}
+                      onClick={() => void openConversation(item.conversationId)}
+                    >
+                      <span className="conversation-icon" aria-hidden="true">
+                        <IconChat />
+                      </span>
+                      <span className="conversation-item-body">
+                        <span className="conversation-title">{item.title || "未命名会话"}</span>
+                        <span className="conversation-subtitle">
+                          {item.turnCount} 轮 · {relativeTime(item.updatedAt)}
+                        </span>
+                      </span>
+                      <span className="conversation-item-aside" aria-hidden="true">
+                        <IconChevronRight />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+
+              {nextCursor ? (
+                <button
+                  type="button"
+                  className="secondary small full"
+                  onClick={() => void loadMoreConversations()}
+                  disabled={listLoading}
+                >
+                  {listLoading ? "正在加载…" : "加载更多会话"}
+                </button>
+              ) : null}
+            </aside>
+
+            <section className="chat" aria-label="对话">
+              {notice ? (
+                <div className="notice notice-success" role="status">
+                  <span>{notice}</span>
+                  <button type="button" className="link-button" onClick={() => setNotice(null)}>
+                    关闭
+                  </button>
+                </div>
+              ) : null}
+              {actionError ? <ErrorNotice info={actionError} /> : null}
+              {modelsError ? <ErrorNotice info={modelsError} onRetry={() => void loadModels()} /> : null}
+
+              {renderModelManager()}
+
+              {!conversation ? (
+                <div className="empty-chat">
+                  <PiBadge size="lg" />
+                  <h2>开始一段多轮对话</h2>
+                  <p className="muted">
+                    从左侧选择历史会话，或新建一个会话。多轮上下文由服务端组装，浏览器不会提交历史。
+                  </p>
+                  <button type="button" className="primary" onClick={() => void createConversation()}>
+                    新建会话
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="chat-header">
+                    <button
+                      type="button"
+                      className="secondary small mobile-back"
+                      onClick={goBackToList}
+                      aria-label="返回会话列表"
+                    >
+                      <IconArrowLeft /> 返回
+                    </button>
+                    {renaming ? (
+                      <form
+                        className="rename-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void submitRename();
+                        }}
+                      >
+                        <input
+                          ref={renameInputRef}
+                          value={renameValue}
+                          onChange={(event) => setRenameValue(event.target.value)}
+                          maxLength={80}
+                          aria-label="会话标题"
+                        />
+                        <button type="submit" className="primary small">
+                          保存
+                        </button>
+                        <button type="button" className="secondary small" onClick={() => setRenaming(false)}>
+                          取消
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="chat-title-block">
+                          <h2>{conversation.title || "未命名会话"}</h2>
+                          <div className="chat-model-row">
+                            <label htmlFor="model-select" className="muted small">
+                              模型
+                            </label>
+                            {availableModels.length > 0 ? (
+                              <select
+                                id="model-select"
+                                className="model-select"
+                                value={modelSelectValue}
+                                onChange={(event) => void changeModel(event.target.value)}
+                                disabled={switchingModel || activeTurn !== null}
+                              >
+                                {modelSelectValue &&
+                                !availableModels.some((model) => model.modelId === modelSelectValue) ? (
+                                  <option value={modelSelectValue} disabled>
+                                    不可用（{modelSelectValue}）
+                                  </option>
+                                ) : null}
+                                {availableModels.map((model) => (
+                                  <option key={model.modelId} value={model.modelId}>
+                                    {model.name || model.modelId}
+                                    {model.supportsVision ? "（支持图片）" : "（仅文本）"}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="muted small">
+                                {modelsLoading
+                                  ? "正在加载模型列表…"
+                                  : modelsError
+                                    ? "模型列表加载失败，暂时使用默认模型进行纯文本对话。"
+                                    : "服务端未启用多模型，将使用默认模型进行纯文本对话。"}
+                              </span>
+                            )}
+                            {switchingModel ? <span className="muted small">切换中…</span> : null}
+                            <button type="button" className="secondary small" onClick={openModelManager}>
+                              管理模型
+                            </button>
+                          </div>
+                          {availableModels.length > 0 && !supportsVision ? (
+                            <p className="muted small">当前模型不支持图片；插入图片已禁用，仍可插入文本类文件。</p>
+                          ) : null}
+                          <p className="muted small chat-meta">
+                            {conversation.turnCount} 轮 · 更新于 {relativeTime(conversation.updatedAt)}
+                          </p>
+                        </div>
+                        <div className="chat-actions">
+                          <button
+                            type="button"
+                            className="secondary small"
+                            onClick={() => {
+                              setRenameValue(conversation.title);
+                              setRenaming(true);
+                            }}
+                          >
+                            重命名
+                          </button>
+                          <button type="button" className="danger small" onClick={requestDeleteConversation}>
+                            删除
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {deleteConfirmOpen ? (
+                    <div className="notice notice-danger" role="alertdialog" aria-label="确认删除会话">
+                      <div className="delete-confirm-body">
+                        <strong>确认删除会话“{conversation.title || "未命名会话"}”？</strong>
+                        <span>历史消息将一并删除。由该会话产生的记忆默认保留。</span>
+                      </div>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={deleteCascadeMemory}
+                          onChange={(event) => setDeleteCascadeMemory(event.target.checked)}
+                        />
+                        同时删除由该会话产生的记忆（cascade=memory）
+                      </label>
+                      <div className="memory-footer">
+                        <button
+                          type="button"
+                          className="danger small"
+                          onClick={() => void performDeleteConversation()}
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary small"
+                          onClick={() => setDeleteConfirmOpen(false)}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="messages" aria-live="polite">
+                    {messageCursor !== null ? (
+                      <button
+                        type="button"
+                        className="secondary small load-older"
+                        onClick={() => void loadOlderMessages()}
+                        disabled={messagesLoading}
+                      >
+                        {messagesLoading ? "正在加载…" : "加载更早消息"}
+                      </button>
+                    ) : null}
+
+                    {messagesError ? (
+                      <ErrorNotice
+                        info={messagesError}
+                        onRetry={() => void openConversation(conversation.conversationId)}
+                      />
+                    ) : null}
+                    {messagesLoading && messages.length === 0 ? (
+                      <p className="muted small">正在加载消息…</p>
+                    ) : null}
+
+                    {messages.map((message) => (
+                      <article key={message.messageId} className={`message message-${message.role}`}>
+                        {message.role === "assistant" ? (
+                          <div className="message-role">
+                            <span className="assistant-avatar" aria-hidden="true">
+                              π
+                            </span>
+                            <span>Mira</span>
+                            {message.status !== "done" ? (
+                              <span className={`status status-${message.status}`}>
+                                {message.status === "cancelled"
+                                  ? "已取消"
+                                  : message.status === "error"
+                                    ? "失败"
+                                    : "生成中"}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div className="message-role">你</div>
+                        )}
+                        {message.role === "assistant" && lastTurnTools?.runId === message.runId ? (
+                          <ToolSteps steps={lastTurnTools.tools} />
+                        ) : null}
+                        {message.role === "user" && message.runId ? (
+                          <AttachmentChips attachments={attachmentHistory[message.runId] ?? []} />
+                        ) : null}
+                        <div className="message-content">
+                          {message.role === "assistant" ? (
+                            message.content ? (
+                              <MarkdownContent source={message.content} />
+                            ) : message.status === "cancelled" ? (
+                              "（已取消，尚未生成内容）"
+                            ) : null
+                          ) : (
+                            message.content
+                          )}
+                        </div>
+                        {message.role === "assistant" &&
+                        message.runId &&
+                        turnMetas[message.runId]?.turnIndex ? (
+                          <p className="turn-meta">{turnMetaText(turnMetas[message.runId])}</p>
+                        ) : null}
+                      </article>
+                    ))}
+
+                    {!messagesLoading && messages.length === 0 && !activeTurn ? (
+                      <p className="muted small">这个会话还没有已完成的问答。发送第一条消息开始。</p>
+                    ) : null}
+
+                    {activeTurn ? (
+                      <>
+                        <article className="message message-user">
+                          <div className="message-role">你</div>
+                          <AttachmentChips attachments={activeTurn.attachments} />
+                          <div className="message-content">{activeTurn.userText}</div>
+                        </article>
+                        <article className="message message-assistant">
+                          <div className="message-role">
+                            <span className="assistant-avatar" aria-hidden="true">
+                              π
+                            </span>
+                            <span>Mira</span>
+                            <span className={`status status-${activeTurn.phase}`}>
+                              {phaseLabel(activeTurn.phase)}
+                            </span>
+                          </div>
+                          <ToolSteps steps={activeTurn.tools} />
+                          {activeTurn.text ? (
+                            <div className="message-content">
+                              <MarkdownContent source={activeTurn.text} />
+                            </div>
+                          ) : (
+                            <div className="typing" aria-label="等待首个字">
+                              <span />
+                              <span />
+                              <span />
+                            </div>
+                          )}
+                          {activeTurn.error ? <ErrorNotice info={activeTurn.error} /> : null}
+                          {activeTurn.meta?.turnIndex ? (
+                            <p className="turn-meta">{turnMetaText(activeTurn.meta)}</p>
+                          ) : null}
+                        </article>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {pendingAttachments.length > 0 || attachmentError ? (
+                    <div className="attachment-dock" aria-label="待发送附件">
+                      {pendingAttachments.length > 0 ? (
+                        <ul className="attachment-chips attachment-pending">
+                          {pendingAttachments.map((attachment) => (
+                            <li
+                              key={attachment.localId}
+                              className={`attachment-chip attachment-chip-${attachment.status}`}
+                            >
+                              {attachment.kind === "image" && attachment.previewUrl ? (
+                                <AttachmentThumb src={attachment.previewUrl} alt={attachment.filename} />
+                              ) : (
+                                <span className="attachment-file-icon" aria-hidden="true">
+                                  文件
+                                </span>
+                              )}
+                              <span className="attachment-name" title={attachment.filename}>
+                                {attachment.filename}
+                              </span>
+                              <span className="muted small">{formatFileSize(attachment.size)}</span>
+                              {attachment.status === "uploading" ? (
+                                <span className="attachment-progress" role="status">
+                                  <span
+                                    className="attachment-progress-bar"
+                                    style={{ width: `${Math.round(attachment.progress * 100)}%` }}
+                                  />
+                                  <span className="attachment-progress-text">
+                                    {Math.round(attachment.progress * 100)}%
+                                  </span>
+                                </span>
+                              ) : attachment.status === "ready" ? (
+                                <span className="muted small">已上传</span>
+                              ) : (
+                                <span className="attachment-error-text">
+                                  {attachment.error?.title ?? "上传失败"}
+                                </span>
+                              )}
+                              {attachment.status === "error" ? (
+                                <button
+                                  type="button"
+                                  className="link-button"
+                                  onClick={() => retryPendingAttachment(attachment.localId)}
+                                >
+                                  重试
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="link-button"
+                                onClick={() => removePendingAttachment(attachment.localId)}
+                              >
+                                移除
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {attachmentError ? (
+                        <div className="notice notice-invalid" role="alert">
+                          <span>{attachmentError}</span>
+                          <button type="button" className="link-button" onClick={() => setAttachmentError(null)}>
+                            关闭
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <form
+                    className="composer"
+                    onSubmit={(event) => {
                       event.preventDefault();
                       void sendMessage();
-                    }
-                  }}
-                />
-                <div className="composer-actions">
-                  <label
-                    className={`secondary attachment-trigger${insertDisabled || !supportsVision ? " is-disabled" : ""}`}
-                    title={supportsVision ? "插入图片（打开相册或相机）" : "当前模型不支持图片"}
+                    }}
                   >
-                    图片
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      hidden
-                      multiple
-                      accept="image/*"
-                      disabled={insertDisabled || !supportsVision}
-                      onChange={(event) => handleAttachmentSelection(event.target.files)}
+                    <textarea
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本类文件"
+                      rows={3}
+                      maxLength={32_768}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          void sendMessage();
+                        }
+                      }}
                     />
-                  </label>
-                  <label
-                    className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
-                    title="插入文本文件"
-                  >
-                    文件
-                    <input
-                      ref={documentInputRef}
-                      type="file"
-                      hidden
-                      multiple
-                      accept={attachmentAccept(false)}
-                      disabled={insertDisabled}
-                      onChange={(event) => handleAttachmentSelection(event.target.files)}
-                    />
-                  </label>
-                  {cancellable ? (
-                    <button type="button" className="danger" onClick={() => void cancelActiveTurn()} disabled={activeTurn?.phase === "cancelling"}>
-                      {activeTurn?.phase === "cancelling" ? "正在取消…" : "取消回答"}
-                    </button>
-                  ) : (
-                    <button type="submit" className="primary" disabled={!canSend}>
-                      {sending ? "正在发送…" : "发送"}
-                    </button>
-                  )}
-                </div>
-              </form>
-            </>
-          )}
-        </section>
-      </div>
-      )}
+                    <div className="composer-actions">
+                      <label
+                        className={`secondary attachment-trigger${insertDisabled || !supportsVision ? " is-disabled" : ""}`}
+                        title={supportsVision ? "插入图片（打开相册或相机）" : "当前模型不支持图片"}
+                      >
+                        图片
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          hidden
+                          multiple
+                          accept="image/*"
+                          disabled={insertDisabled || !supportsVision}
+                          onChange={(event) => handleAttachmentSelection(event.target.files)}
+                        />
+                      </label>
+                      <label
+                        className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
+                        title="插入文本文件"
+                      >
+                        文件
+                        <input
+                          ref={documentInputRef}
+                          type="file"
+                          hidden
+                          multiple
+                          accept={attachmentAccept(false)}
+                          disabled={insertDisabled}
+                          onChange={(event) => handleAttachmentSelection(event.target.files)}
+                        />
+                      </label>
+                      {cancellable ? (
+                        <button
+                          type="button"
+                          className="danger cancel-button"
+                          onClick={() => void cancelActiveTurn()}
+                          disabled={activeTurn?.phase === "cancelling"}
+                          aria-label="取消回答"
+                        >
+                          {activeTurn?.phase === "cancelling" ? "正在取消…" : "取消"}
+                        </button>
+                      ) : (
+                        <button
+                          type="submit"
+                          className="primary send-button"
+                          disabled={!canSend}
+                          aria-label={sending ? "正在发送…" : "发送"}
+                          title={sending ? "正在发送…" : "发送"}
+                        >
+                          {sending ? <span className="send-label">…</span> : <IconArrowUp />}
+                        </button>
+                      )}
+                    </div>
+                    <p className="composer-disclaimer">内容由 AI 生成，请核对重要信息</p>
+                  </form>
+                </>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      <nav className="mobile-tabbar" aria-label="移动端主导航">
+        <button
+          type="button"
+          className={`tab-item${activeTab === "chat" ? " is-active" : ""}`}
+          aria-current={activeTab === "chat" ? "page" : undefined}
+          onClick={() => {
+            if (view === "chat" && selectedId) {
+              goBackToList();
+            } else {
+              setView("chat");
+              setDeleteConfirmOpen(false);
+            }
+          }}
+        >
+          <span className="tab-icon" aria-hidden="true">
+            <IconChat />
+          </span>
+          <span>对话</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-item${activeTab === "memory" ? " is-active" : ""}`}
+          aria-current={activeTab === "memory" ? "page" : undefined}
+          onClick={openMemoryView}
+        >
+          <span className="tab-icon" aria-hidden="true">
+            <IconMemory />
+          </span>
+          <span>记忆</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-item${activeTab === "schedules" ? " is-active" : ""}`}
+          aria-current={activeTab === "schedules" ? "page" : undefined}
+          onClick={() => {
+            setView("schedules");
+            setDeleteConfirmOpen(false);
+          }}
+        >
+          <span className="tab-icon" aria-hidden="true">
+            <IconTasks />
+          </span>
+          <span>任务</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-item${activeTab === "me" ? " is-active" : ""}`}
+          aria-current={activeTab === "me" ? "page" : undefined}
+          onClick={openMeView}
+        >
+          <span className="tab-icon" aria-hidden="true">
+            <IconMe />
+          </span>
+          <span>我的</span>
+        </button>
+      </nav>
     </div>
   );
 }
