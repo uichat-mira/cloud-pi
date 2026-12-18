@@ -130,7 +130,7 @@ jobs:
       issues: read
       pull-requests: write
     # Immutable Organization main revision verified at enrollment time.
-    uses: uichat-mira/.github/.github/workflows/mira-external-worker.yml@d359b6e4d0792e8ab48eee6145ca49483f9b4456
+    uses: uichat-mira/.github/.github/workflows/mira-external-worker.yml@ffafbf0c79ad59daeaf3f78f88f9942a219a02e1
     with:
       issue_number: ${{ fromJSON(needs.enrollment.outputs.issue_number) }}
       base_branch: dev
