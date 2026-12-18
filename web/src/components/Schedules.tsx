@@ -292,7 +292,7 @@ export function Schedules({ api }: { api: ApiClient }) {
         ) : null}
         {loading && schedules.length === 0 ? <p className="muted small">正在加载定时任务…</p> : null}
 
-        <div className="memory-card">
+        <div className="memory-card schedule-form-card">
           <h3>{editingId ? "编辑计划" : "创建计划"}</h3>
           <div className="schedule-form">
             <label>
@@ -401,7 +401,7 @@ export function Schedules({ api }: { api: ApiClient }) {
 
         <ul className="memory-list">
           {schedules.map((schedule) => (
-            <li key={schedule.scheduleId} className="memory-card">
+            <li key={schedule.scheduleId} className="memory-card schedule-card">
               <div className="memory-footer">
                 <div>
                   <strong>{schedule.name || schedule.request.topic}</strong>
@@ -431,7 +431,7 @@ export function Schedules({ api }: { api: ApiClient }) {
               {schedule.lastRun?.error ? (
                 <p className="muted small">失败原因：{schedule.lastRun.error.message}</p>
               ) : null}
-              <div className="memory-footer">
+              <div className="memory-footer schedule-actions">
                 <button type="button" className="secondary small" onClick={() => startEdit(schedule)} disabled={busy !== null}>
                   编辑
                 </button>
