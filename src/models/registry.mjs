@@ -28,6 +28,11 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { CONFIG_KEYS, ConfigError, DEFAULT_LIMITS } from "../config.mjs";
 import { atomicWriteFile } from "../fs/atomic.mjs";
 import { OPENAI_COMPATIBLE_COMPAT } from "./compat.mjs";
+import {
+  MODEL_DISCOVERY_ERROR,
+  ModelDiscoveryError,
+  discoverUpstreamModels,
+} from "./discover.mjs";
 
 export const MODEL_REGISTRY_ENV = Object.freeze({
   models: "CLOUD_PI_MODELS",
@@ -63,6 +68,7 @@ export const MODEL_REGISTRY_ERROR = Object.freeze({
   DEFAULT_PROTECTED: "default_model_protected",
   LAST_ENABLED: "last_enabled_model",
   MODEL_IN_USE: "model_in_use",
+  DISCOVERY_UNAVAILABLE: "model_discovery_unavailable",
 });
 
 export class ModelRegistryError extends Error {
@@ -798,6 +804,93 @@ export function createModelRegistry({ env = process.env, document, stateDir, sta
       if (wantsDefault) candidate.defaultModelId = id;
       const next = await apply(candidate);
       return adminInfo(next.byId.get(id), next.defaultModelId);
+    },
+    /**
+     * Discover upstream model names for the model form (AGT-145). A saved
+     * entry may supply its own baseUrl/apiKey, but a saved key is never sent
+     * to a different baseUrl.
+     */
+    async discoverModels(raw) {
+      if (!isObject(raw)) {
+        throw new ModelRegistryError(MODEL_REGISTRY_ERROR.INVALID_MODEL, "request body must be a JSON object", {
+          fields: ["body"],
+        });
+      }
+      for (const field of ["id", "baseUrl", "apiKey"]) {
+        if (raw[field] !== undefined && raw[field] !== null && typeof raw[field] !== "string") {
+          throw new ModelRegistryError(MODEL_REGISTRY_ERROR.INVALID_MODEL, `${field} must be a string`, {
+            fields: [field],
+          });
+        }
+      }
+
+      const id = present(raw.id);
+      let entry;
+      if (id) {
+        entry = state.byId.get(id);
+        if (!entry) {
+          throw new ModelRegistryError(MODEL_REGISTRY_ERROR.UNKNOWN_MODEL, "model is not registered");
+        }
+      }
+      const savedBaseUrl = entry?.baseUrl;
+      const savedApiKey = entry?.apiKey;
+      const providedBaseUrl = present(raw.baseUrl);
+      const providedApiKey = present(raw.apiKey);
+
+      let effectiveBaseUrl;
+      if (providedBaseUrl) {
+        const fields = [];
+        effectiveBaseUrl = parseBaseUrl(providedBaseUrl, "baseUrl", fields);
+        if (!effectiveBaseUrl) {
+          throw new ModelRegistryError(
+            MODEL_REGISTRY_ERROR.INVALID_MODEL,
+            "baseUrl must be an http(s) URL without credentials, query or hash",
+            { fields: ["baseUrl"] },
+          );
+        }
+      } else {
+        effectiveBaseUrl = savedBaseUrl;
+      }
+      if (!effectiveBaseUrl) {
+        throw new ModelRegistryError(
+          MODEL_REGISTRY_ERROR.INVALID_MODEL,
+          "Base URL is required to discover models; fill in Base URL and API key",
+          { fields: ["baseUrl"] },
+        );
+      }
+
+      let effectiveApiKey;
+      if (providedApiKey) {
+        effectiveApiKey = providedApiKey;
+      } else {
+        effectiveApiKey = savedApiKey;
+      }
+      if (!effectiveApiKey) {
+        throw new ModelRegistryError(
+          MODEL_REGISTRY_ERROR.INVALID_MODEL,
+          "API key is required to discover models; fill in Base URL and API key",
+          { fields: ["apiKey"] },
+        );
+      }
+      if (!providedApiKey && savedApiKey && savedBaseUrl && effectiveBaseUrl !== savedBaseUrl) {
+        throw new ModelRegistryError(
+          MODEL_REGISTRY_ERROR.INVALID_MODEL,
+          "更换 Base URL 时请同时填写新的 API 密钥（provide a new API key when changing baseUrl）",
+          { fields: ["apiKey"] },
+        );
+      }
+
+      try {
+        return await discoverUpstreamModels({ baseUrl: effectiveBaseUrl, apiKey: effectiveApiKey });
+      } catch (error) {
+        if (error instanceof ModelDiscoveryError) {
+          if (error.code === MODEL_DISCOVERY_ERROR.UPSTREAM_UNAVAILABLE) {
+            throw new ModelRegistryError(MODEL_REGISTRY_ERROR.DISCOVERY_UNAVAILABLE, error.message);
+          }
+          throw new ModelRegistryError(MODEL_REGISTRY_ERROR.INVALID_MODEL, error.message);
+        }
+        throw error;
+      }
     },
     /** Delete a model. Default and last-enabled models are protected. */
     async deleteModel(id) {

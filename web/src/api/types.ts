@@ -73,6 +73,23 @@ export interface ModelUpdateInput {
   default?: boolean;
 }
 
+export interface ModelDiscoverInput {
+  baseUrl?: string;
+  apiKey?: string;
+  id?: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  ownedBy?: string | null;
+}
+
+export interface ModelDiscoverResult {
+  models: DiscoveredModel[];
+  count: number;
+  truncated: boolean;
+}
+
 export type AttachmentKind = "image" | "text";
 
 export interface AttachmentView {

@@ -101,6 +101,8 @@ function mapModelAdminError(error) {
       return conflict(error.message);
     case MODEL_REGISTRY_ERROR.MODEL_DISABLED:
       return forbidden("model is not enabled");
+    case MODEL_REGISTRY_ERROR.DISCOVERY_UNAVAILABLE:
+      return new ApiError(API_ERROR.BUSY, error.message);
     default:
       return new ApiError(API_ERROR.INVALID_REQUEST, error.message, {
         details: error.fields ? { fields: [...error.fields] } : undefined,
@@ -996,6 +998,16 @@ export function createConversationService({
     }
   }
 
+  async function discoverModels(body) {
+    if (!models) throw new ApiError(API_ERROR.BUSY, "model administration is not configured");
+    if (!isObject(body)) throw invalid("request body must be a JSON object");
+    try {
+      return await models.discoverModels(body);
+    } catch (error) {
+      throw mapModelAdminError(error);
+    }
+  }
+
   async function deleteModel(modelId) {
     if (!models) throw new ApiError(API_ERROR.BUSY, "model administration is not configured");
     let references = 0;
@@ -1029,6 +1041,7 @@ export function createConversationService({
     listAdminModels,
     createModel,
     updateModel,
+    discoverModels,
     deleteModel,
     // Exposed for the reproducible local two-turn + memory script.
     assembleConversationPrompt,

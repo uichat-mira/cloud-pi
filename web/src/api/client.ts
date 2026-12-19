@@ -19,6 +19,8 @@ import type {
   AdminModelResponse,
   MessageListPage,
   ModelCreateInput,
+  ModelDiscoverInput,
+  ModelDiscoverResult,
   ModelListPage,
   ModelUpdateInput,
   RunView,
@@ -250,6 +252,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     deleteModel(modelId: string) {
       return request<void>("DELETE", `/v1/models/${encodeURIComponent(modelId)}`);
+    },
+
+    discoverModels(input: ModelDiscoverInput) {
+      return request<ModelDiscoverResult>("POST", "/v1/models/discover", input);
     },
 
     logout() {

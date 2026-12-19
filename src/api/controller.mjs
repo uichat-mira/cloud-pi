@@ -840,6 +840,11 @@ export function createApiController({
       return await requireConversation().deleteModel(modelId);
     },
 
+    async discoverModels(body, { headers = {} } = {}) {
+      await requireModelAdmin(headers, { write: true });
+      return await requireConversation().discoverModels(body);
+    },
+
     async deleteMemory(memoryId, { headers = {} } = {}) {
       const accountId = await conversationAccountFor(headers, true);
       return await requireConversation().deleteMemory(memoryId, { accountId });
