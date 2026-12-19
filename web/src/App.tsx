@@ -2199,6 +2199,24 @@ export default function App() {
                         maxLength={100}
                       />
                     </label>
+                    <label className="model-form-wide">
+                      <span className="muted small">Base URL</span>
+                      <input
+                        value={modelForm.baseUrl}
+                        onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
+                        placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
+                      />
+                    </label>
+                    <label className="model-form-wide">
+                      <span className="muted small">API 密钥</span>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        value={modelForm.apiKey}
+                        onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
+                        placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
+                      />
+                    </label>
                     <div className="model-form-wide model-discover-field">
                       <div className="model-discover-input-row">
                         <label>
@@ -2263,24 +2281,6 @@ export default function App() {
                         </p>
                       ) : null}
                     </div>
-                    <label className="model-form-wide">
-                      <span className="muted small">Base URL</span>
-                      <input
-                        value={modelForm.baseUrl}
-                        onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
-                        placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
-                      />
-                    </label>
-                    <label className="model-form-wide">
-                      <span className="muted small">API 密钥</span>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={modelForm.apiKey}
-                        onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
-                        placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
-                      />
-                    </label>
                     <label>
                       <span className="muted small">上下文上限</span>
                       <input
