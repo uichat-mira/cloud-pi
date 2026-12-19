@@ -1017,6 +1017,7 @@ a.button svg {
 /* Composer */
 
 .composer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1082,6 +1083,145 @@ a.button svg {
   pointer-events: none;
 }
 
+.model-picker {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-picker-trigger {
+  max-width: min(260px, 100%);
+  min-width: 0;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.model-picker-trigger.is-open {
+  background: rgba(29, 26, 21, .1);
+}
+
+.model-picker-label {
+  flex: none;
+}
+
+.model-picker-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.model-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  width: min(320px, 100%);
+  max-height: min(52vh, 380px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  box-shadow: 0 18px 40px rgba(80, 55, 32, .18), 0 2px 8px rgba(80, 55, 32, .06);
+  overflow: hidden;
+}
+
+.model-menu-hint {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.model-menu-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.model-menu-empty {
+  margin: 0;
+  padding: 8px 6px;
+  line-height: 1.5;
+}
+
+.model-menu-option {
+  width: 100%;
+  min-height: 40px;
+  flex: none;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.model-menu-option:hover:not(:disabled) {
+  background: rgba(29, 26, 21, .06);
+}
+
+.model-menu-option.is-active {
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-weight: 600;
+}
+
+.model-menu-option.is-active:hover:not(:disabled) {
+  background: var(--brand-soft);
+}
+
+.model-menu-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-menu-option-capability {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.model-menu-option.is-active .model-menu-option-capability {
+  color: var(--brand-deep);
+}
+
+.model-menu-option.is-unavailable {
+  display: flex;
+  align-items: center;
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.model-menu-footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.model-menu-footer .link-button {
+  min-height: 36px;
+  padding: 0 4px;
+}
+
 .send-button {
   margin-left: auto;
   width: 48px;
@@ -1116,25 +1256,6 @@ a.button svg {
   font-size: 11px;
   color: var(--ink-4);
   line-height: 1.4;
-}
-
-.chat-model-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-
-.model-select {
-  min-height: 44px;
-  border-radius: 13px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 0 12px;
-  font-size: 14px;
-  max-width: 100%;
 }
 
 .attachment-dock {
@@ -2185,6 +2306,14 @@ a.button svg {
 
   .attachment-trigger {
     padding: 0 12px;
+  }
+
+  .model-picker-trigger {
+    max-width: 150px;
+  }
+
+  .model-menu {
+    width: min(300px, 100%);
   }
 
   .memory,
