@@ -152,6 +152,12 @@ const ROUTES = [
     run: (c, { params, body, headers }) => c.updateModel(params.modelId, body, { headers }),
   },
   {
+    name: "models.discover",
+    method: "POST",
+    pattern: ["v1", "models", "discover"],
+    run: (c, { body, headers }) => c.discoverModels(body, { headers }),
+  },
+  {
     name: "models.delete",
     method: "DELETE",
     pattern: ["v1", "models", ":modelId"],

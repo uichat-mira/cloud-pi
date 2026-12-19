@@ -285,6 +285,9 @@ function authorizedPath(method, raw) {
       if (method === "POST" && !u.search) return "/v1/models";
       return null;
     }
+    if (parts.length === 3 && parts[2] === "discover" && method === "POST" && !u.search) {
+      return "/v1/models/discover";
+    }
     if (parts.length === 3 && MODEL_ID.test(parts[2]) && !u.search) {
       if (method === "PATCH" || method === "DELETE") return "/v1/models/" + parts[2];
     }
@@ -890,7 +893,12 @@ export function createOwnerGateway({
             });
             return;
           }
-          const timeoutMs = method === "POST" && path.endsWith("/run-now") ? 360_000 : 10_000;
+          const timeoutMs =
+            path === "/v1/models/discover"
+              ? 15_000
+              : method === "POST" && path.endsWith("/run-now")
+                ? 360_000
+                : 10_000;
           const result = await requestAgent({ path, method, body, timeoutMs, headers });
           if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
           res.writeHead(result.status, {
@@ -1019,7 +1027,12 @@ export function createOwnerGateway({
       // The existing run-now API resolves only after research and delivery
       // reach a terminal state. A 10s timeout reports a false failure while
       // the costly run continues, inviting accidental duplicate triggers.
-      const timeoutMs = method === "POST" && path.endsWith("/run-now") ? 360_000 : 10_000;
+      const timeoutMs =
+        path === "/v1/models/discover"
+          ? 15_000
+          : method === "POST" && path.endsWith("/run-now")
+            ? 360_000
+            : 10_000;
       const result = await requestAgent({ path, method, body, timeoutMs, accountId: auth.accountId });
       if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
       res.writeHead(result.status, {

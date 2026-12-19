@@ -14,6 +14,7 @@ import type {
   ImQrBindView,
   MemoryEntry,
   ModelCreateInput,
+  ModelDiscoverResult,
   ModelListPage,
   ToolStepView,
   TurnPhase,
@@ -64,6 +65,7 @@ import {
   removeMemory,
   sortMemories,
 } from "./lib/memory";
+import { autofillModelId, modelDiscoveryNotice } from "./lib/model-discovery";
 import { currentModel, modelLabel, modelSupportsVision } from "./lib/models";
 import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
 import {
@@ -472,6 +474,9 @@ export default function App() {
   const [modelForm, setModelForm] = useState<ModelFormState>(emptyModelForm);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [modelSaving, setModelSaving] = useState(false);
+  const [modelDiscoverResult, setModelDiscoverResult] = useState<ModelDiscoverResult | null>(null);
+  const [modelDiscoverLoading, setModelDiscoverLoading] = useState(false);
+  const [modelDiscoverError, setModelDiscoverError] = useState<string | null>(null);
 
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -510,6 +515,7 @@ export default function App() {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const modelDiscoverSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const documentInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingAttachment[]>([]);
@@ -673,18 +679,56 @@ export default function App() {
     }
   }
 
+  function resetModelDiscovery() {
+    modelDiscoverSeqRef.current += 1;
+    setModelDiscoverResult(null);
+    setModelDiscoverError(null);
+    setModelDiscoverLoading(false);
+  }
+
+  async function fetchModelList() {
+    if (modelDiscoverLoading) return;
+    const seq = modelDiscoverSeqRef.current + 1;
+    modelDiscoverSeqRef.current = seq;
+    setModelDiscoverLoading(true);
+    setModelDiscoverResult(null);
+    setModelDiscoverError(null);
+    try {
+      const result = await api.discoverModels({
+        baseUrl: modelForm.baseUrl.trim(),
+        apiKey: modelForm.apiKey.trim(),
+        ...(editingModelId ? { id: editingModelId } : {}),
+      });
+      if (!mountedRef.current || seq !== modelDiscoverSeqRef.current) return;
+      setModelDiscoverResult(result);
+    } catch (error) {
+      if (!mountedRef.current || seq !== modelDiscoverSeqRef.current) return;
+      if (error instanceof HttpError && error.needsLogin) {
+        await handleAuthLoss();
+        return;
+      }
+      setModelDiscoverError(
+        error instanceof HttpError ? error.message || error.info.detail : describeNetworkError().detail,
+      );
+    } finally {
+      if (mountedRef.current && seq === modelDiscoverSeqRef.current) setModelDiscoverLoading(false);
+    }
+  }
+
   function openModelManager() {
     setModelMenuOpen(false);
     setModelManagerOpen(true);
     setEditingModelId(null);
     setModelForm(emptyModelForm());
     setAdminModelNotice(null);
+    resetModelDiscovery();
     void loadAdminModels();
   }
 
   function beginEditModel(model: AdminModelInfo) {
     setEditingModelId(model.id);
     setAdminModelNotice(null);
+    resetModelDiscovery();
     setModelForm({
       id: model.id,
       name: model.name,
@@ -771,6 +815,7 @@ export default function App() {
       }
       setEditingModelId(null);
       setModelForm(emptyModelForm());
+      resetModelDiscovery();
       await loadAdminModels();
       await loadModels();
     } catch (error) {
@@ -828,6 +873,7 @@ export default function App() {
       if (editingModelId === model.id) {
         setEditingModelId(null);
         setModelForm(emptyModelForm());
+        resetModelDiscovery();
       }
       await loadAdminModels();
       await loadModels();
@@ -996,6 +1042,7 @@ export default function App() {
     releasePendingAttachments();
     clearAttachmentHistory();
     setModelManagerOpen(false);
+    resetModelDiscovery();
     setDeleteConfirmOpen(false);
     setRenaming(false);
     setActionError(null);
@@ -1791,6 +1838,7 @@ export default function App() {
     setTurnMetas({});
     setLastTurnTools(null);
     setModelManagerOpen(false);
+    resetModelDiscovery();
     setModelMenuOpen(false);
   }
 
@@ -2063,6 +2111,7 @@ export default function App() {
                         setModelManagerOpen(false);
                         setEditingModelId(null);
                         setModelForm(emptyModelForm());
+                        resetModelDiscovery();
                       }}
                     >
                       关闭
@@ -2150,15 +2199,6 @@ export default function App() {
                         maxLength={100}
                       />
                     </label>
-                    <label>
-                      <span className="muted small">上游模型 ID</span>
-                      <input
-                        value={modelForm.modelId}
-                        onChange={(event) => setModelForm((form) => ({ ...form, modelId: event.target.value }))}
-                        placeholder="留空使用模型 ID"
-                        maxLength={200}
-                      />
-                    </label>
                     <label className="model-form-wide">
                       <span className="muted small">Base URL</span>
                       <input
@@ -2177,6 +2217,70 @@ export default function App() {
                         placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
                       />
                     </label>
+                    <div className="model-form-wide model-discover-field">
+                      <div className="model-discover-input-row">
+                        <label>
+                          <span className="muted small">上游模型 ID</span>
+                          <input
+                            value={modelForm.modelId}
+                            onChange={(event) =>
+                              setModelForm((form) => ({ ...form, modelId: event.target.value }))
+                            }
+                            placeholder="留空使用模型 ID"
+                            maxLength={200}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="secondary small model-discover-button"
+                          onClick={() => void fetchModelList()}
+                          disabled={modelDiscoverLoading}
+                          aria-label="从服务器获取模型列表"
+                        >
+                          {modelDiscoverLoading ? "获取中…" : "获取模型列表"}
+                        </button>
+                      </div>
+                      {modelDiscoverResult ? (
+                        <select
+                          className="model-discover-select"
+                          aria-label="从服务器选择模型"
+                          value={
+                            modelDiscoverResult.models.some((model) => model.id === modelForm.modelId)
+                              ? modelForm.modelId
+                              : ""
+                          }
+                          onChange={(event) => {
+                            const selected = event.target.value;
+                            if (!selected) return;
+                            setModelForm((form) => {
+                              const autofill = autofillModelId(form.id, selected);
+                              return {
+                                ...form,
+                                modelId: selected,
+                                ...(autofill ? { id: autofill } : {}),
+                              };
+                            });
+                          }}
+                        >
+                          <option value="">从服务器选择模型…</option>
+                          {modelDiscoverResult.models.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.ownedBy ? `${model.id} · ${model.ownedBy}` : model.id}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                      {modelDiscoverResult && modelDiscoveryNotice(modelDiscoverResult) ? (
+                        <p className="muted small model-discover-notice">
+                          {modelDiscoveryNotice(modelDiscoverResult)}
+                        </p>
+                      ) : null}
+                      {modelDiscoverError ? (
+                        <p className="notice notice-transient small model-discover-notice" role="alert">
+                          获取失败：{modelDiscoverError}
+                        </p>
+                      ) : null}
+                    </div>
                     <label>
                       <span className="muted small">上下文上限</span>
                       <input
@@ -2233,6 +2337,7 @@ export default function App() {
                         onClick={() => {
                           setEditingModelId(null);
                           setModelForm(emptyModelForm());
+                          resetModelDiscovery();
                         }}
                       >
                         取消编辑

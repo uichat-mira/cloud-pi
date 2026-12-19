@@ -1846,6 +1846,38 @@ a.button svg {
   grid-column: 1 / -1;
 }
 
+.model-discover-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.model-discover-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.model-discover-input-row label {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.model-discover-button {
+  flex: none;
+}
+
+.model-discover-select {
+  min-width: 0;
+}
+
+.model-discover-notice {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .model-form-checks {
   display: flex;
   flex-wrap: wrap;
@@ -2390,8 +2422,18 @@ a.button svg {
   .model-manager-actions button,
   .model-manager-head-actions button,
   .model-form-actions button,
-  .model-manager-item button {
+  .model-manager-item button,
+  .model-discover-button {
     min-height: 44px;
+  }
+
+  .model-discover-input-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .model-discover-button {
+    width: 100%;
   }
 
   .auth-topbar {
