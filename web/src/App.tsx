@@ -462,6 +462,7 @@ export default function App() {
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<ErrorInfo | null>(null);
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
   const [adminModels, setAdminModels] = useState<AdminModelInfo[]>([]);
@@ -507,6 +508,8 @@ export default function App() {
   const flushTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const modelPickerRef = useRef<HTMLDivElement | null>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const documentInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingAttachment[]>([]);
@@ -541,6 +544,27 @@ export default function App() {
   useEffect(() => {
     if (renaming) renameInputRef.current?.focus();
   }, [renaming]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    function handlePointerDown(event: PointerEvent) {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(event.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setModelMenuOpen(false);
+        modelTriggerRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [modelMenuOpen]);
 
   function activeView(turn: ActiveTurn, override?: Partial<ActiveTurnView>): ActiveTurnView {
     const snapshot = turn.assembler.snapshot();
@@ -650,6 +674,7 @@ export default function App() {
   }
 
   function openModelManager() {
+    setModelMenuOpen(false);
     setModelManagerOpen(true);
     setEditingModelId(null);
     setModelForm(emptyModelForm());
@@ -1766,6 +1791,7 @@ export default function App() {
     setTurnMetas({});
     setLastTurnTools(null);
     setModelManagerOpen(false);
+    setModelMenuOpen(false);
   }
 
   const cancellable =
@@ -1779,6 +1805,12 @@ export default function App() {
   const supportsVision = modelSupportsVision(activeModel);
   const modelSelectValue =
     conversation?.modelId ?? activeModel?.modelId ?? modelsPage?.defaultModelId ?? "";
+  const selectedModelInfo =
+    availableModels.find((model) => model.modelId === modelSelectValue) ?? null;
+  const selectedModelName = selectedModelInfo
+    ? modelLabel(selectedModelInfo)
+    : modelSelectValue;
+  const modelSwitchDisabled = switchingModel || activeTurn !== null;
   const insertDisabled = !conversation || sending || activeTurn !== null || switchingModel;
   const hasPendingUpload = pendingAttachments.some((attachment) => attachment.status === "uploading");
   const hasPendingFailure = pendingAttachments.some((attachment) => attachment.status === "error");
@@ -2715,45 +2747,6 @@ export default function App() {
                       <>
                         <div className="chat-title-block">
                           <h2>{conversation.title || "未命名会话"}</h2>
-                          <div className="chat-model-row">
-                            <label htmlFor="model-select" className="muted small">
-                              模型
-                            </label>
-                            {availableModels.length > 0 ? (
-                              <select
-                                id="model-select"
-                                className="model-select"
-                                value={modelSelectValue}
-                                onChange={(event) => void changeModel(event.target.value)}
-                                disabled={switchingModel || activeTurn !== null}
-                              >
-                                {modelSelectValue &&
-                                !availableModels.some((model) => model.modelId === modelSelectValue) ? (
-                                  <option value={modelSelectValue} disabled>
-                                    不可用（{modelSelectValue}）
-                                  </option>
-                                ) : null}
-                                {availableModels.map((model) => (
-                                  <option key={model.modelId} value={model.modelId}>
-                                    {model.name || model.modelId}
-                                    {model.supportsVision ? "（支持图片）" : "（仅文本）"}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="muted small">
-                                {modelsLoading
-                                  ? "正在加载模型列表…"
-                                  : modelsError
-                                    ? "模型列表加载失败，暂时使用默认模型进行纯文本对话。"
-                                    : "服务端未启用多模型，将使用默认模型进行纯文本对话。"}
-                              </span>
-                            )}
-                            {switchingModel ? <span className="muted small">切换中…</span> : null}
-                            <button type="button" className="secondary small" onClick={openModelManager}>
-                              管理模型
-                            </button>
-                          </div>
                           {availableModels.length > 0 && !supportsVision ? (
                             <p className="muted small">当前模型不支持图片；插入图片已禁用，仍可插入文本类文件。</p>
                           ) : null}
@@ -3042,6 +3035,102 @@ export default function App() {
                           onChange={(event) => handleAttachmentSelection(event.target.files)}
                         />
                       </label>
+                      <div className="model-picker" ref={modelPickerRef}>
+                        <button
+                          ref={modelTriggerRef}
+                          type="button"
+                          className={`secondary attachment-trigger model-picker-trigger${modelMenuOpen ? " is-open" : ""}`}
+                          aria-label="选择大模型"
+                          aria-haspopup="listbox"
+                          aria-expanded={modelMenuOpen}
+                          aria-controls="model-picker-menu"
+                          onClick={() => setModelMenuOpen((open) => !open)}
+                        >
+                          <span className="model-picker-label">大模型</span>
+                          {switchingModel ? (
+                            <span className="model-picker-current">· 切换中…</span>
+                          ) : availableModels.length > 0 && selectedModelName ? (
+                            <span className="model-picker-current" title={selectedModelName}>
+                              · {selectedModelName}
+                            </span>
+                          ) : null}
+                        </button>
+                        {modelMenuOpen ? (
+                          <div className="model-menu">
+                            {modelSwitchDisabled ? (
+                              <p className="model-menu-hint" role="status">
+                                {switchingModel ? "切换中…" : "生成中，暂不可切换模型"}
+                              </p>
+                            ) : null}
+                            <div
+                              id="model-picker-menu"
+                              className="model-menu-options"
+                              role="listbox"
+                              aria-label="选择大模型"
+                            >
+                              {availableModels.length > 0 ? (
+                                <>
+                                  {modelSelectValue &&
+                                  !availableModels.some((model) => model.modelId === modelSelectValue) ? (
+                                    <div
+                                      className="model-menu-option is-unavailable"
+                                      role="option"
+                                      aria-selected="false"
+                                      aria-disabled="true"
+                                    >
+                                      <span className="model-menu-option-name">
+                                        不可用（{modelSelectValue}）
+                                      </span>
+                                    </div>
+                                  ) : null}
+                                  {availableModels.map((model) => {
+                                    const selected = model.modelId === modelSelectValue;
+                                    return (
+                                      <button
+                                        key={model.modelId}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={selected}
+                                        className={`model-menu-option${selected ? " is-active" : ""}`}
+                                        disabled={modelSwitchDisabled}
+                                        onClick={() => {
+                                          void changeModel(model.modelId);
+                                          setModelMenuOpen(false);
+                                        }}
+                                      >
+                                        <span className="model-menu-option-name">{modelLabel(model)}</span>
+                                        <span className="model-menu-option-capability">
+                                          {model.supportsVision ? "（支持图片）" : "（仅文本）"}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </>
+                              ) : (
+                                <p className="model-menu-empty muted small">
+                                  {modelsLoading
+                                    ? "正在加载模型列表…"
+                                    : modelsError
+                                      ? "模型列表加载失败，暂时使用默认模型进行纯文本对话。"
+                                      : "服务端未启用多模型，将使用默认模型进行纯文本对话。"}
+                                </p>
+                              )}
+                            </div>
+                            <div className="model-menu-footer">
+                              <button
+                                type="button"
+                                className="link-button"
+                                onClick={() => {
+                                  setModelMenuOpen(false);
+                                  openModelManager();
+                                }}
+                              >
+                                管理模型
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
                       {cancellable ? (
                         <button
                           type="button"
