@@ -19,6 +19,7 @@ import { resolve, sep } from "node:path";
 import { atomicWriteFile } from "../fs/atomic.mjs";
 import { ASK_STATE_ENV, isValidAccountId } from "../ask/store.mjs";
 import {
+  OFFICE_LIMITS,
   normalizeMimeType,
   officeFormatFromFilename,
   officeFormatFromMime,
@@ -38,8 +39,32 @@ export const ATTACHMENT_LIMITS = Object.freeze({
   maxAttachmentsPerMessage: 6,
   maxImagesPerMessage: 4,
   maxImageTotalBytes: 16 * 1024 * 1024,
+  /** OCR-derived PDF page images are bounded separately from user uploads. */
+  maxOcrPagesPerPdf: OFFICE_LIMITS.maxPdfOcrPagesPerPdf,
+  maxOcrPagesPerMessage: OFFICE_LIMITS.maxPdfOcrPagesPerMessage,
+  maxOcrImageBytes: OFFICE_LIMITS.maxPdfOcrImageBytes,
+  maxOcrImageTotalBytes: OFFICE_LIMITS.maxPdfOcrImageTotalBytes,
   maxTextExtractChars: 12_000,
 });
+
+/**
+ * Provenance marker for PDF pages rendered server-side for visual OCR. The
+ * marker is non-enumerable so Pi `ImageContent` blocks stay plain
+ * `{ type, data, mimeType }` values.
+ */
+const OCR_IMAGE_MARKER = Symbol.for("cloud-pi.pdf-ocr-image");
+
+export function markOcrImageBlock(image) {
+  if (!image || typeof image !== "object") {
+    throw new TypeError("OCR image block must be an object");
+  }
+  Object.defineProperty(image, OCR_IMAGE_MARKER, { value: true, enumerable: false, configurable: true });
+  return image;
+}
+
+export function isOcrImageBlock(image) {
+  return Boolean(image && typeof image === "object" && image[OCR_IMAGE_MARKER] === true);
+}
 
 export const ATTACHMENT_KIND = Object.freeze({ IMAGE: "image", TEXT: "text", OFFICE: "office" });
 
@@ -90,13 +115,10 @@ export function assertImageBlocks(images) {
       code: "invalid_image",
     });
   }
-  if (images.length > ATTACHMENT_LIMITS.maxImagesPerMessage) {
-    throw Object.assign(
-      new Error(`a message may reference at most ${ATTACHMENT_LIMITS.maxImagesPerMessage} images`),
-      { code: "too_many_images" },
-    );
-  }
-  let totalBytes = 0;
+  let userImageCount = 0;
+  let ocrImageCount = 0;
+  let userTotalBytes = 0;
+  let ocrTotalBytes = 0;
   for (const image of images) {
     if (!image || typeof image !== "object" || image.type !== "image") {
       throw Object.assign(new Error('image block must have type "image"'), { code: "invalid_image" });
@@ -107,12 +129,43 @@ export function assertImageBlocks(images) {
     if (!IMAGE_TYPES.has(image.mimeType)) {
       throw Object.assign(new Error("image block has an unsupported mime type"), { code: "invalid_image" });
     }
-    totalBytes += Buffer.byteLength(image.data, "base64");
+    const bytes = Buffer.byteLength(image.data, "base64");
+    if (isOcrImageBlock(image)) {
+      ocrImageCount += 1;
+      ocrTotalBytes += bytes;
+      if (ocrImageCount > ATTACHMENT_LIMITS.maxOcrPagesPerMessage) {
+        throw Object.assign(
+          new Error(`a message may include at most ${ATTACHMENT_LIMITS.maxOcrPagesPerMessage} OCR page images`),
+          { code: "too_many_ocr_images" },
+        );
+      }
+      if (bytes > ATTACHMENT_LIMITS.maxOcrImageBytes) {
+        throw Object.assign(
+          new Error(`an OCR page image must not exceed ${ATTACHMENT_LIMITS.maxOcrImageBytes} bytes`),
+          { code: "ocr_image_too_large" },
+        );
+      }
+    } else {
+      userImageCount += 1;
+      userTotalBytes += bytes;
+      if (userImageCount > ATTACHMENT_LIMITS.maxImagesPerMessage) {
+        throw Object.assign(
+          new Error(`a message may reference at most ${ATTACHMENT_LIMITS.maxImagesPerMessage} images`),
+          { code: "too_many_images" },
+        );
+      }
+    }
   }
-  if (totalBytes > ATTACHMENT_LIMITS.maxImageTotalBytes) {
+  if (userTotalBytes > ATTACHMENT_LIMITS.maxImageTotalBytes) {
     throw Object.assign(
       new Error(`image attachments must not exceed ${ATTACHMENT_LIMITS.maxImageTotalBytes} bytes in total`),
       { code: "image_too_large" },
+    );
+  }
+  if (ocrTotalBytes > ATTACHMENT_LIMITS.maxOcrImageTotalBytes) {
+    throw Object.assign(
+      new Error(`OCR page images must not exceed ${ATTACHMENT_LIMITS.maxOcrImageTotalBytes} bytes in total`),
+      { code: "ocr_images_too_large" },
     );
   }
 }

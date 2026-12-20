@@ -835,10 +835,18 @@ test("AGT-151 HTTP upload accepts office formats, rejects disguised/corrupt/over
   assert.equal(encrypted.status, 422, JSON.stringify(encrypted.body));
   assert.match(encrypted.body.error.message, /encrypted|password/i);
 
-  const unsupported = await h.upload(conversationId, {
+  const corruptDoc = await h.upload(conversationId, {
     filename: "legacy.doc",
     contentType: "application/msword",
     data: Buffer.from("old word", "utf8"),
+  });
+  assert.equal(corruptDoc.status, 422, JSON.stringify(corruptDoc.body));
+  assert.match(corruptDoc.body.error.message, /OLE|legacy .doc|valid/i);
+
+  const unsupported = await h.upload(conversationId, {
+    filename: "legacy.odt",
+    contentType: "application/vnd.oasis.opendocument.text",
+    data: Buffer.from("not supported", "utf8"),
   });
   assert.equal(unsupported.status, 415, JSON.stringify(unsupported.body));
 

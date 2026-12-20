@@ -8,13 +8,16 @@
  */
 import JSZip from "jszip";
 import XLSX from "xlsx";
+import CFB from "cfb";
 import { DOMParser } from "@xmldom/xmldom";
 import { PDFDocument } from "pdf-lib";
 import { OFFICE_ERROR, OfficeError, mapOfficeError } from "./errors.mjs";
 
 export const OFFICE_FORMAT = Object.freeze({
+  DOC: "doc",
   DOCX: "docx",
   PDF: "pdf",
+  PPT: "ppt",
   PPTX: "pptx",
   XLSX: "xlsx",
   XLSM: "xlsm",
@@ -22,6 +25,12 @@ export const OFFICE_FORMAT = Object.freeze({
 });
 
 export const OFFICE_FORMAT_INFO = Object.freeze({
+  doc: {
+    format: "doc",
+    extension: "doc",
+    mimeType: "application/msword",
+    label: "Word DOC",
+  },
   docx: {
     format: "docx",
     extension: "docx",
@@ -33,6 +42,12 @@ export const OFFICE_FORMAT_INFO = Object.freeze({
     extension: "pdf",
     mimeType: "application/pdf",
     label: "PDF",
+  },
+  ppt: {
+    format: "ppt",
+    extension: "ppt",
+    mimeType: "application/vnd.ms-powerpoint",
+    label: "PowerPoint PPT",
   },
   pptx: {
     format: "pptx",
@@ -91,6 +106,16 @@ export const OFFICE_LIMITS = Object.freeze({
   maxSlides: 300,
   maxPdfPages: 300,
   maxPdfFormFields: 1_000,
+  /** Pages with fewer non-whitespace characters are treated as missing a text layer. */
+  pdfTextLayerMinChars: 4,
+  /** Bounded visual OCR rendering (AGT-153). */
+  maxPdfOcrPagesPerPdf: 6,
+  maxPdfOcrPagesPerMessage: 6,
+  maxPdfOcrPageDimension: 1_600,
+  maxPdfOcrPagePixels: 2_500_000,
+  maxPdfOcrImageBytes: 2 * 1024 * 1024,
+  maxPdfOcrImageTotalBytes: 8 * 1024 * 1024,
+  pdfOcrRenderTimeoutMs: 15_000,
   maxInputTextChars: 200_000,
   maxOperations: 200,
 });
@@ -154,8 +179,100 @@ function looksEncryptedCompound(data) {
   return (
     bufferIncludesUtf16le(data, "EncryptedPackage") ||
     bufferIncludesUtf16le(data, "EncryptionInfo") ||
+    bufferIncludesUtf16le(data, "EncryptedSummary") ||
     bufferIncludesUtf16le(data, "StrongEncryptionDataSpace")
   );
+}
+
+function compoundStreamNames(cfb) {
+  const names = new Set();
+  for (const entry of cfb?.FileIndex ?? cfb?.FullPaths ?? []) {
+    const raw = typeof entry?.name === "string" ? entry.name : "";
+    if (!raw) continue;
+    names.add(raw.replace(/^\/+/, "").toLowerCase());
+  }
+  return names;
+}
+
+function findCompoundStream(cfb, name) {
+  const entry = CFB.find(cfb, `/${name}`);
+  if (!entry || !entry.content) return null;
+  return Buffer.from(entry.content);
+}
+
+function validateLegacyOle(format, data) {
+  if (!isOleCompoundFile(data)) {
+    throw new OfficeError(
+      OFFICE_ERROR.INVALID_FILE,
+      `file is not a legacy ${OFFICE_FORMAT_INFO[format].label} (OLE) document; it does not match its declared type`,
+    );
+  }
+  if (looksEncryptedCompound(data)) {
+    throw new OfficeError(
+      OFFICE_ERROR.ENCRYPTED,
+      `legacy .${format} document is encrypted or password-protected`,
+    );
+  }
+  let cfb;
+  try {
+    cfb = CFB.read(data, { type: "buffer" });
+  } catch {
+    throw new OfficeError(
+      OFFICE_ERROR.CORRUPT,
+      `legacy .${format} document is corrupt or not a valid OLE compound file`,
+    );
+  }
+  const names = compoundStreamNames(cfb);
+  if (names.has("encryptedsummary") || names.has("encryptioninfo") || names.has("encryptedpackage")) {
+    throw new OfficeError(
+      OFFICE_ERROR.ENCRYPTED,
+      `legacy .${format} document is encrypted or password-protected`,
+    );
+  }
+  if (format === OFFICE_FORMAT.DOC) {
+    const word = findCompoundStream(cfb, "WordDocument");
+    if (!word) {
+      throw new OfficeError(
+        OFFICE_ERROR.INVALID_FILE,
+        "file is an OLE compound document but has no WordDocument stream; it is not a legacy .doc document",
+      );
+    }
+    if (word.length < 0x1a6) {
+      throw new OfficeError(OFFICE_ERROR.CORRUPT, "legacy .doc document is corrupt or truncated");
+    }
+    if (word.readUInt16LE(0) !== 0xa5ec) {
+      throw new OfficeError(
+        OFFICE_ERROR.INVALID_FILE,
+        "file is an OLE compound document but its WordDocument stream is not a Word document",
+      );
+    }
+    const flags = word.readUInt16LE(0x0a);
+    if ((flags & 0x0100) !== 0) {
+      throw new OfficeError(OFFICE_ERROR.ENCRYPTED, "legacy .doc document is encrypted or password-protected");
+    }
+    const tableName = (flags & 0x0200) !== 0 ? "1Table" : "0Table";
+    if (!findCompoundStream(cfb, tableName)) {
+      throw new OfficeError(
+        OFFICE_ERROR.CORRUPT,
+        `legacy .doc document is corrupt: missing ${tableName} stream`,
+      );
+    }
+    return;
+  }
+  const presentation = findCompoundStream(cfb, "PowerPoint Document");
+  if (!presentation) {
+    throw new OfficeError(
+      OFFICE_ERROR.INVALID_FILE,
+      "file is an OLE compound document but has no PowerPoint Document stream; it is not a legacy .ppt presentation",
+    );
+  }
+  if (presentation.length < 8) {
+    throw new OfficeError(OFFICE_ERROR.CORRUPT, "legacy .ppt presentation is corrupt or truncated");
+  }
+  const firstRecordLength = presentation.readUInt32LE(4);
+  if (firstRecordLength > presentation.length - 8) {
+    throw new OfficeError(OFFICE_ERROR.CORRUPT, "legacy .ppt presentation is corrupt or truncated");
+  }
 }
 
 const REQUIRED_ENTRIES = Object.freeze({
@@ -212,6 +329,11 @@ export async function validateOfficeDocument(format, data) {
       }
       throw new OfficeError(OFFICE_ERROR.CORRUPT, "PDF document is corrupt or could not be parsed");
     }
+    return;
+  }
+
+  if (format === OFFICE_FORMAT.DOC || format === OFFICE_FORMAT.PPT) {
+    validateLegacyOle(format, data);
     return;
   }
 

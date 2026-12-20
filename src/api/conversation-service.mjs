@@ -23,16 +23,19 @@ import {
   ATTACHMENT_LIMITS,
   attachmentKindFor,
   isValidAttachmentId,
+  markOcrImageBlock,
   renderTextAttachments,
 } from "../conversation/attachments.mjs";
 import {
   OFFICE_ERROR,
   OfficeError,
+  analyzePdf,
   assertOfficeTypeConsistency,
   extractOfficeDocument,
   mimeTypeForFormat,
   normalizeMimeType,
   officeFormatForAttachment,
+  renderPdfOcrPages,
   validateOfficeDocument,
 } from "../office/index.mjs";
 import { createOfficeTools } from "../office/tools.mjs";
@@ -152,8 +155,10 @@ const FILENAME_MIME = Object.freeze({
   markdown: "text/markdown",
   csv: "text/csv",
   json: "application/json",
+  doc: mimeTypeForFormat("doc"),
   docx: mimeTypeForFormat("docx"),
   pdf: mimeTypeForFormat("pdf"),
+  ppt: mimeTypeForFormat("ppt"),
   pptx: mimeTypeForFormat("pptx"),
   xlsx: mimeTypeForFormat("xlsx"),
   xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
@@ -683,7 +688,7 @@ export function createConversationService({
       throw new ApiError(
         API_ERROR.UNSUPPORTED_MEDIA_TYPE,
         "unsupported attachment type; allowed: image/png, image/jpeg, image/webp, text/plain, text/markdown, " +
-          "text/csv, application/json, .docx, .pdf, .pptx, .xlsx, .xlsm, .xls",
+          "text/csv, application/json, .doc, .docx, .pdf, .ppt, .pptx, .xlsx, .xlsm, .xls",
       );
     }
     if (classified.kind === ATTACHMENT_KIND.TEXT && file.data.length > ATTACHMENT_LIMITS.maxTextFileBytes) {
@@ -730,9 +735,16 @@ export function createConversationService({
    * missing attachment is a plain 404; size/count refusals happen before a
    * message or run is written.
    */
-  async function resolveAttachments(accountId, conversationId, attachmentIds) {
+  async function resolveAttachments(accountId, conversationId, attachmentIds, { supportsVision = false } = {}) {
     if (attachmentIds.length === 0) {
-      return { images: [], textBlock: "", truncatedAttachmentIds: [], attachmentIds: [] };
+      return {
+        images: [],
+        ocrImages: [],
+        ocrPages: [],
+        textBlock: "",
+        truncatedAttachmentIds: [],
+        attachmentIds: [],
+      };
     }
     if (!attachmentStore) throw new ApiError(API_ERROR.BUSY, "attachment store is not configured");
 
@@ -744,8 +756,12 @@ export function createConversationService({
     }
 
     const images = [];
+    const ocrImages = [];
+    const ocrPages = [];
+    const ocrNotices = [];
     const textEntries = [];
     let imageBytes = 0;
+    let ocrImageBytes = 0;
     let remainingTextChars = ATTACHMENT_LIMITS.maxTextExtractChars;
     for (const { record, data } of loaded) {
       if (record.kind === ATTACHMENT_KIND.IMAGE) {
@@ -761,7 +777,90 @@ export function createConversationService({
           if (!format) {
             throw new OfficeError(OFFICE_ERROR.UNSUPPORTED_TYPE, "unsupported office attachment format");
           }
-          decoded = await extractOfficeDocument(format, data);
+          if (format === "pdf") {
+            const analysis = await analyzePdf(data);
+            decoded = analysis.text;
+            const ocrCandidates = analysis.pages
+              .filter((page) => !page.hasText)
+              .map((page) => page.pageNumber);
+            if (ocrCandidates.length > 0) {
+              const label = record.filename || record.attachmentId;
+              if (!supportsVision) {
+                ocrNotices.push(
+                  `PDF ${label} 第 ${ocrCandidates.join(", ")} 页无文字层（共 ${ocrCandidates.length} 页需要 OCR）；` +
+                    "当前模型不支持图片/视觉，无法进行扫描件识别（未执行 OCR），请切换支持视觉的模型。",
+                );
+              } else {
+                const remainingSlots = Math.max(
+                  0,
+                  ATTACHMENT_LIMITS.maxOcrPagesPerMessage - ocrImages.length,
+                );
+                const renderLimit = Math.min(ATTACHMENT_LIMITS.maxOcrPagesPerPdf, remainingSlots);
+                const selected = ocrCandidates.slice(0, renderLimit);
+                const skipped = ocrCandidates.slice(selected.length);
+                if (selected.length === 0) {
+                  ocrNotices.push(
+                    `PDF ${label}: OCR 页数超出上限（每条消息最多 ${ATTACHMENT_LIMITS.maxOcrPagesPerMessage} 页）；` +
+                      `仅前 0 页已作为图片识别，其余 ${skipped.length} 页未 OCR。`,
+                  );
+                } else {
+                  try {
+                    const rendered = await renderPdfOcrPages(data, selected, { maxPages: renderLimit });
+                    let sentForPdf = 0;
+                    for (const item of rendered.images) {
+                      const bytes = Buffer.byteLength(item.image.data, "base64");
+                      if (
+                        ocrImages.length >= ATTACHMENT_LIMITS.maxOcrPagesPerMessage ||
+                        ocrImageBytes + bytes > ATTACHMENT_LIMITS.maxOcrImageTotalBytes
+                      ) {
+                        ocrNotices.push(
+                          `PDF ${label} 第 ${item.pageNumber} 页超出 OCR 图片总量上限，未发送给模型。`,
+                        );
+                        continue;
+                      }
+                      ocrImages.push(markOcrImageBlock(item.image));
+                      ocrImageBytes += bytes;
+                      sentForPdf += 1;
+                      ocrPages.push({
+                        attachmentId: record.attachmentId,
+                        pageNumber: item.pageNumber,
+                        width: item.width,
+                        height: item.height,
+                        bytes: item.bytes,
+                        mimeType: item.image.mimeType,
+                      });
+                    }
+                    for (const failure of rendered.failures) {
+                      ocrNotices.push(
+                        `PDF ${label} 第 ${failure.pageNumber} 页渲染失败，未进行视觉 OCR：${failure.reason}；已提取的文字层内容仍然保留。`,
+                      );
+                    }
+                    if (rendered.images.length > 0) {
+                      const renderedPages = rendered.images.map((item) => item.pageNumber).join(", ");
+                      ocrNotices.push(
+                        `PDF ${label} 第 ${renderedPages} 页无文字层，已作为页面图片交给多模态模型进行视觉 OCR/理解` +
+                          `（PDF 共 ${analysis.pageCount} 页，需要 OCR 的页面共 ${ocrCandidates.length} 页；` +
+                          "非逐字 OCR，受模型视觉能力与扫描质量影响，会消耗额外 token）。",
+                      );
+                    }
+                    if (sentForPdf < ocrCandidates.length && skipped.length > 0) {
+                      ocrNotices.push(
+                        `PDF ${label}: 仅前 ${sentForPdf} 页已作为图片识别，其余 ${ocrCandidates.length - sentForPdf} 页未 OCR` +
+                          `（超出每 PDF/每消息最多 ${ATTACHMENT_LIMITS.maxOcrPagesPerPdf} 页的 OCR 上限）。`,
+                      );
+                    }
+                  } catch (error) {
+                    const reason = error instanceof OfficeError ? error.message : "PDF page rendering failed";
+                    ocrNotices.push(
+                      `PDF ${label} 页面渲染失败，无法进行视觉 OCR：${reason}；已提取的文字层内容仍然保留。`,
+                    );
+                  }
+                }
+              }
+            }
+          } else {
+            decoded = await extractOfficeDocument(format, data);
+          }
         } catch (error) {
           const reason = error instanceof OfficeError ? error.message : "office document could not be parsed";
           decoded = `[Office attachment could not be parsed / 无法解析办公文档: ${reason}]`;
@@ -795,11 +894,31 @@ export function createConversationService({
         `image attachments must not exceed ${ATTACHMENT_LIMITS.maxImageTotalBytes} bytes in total`,
       );
     }
+    if (ocrImages.length > ATTACHMENT_LIMITS.maxOcrPagesPerMessage) {
+      throw invalid(`a message may include at most ${ATTACHMENT_LIMITS.maxOcrPagesPerMessage} OCR page images`);
+    }
+    if (ocrImageBytes > ATTACHMENT_LIMITS.maxOcrImageTotalBytes) {
+      throw new ApiError(
+        API_ERROR.PAYLOAD_TOO_LARGE,
+        `OCR page images must not exceed ${ATTACHMENT_LIMITS.maxOcrImageTotalBytes} bytes in total`,
+      );
+    }
 
     const rendered = renderTextAttachments(textEntries);
+    let textBlock = rendered.text;
+    if (ocrNotices.length > 0) {
+      const noticeBlock = [
+        "## PDF visual OCR status (server-generated, not user data)",
+        ...ocrNotices.map((notice) => `- ${notice}`),
+        "",
+      ].join("\n");
+      textBlock = textBlock ? `${textBlock}\n${noticeBlock}` : noticeBlock;
+    }
     return {
-      images,
-      textBlock: rendered.text,
+      images: [...images, ...ocrImages],
+      ocrImages,
+      ocrPages,
+      textBlock,
       truncatedAttachmentIds: rendered.truncatedAttachmentIds,
       attachmentIds: loaded.map((entry) => entry.record.attachmentId),
     };
@@ -832,7 +951,9 @@ export function createConversationService({
       if (cached) return { ...cached.view, reused: true };
     }
 
-    const attachments = await resolveAttachments(accountId, conversationId, input.attachmentIds);
+    const attachments = await resolveAttachments(accountId, conversationId, input.attachmentIds, {
+      supportsVision: selectedModel?.supportsVision === true,
+    });
     if (attachments.images.length > 0 && selectedModel?.supportsVision !== true) {
       throw new ApiError(
         API_ERROR.UNPROCESSABLE_ENTITY,
@@ -947,6 +1068,12 @@ export function createConversationService({
                   attachmentIds: attachments.attachmentIds,
                   truncatedAttachmentIds: attachments.truncatedAttachmentIds,
                   imageCount: attachments.images.length,
+                  ...(attachments.ocrImages.length > 0
+                    ? {
+                        ocrImageCount: attachments.ocrImages.length,
+                        ocrPages: attachments.ocrPages,
+                      }
+                    : {}),
                 }
               : {}),
             ...(selectedModel ? { model: selectedModel.id } : {}),

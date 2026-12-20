@@ -4,6 +4,7 @@
 import { OFFICE_ERROR, OfficeError } from "./errors.mjs";
 import { OFFICE_FORMAT } from "./formats.mjs";
 import { extractDocx } from "./docx.mjs";
+import { extractDoc, extractPpt } from "./legacy.mjs";
 import { extractPdf } from "./pdf.mjs";
 import { extractPptx } from "./pptx.mjs";
 import { extractSpreadsheet } from "./spreadsheet.mjs";
@@ -16,10 +17,14 @@ import { extractSpreadsheet } from "./spreadsheet.mjs";
  */
 export async function extractOfficeDocument(format, data) {
   switch (format) {
+    case OFFICE_FORMAT.DOC:
+      return await extractDoc(data);
     case OFFICE_FORMAT.DOCX:
       return await extractDocx(data);
     case OFFICE_FORMAT.PDF:
       return await extractPdf(data);
+    case OFFICE_FORMAT.PPT:
+      return await extractPpt(data);
     case OFFICE_FORMAT.PPTX:
       return await extractPptx(data);
     case OFFICE_FORMAT.XLSX:

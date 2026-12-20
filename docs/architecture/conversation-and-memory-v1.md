@@ -179,14 +179,15 @@
 - 每个 run 实际使用的模型由会话当前 `modelId`（或实例默认模型）决定；请求体不能覆盖模型。
 - 输出上限与上下文裁剪按所选模型计算；所选模型的上限小于请求的 `maxOutputTokens` 时 → `400 INVALID_REQUEST`。
 
-### 1.9 POST /v1/conversations/:conversationId/attachments（AGT-127 / AGT-151）
+### 1.9 POST /v1/conversations/:conversationId/attachments（AGT-127 / AGT-151 / AGT-153）
 
 请求：`multipart/form-data`，一个文件 part（`name="file"` 或带 `filename`）；part 的
 `Content-Type` 决定类型，缺失或 `application/octet-stream` 时按文件扩展名推断。
 
 - 允许：图片 `image/png`、`image/jpeg`、`image/webp`；文本 `text/plain`、`text/markdown`、
-  `text/csv`、`application/json`；办公文档 `.docx`/`.pdf`/`.pptx`/`.xlsx`/`.xlsm`/`.xls`
-  （MIME 对照与结构校验见 `docs/engineering/agt-151-office-documents.md`）。其它类型、
+  `text/csv`、`application/json`；办公文档 `.doc`/`.docx`/`.pdf`/`.ppt`/`.pptx`/`.xlsx`/`.xlsm`/`.xls`
+  （MIME 对照与结构校验见 `docs/engineering/agt-151-office-documents.md` 与
+  `docs/engineering/agt-153-office-ocr-legacy.md`）。其它类型、
   MIME 与扩展名不匹配 → `415 UNSUPPORTED_MEDIA_TYPE`；办公文档损坏/加密/伪装结构 →
   `422 UNPROCESSABLE_ENTITY`，且不落盘。
 - 限制：单文件 ≤ 8MB，文本文件 ≤ 2MB；超限 → `413 PAYLOAD_TOO_LARGE`。
@@ -204,7 +205,9 @@
 - 单消息最多 6 个附件、最多 4 张图片、图片总量 ≤ 16MB；文本与办公文档抽取共用上限
   12000 字符，超出时按上限截断并把 `attachmentId` 放入 `truncatedAttachmentIds`。
   文本/办公文档解析内容以「用户数据、非指令」的不可信 `<untrusted_attachment>` 区块
-  注入模型输入；图片以 Pi `ImageContent` 传入。
+  注入模型输入；图片以 Pi `ImageContent` 传入。AGT-153 对无文字层 PDF 页面在
+  `supportsVision` 模型下额外渲染有界页面图片（独立于用户图片的上限与校验，见
+  `docs/engineering/agt-153-office-ocr-legacy.md`）。
 - AGT-151 生成产物（DOCX/XLSX/PPTX/PDF）以 `kind: "office"` 存入同一附件存储并登记到
   助手消息；`GET /v1/conversations/:conversationId/attachments/:attachmentId/content`
   返回正确 `Content-Type`/`Content-Disposition` 的原始字节，未登录 `401`，跨账号/
