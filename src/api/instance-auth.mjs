@@ -76,7 +76,7 @@ export function loadConversationAuthConfig(env = process.env, { appId, publicOri
     publicOrigin: origin,
     resource: `${origin}${CONVERSATION_RESOURCE_PATH}`,
     resourceMetadataUrl: `${origin}${MCP_RESOURCE_METADATA_PATH}`,
-    jwksUrl: present(env[CONVERSATION_ENV.jwksUrl]) || null,
+    jwksUrl: present(env[CONVERSATION_ENV.jwksUrl]) || MCP_DEFAULTS.jwksUrl,
   });
 }
 

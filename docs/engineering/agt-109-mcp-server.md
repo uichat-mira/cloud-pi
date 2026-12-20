@@ -58,15 +58,15 @@ MCP JSON-RPC 2026-07-28
 - 无/畸形/过期/错误 audience/错误 app/service/resource → `401` + `WWW-Authenticate`。
 - 有效凭据但缺少 `ask.read` 或账号未授权 → `403` + `insufficient_scope`。
 - `WWW-Authenticate` 指向 `https://pi.6260381.xyz/.well-known/oauth-protected-resource`；该元数据端点公开只读。
-- 服务凭据验签必须配置 `CLOUD_AGENT_APP_ID` 与 `CLOUD_AGENT_MCP_JWKS_URL`；缺一即 fail closed。
+- 服务凭据验签绑定 `CLOUD_AGENT_APP_ID`（未显式配置时回退到 AGT-108 身份文件的 appId）与 Cloud Auth JWKS；JWKS URL 默认 `https://cloud-auth.tomzlab.cn/.well-known/jwks.json`，可用 `CLOUD_AGENT_MCP_JWKS_URL` 覆盖。缺 appId 或 JWKS 拉取/验签失败一律 fail closed。
 
 ## 5. 配置
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `CLOUD_AGENT_PUBLIC_ORIGIN` | `https://pi.6260381.xyz` | 必须是精确 HTTPS origin；用于 resource 与元数据 URL |
-| `CLOUD_AGENT_APP_ID` | 空 | 本实例 APP_ID；来自 AGT-108 身份文件，配置前服务凭据一律拒绝 |
-| `CLOUD_AGENT_MCP_JWKS_URL` | 空 | Cloud Auth JWKS；只含公钥 |
+| `CLOUD_AGENT_APP_ID` | 空（回退 AGT-108 身份文件 appId） | 本实例 APP_ID；显式配置优先 |
+| `CLOUD_AGENT_MCP_JWKS_URL` | `https://cloud-auth.tomzlab.cn/.well-known/jwks.json` | Cloud Auth JWKS；只含公钥，可覆盖为其他环境 |
 | `CLOUD_AGENT_MCP_ISSUER` | `mira:cloud-auth` | 可信 issuer |
 | `CLOUD_AGENT_AUTH_ORIGIN` | `http://127.0.0.1:8788` | 本机 Cloud Auth，用于 Session 校验 |
 | `CLOUD_AGENT_MCP_TOOL_TIMEOUT_MS` | `240000` | `ask` 等待终态上限 |
