@@ -2389,7 +2389,7 @@ a.button svg {
   flex: none;
   display: grid;
   place-items: center;
-  font: 19px Georgia;
+  font: 19px Georgia, serif;
   color: #82472b;
 }
 .account-name,
