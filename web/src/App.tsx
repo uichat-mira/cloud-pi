@@ -74,6 +74,8 @@ import {
   WEB_CLIP_DOWNLOAD_HREF,
   WEB_CLIP_FILE,
 } from "./lib/webclip";
+import { BrandLogo, Navigation, SidebarToggle } from "./components/Navigation";
+import { Welcome } from "./components/Welcome";
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
@@ -287,17 +289,6 @@ function turnMetaText(meta: AskEventMeta): string {
   return parts.join(" · ");
 }
 
-function greetingForNow(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return "早上好";
-  if (hour < 18) return "下午好";
-  return "晚上好";
-}
-
-function BrandLogo() {
-  return <img className="brand-logo" src="/brand/cloud-pi-zh.svg" alt="烤派" />;
-}
-
 const TOOL_START_LABELS: Record<string, string> = {
   research_web_search: "正在搜索…",
   research_read_page: "正在打开页面…",
@@ -479,6 +470,13 @@ function WebClipLinkRow() {
 export default function App() {
   const api = useMemo(() => createApiClient(), []);
 
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 860px)").matches);
+  const [creating, setCreating] = useState(false);
+  const modelDialog = useRef<HTMLDialogElement>(null);
+  const messageList = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+
   const [session, setSession] = useState<SessionState>("checking");
   const [subject, setSubject] = useState("");
   const [sessionHint, setSessionHint] = useState("");
@@ -615,6 +613,26 @@ export default function App() {
     };
   }, [modelMenuOpen]);
 
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 860px)");
+    const update = () => setMobile(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (modelManagerOpen && session === "ready") modelDialog.current?.showModal();
+  }, [modelManagerOpen, session]);
+
+  useEffect(() => {
+    followLatest.current = true;
+  }, [selectedId, view]);
+
+  useEffect(() => {
+    const list = messageList.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, [view, messages, activeTurn]);
+
   function activeView(turn: ActiveTurn, override?: Partial<ActiveTurnView>): ActiveTurnView {
     const snapshot = turn.assembler.snapshot();
     return {
@@ -661,6 +679,7 @@ export default function App() {
   }
 
   async function handleAuthLoss() {
+    setModelManagerOpen(false);
     setSession("anonymous");
     setSessionHint("登录状态已失效，请重新使用 Mira ID 登录。");
     stopActiveTurn();
@@ -1048,7 +1067,7 @@ export default function App() {
       if (!mountedRef.current) return;
       setImBindings(page);
       setImToken((current) => {
-        const bound = page.platforms.some((item) => item.status === "bound");
+        const bound = page.platforms.some((item) => item.platform === "feishu" && item.status === "bound");
         return bound ? null : current;
       });
     } catch (error) {
@@ -1672,6 +1691,8 @@ export default function App() {
   }
 
   async function createConversation() {
+    if (creating || sending) return;
+    setCreating(true);
     stopActiveTurn();
     releasePendingAttachments();
     clearAttachmentHistory();
@@ -1694,6 +1715,8 @@ export default function App() {
         return;
       }
       if (!isAbort(error)) setActionError(errorInfo(error));
+    } finally {
+      if (mountedRef.current) setCreating(false);
     }
   }
 
@@ -1718,6 +1741,7 @@ export default function App() {
       size: attachment.size,
       previewUrl: attachment.previewUrl,
     }));
+    followLatest.current = true;
     setSending(true);
     setActionError(null);
     setNotice(null);
@@ -2140,7 +2164,17 @@ export default function App() {
   function renderModelManager() {
     if (!modelManagerOpen) return null;
     return (
-              <section className="model-manager" aria-label="模型管理">
+              <dialog
+                ref={modelDialog}
+                className="model-manager"
+                aria-label="模型管理"
+                onClose={() => {
+                  setModelManagerOpen(false);
+                  setEditingModelId(null);
+                  setModelForm(emptyModelForm());
+                  resetModelDiscovery();
+                }}
+              >
                 <div className="model-manager-head">
                   <h3>模型管理</h3>
                   <div className="model-manager-head-actions">
@@ -2150,12 +2184,7 @@ export default function App() {
                     <button
                       type="button"
                       className="secondary small"
-                      onClick={() => {
-                        setModelManagerOpen(false);
-                        setEditingModelId(null);
-                        setModelForm(emptyModelForm());
-                        resetModelDiscovery();
-                      }}
+                      onClick={() => modelDialog.current?.close()}
                     >
                       关闭
                     </button>
@@ -2388,7 +2417,7 @@ export default function App() {
                     ) : null}
                   </div>
                 </form>
-              </section>
+              </dialog>
     );
   }
 
@@ -2450,48 +2479,109 @@ export default function App() {
     view === "chat" ? "chat" : view === "memory" ? "memory" : view === "schedules" ? "schedules" : "me";
   const showMobileRefresh = view === "chat" || view === "memory" || view === "im";
 
+  const recent = (
+    <>
+      <div className="sidebar-section-head">
+        <h2>最近对话</h2>
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => void loadFirstPage()}
+          disabled={listLoading}
+        >
+          {listLoading ? "正在刷新…" : "刷新"}
+        </button>
+      </div>
+
+      {listError ? <ErrorNotice info={listError} onRetry={() => void loadFirstPage()} /> : null}
+
+      {listLoading && conversations.length === 0 ? <p className="muted small">正在加载会话…</p> : null}
+      {!listLoading && conversations.length === 0 && !listError ? (
+        <p className="muted small">还没有会话。新建一个会话开始提问。</p>
+      ) : null}
+
+      <ul className="conversation-list recent-list">
+        {conversations.map((item) => (
+          <li key={item.conversationId}>
+            <button
+              type="button"
+              className={`conversation-item ${item.conversationId === selectedId ? "selected" : ""}`}
+              disabled={creating || sending}
+              onClick={() => {
+                setView("chat");
+                if (selectedId !== item.conversationId) void openConversation(item.conversationId);
+              }}
+            >
+              <span className="conversation-icon" aria-hidden="true">
+                <IconChat />
+              </span>
+              <span className="conversation-item-body">
+                <span className="conversation-title">{item.title || "未命名会话"}</span>
+                <span className="conversation-subtitle">
+                  {item.turnCount} 轮 · {relativeTime(item.updatedAt)}
+                </span>
+              </span>
+              <span className="conversation-item-aside" aria-hidden="true">
+                <IconChevronRight />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {nextCursor ? (
+        <button
+          type="button"
+          className="secondary small full"
+          onClick={() => void loadMoreConversations()}
+          disabled={listLoading}
+        >
+          {listLoading ? "正在加载…" : "加载更多会话"}
+        </button>
+      ) : null}
+    </>
+  );
+  const welcome = (
+    <Welcome
+      subject={subject}
+      draft={draft}
+      onDraft={setDraft}
+      busy={creating || sending}
+      modelName={selectedModelName}
+      onStart={startConversationFromHome}
+      onModels={openModelManager}
+    />
+  );
+
   return (
-    <div className="app-shell">
+    <div className="frame">
+      {!mobile && !collapsed && (
+        <Navigation
+          view={view}
+          subject={subject}
+          busy={creating || sending}
+          onCollapse={() => setCollapsed(true)}
+          onChat={() => {
+            if (view === "chat") goBackToList();
+            else setView("chat");
+          }}
+          onNew={() => {
+            setView("chat");
+            void createConversation();
+          }}
+          onMemory={openMemoryView}
+          onTasks={() => setView("schedules")}
+          onIm={openImView}
+          onAccount={openMeView}
+        >
+          {recent}
+        </Navigation>
+      )}
+      {renderModelManager()}
+      <div className="app-shell">
       <header className="app-header">
-        <div className="brand">
-          <h1><BrandLogo /></h1>
-          <span className="online-dot" role="img" aria-label="在线" />
-          <p className="muted small brand-account">账号：{subject || "已登录"}</p>
-        </div>
-        <div className="header-actions desktop-nav" aria-label="主导航">
-          <button
-            type="button"
-            className={`nav-pill${view === "chat" ? " is-active" : ""}`}
-            onClick={() => setView("chat")}
-          >
-            对话
-          </button>
-          <button
-            type="button"
-            className={`nav-pill${view === "memory" ? " is-active" : ""}`}
-            onClick={openMemoryView}
-          >
-            记忆
-          </button>
-          <button
-            type="button"
-            className={`nav-pill${view === "schedules" ? " is-active" : ""}`}
-            onClick={() => setView("schedules")}
-          >
-            定时任务
-          </button>
-          <button
-            type="button"
-            className={`nav-pill${view === "im" ? " is-active" : ""}`}
-            onClick={openImView}
-          >
-            IM 绑定
-          </button>
-          <WebClipButton />
-          <button type="button" className="secondary small" onClick={() => void logout()}>
-            退出登录
-          </button>
-        </div>
+        {mobile ? <BrandLogo /> : collapsed && <SidebarToggle expanded={false} onClick={() => setCollapsed(false)} />}
+        <span className="online-line"><span className="online-dot" aria-hidden="true" />云端在线</span>
         <div className="mobile-topbar-actions">
           {showMobileRefresh ? (
             <button type="button" className="icon-button" aria-label="刷新" title="刷新" onClick={refreshCurrentView}>
@@ -2514,7 +2604,7 @@ export default function App() {
                   </button>
                   <h2>IM 绑定</h2>
                   <p className="muted small">
-                    绑定后可从对应的 IM 私聊直接与云 Pi 对话，消息归属当前 Mira 账号。飞书、QQ 与微信(iLink) 都使用扫码绑定；飞书应用由扫码直接创建，QQ/微信二维码由独立 sidecar 生成。绑定码仅作为飞书扫码失败时的兜底。
+                    绑定后，可在飞书、QQ 或微信中私聊烤派。消息归属当前 Mira 账号。
                   </p>
                 </div>
                 <button
@@ -2688,7 +2778,6 @@ export default function App() {
                     </span>
                   </button>
                 </div>
-                {renderModelManager()}
               </div>
 
               <div className="me-group">
@@ -2714,116 +2803,13 @@ export default function App() {
           </div>
         ) : (
           <div className={`workspace${selectedId ? " has-selection" : ""}`}>
-            <aside className="sidebar" aria-label="会话列表">
-              <div className="mobile-home-hero">
-                <p className="greeting">{greetingForNow()}</p>
-                <h2 className="home-title">
-                  今天想让 <span className="brand-word">Mira</span> 做什么？
-                </h2>
-                <p className="online-line">
-                  <span className="online-dot" aria-hidden="true" /> 云端在线
-                </p>
-                <form
-                  className="home-composer"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void startConversationFromHome();
-                  }}
-                >
-                  <input
-                    value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
-                    placeholder="和 Mira 说点什么…"
-                    aria-label="和 Mira 说点什么"
-                    maxLength={32_768}
-                  />
-                  <button type="submit" className="home-send" aria-label="新建会话" title="新建会话">
-                    <IconArrowUp />
-                  </button>
-                </form>
-                <div className="quick-chips" aria-label="快捷开始">
-                  {["整理今天的消息", "设一个提醒", "回顾偏好"].map((label) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="quick-chip"
-                      onClick={() => void startConversationFromHome(label)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="sidebar-top">
-                <button type="button" className="primary" onClick={() => void createConversation()}>
-                  新建会话
-                </button>
-                <button
-                  type="button"
-                  className="secondary small"
-                  onClick={() => void loadFirstPage()}
-                  disabled={listLoading}
-                >
-                  刷新
-                </button>
-              </div>
-
-              <div className="sidebar-section-head">
-                <h2>最近对话</h2>
-                <button
-                  type="button"
-                  className="link-button"
-                  onClick={() => void loadFirstPage()}
-                  disabled={listLoading}
-                >
-                  {listLoading ? "正在刷新…" : "刷新"}
-                </button>
-              </div>
-
-              {listError ? <ErrorNotice info={listError} onRetry={() => void loadFirstPage()} /> : null}
-
-              {listLoading && conversations.length === 0 ? <p className="muted small">正在加载会话…</p> : null}
-              {!listLoading && conversations.length === 0 && !listError ? (
-                <p className="muted small">还没有会话。新建一个会话开始提问。</p>
-              ) : null}
-
-              <ul className="conversation-list recent-list">
-                {conversations.map((item) => (
-                  <li key={item.conversationId}>
-                    <button
-                      type="button"
-                      className={`conversation-item ${item.conversationId === selectedId ? "selected" : ""}`}
-                      onClick={() => void openConversation(item.conversationId)}
-                    >
-                      <span className="conversation-icon" aria-hidden="true">
-                        <IconChat />
-                      </span>
-                      <span className="conversation-item-body">
-                        <span className="conversation-title">{item.title || "未命名会话"}</span>
-                        <span className="conversation-subtitle">
-                          {item.turnCount} 轮 · {relativeTime(item.updatedAt)}
-                        </span>
-                      </span>
-                      <span className="conversation-item-aside" aria-hidden="true">
-                        <IconChevronRight />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-
-              {nextCursor ? (
-                <button
-                  type="button"
-                  className="secondary small full"
-                  onClick={() => void loadMoreConversations()}
-                  disabled={listLoading}
-                >
-                  {listLoading ? "正在加载…" : "加载更多会话"}
-                </button>
-              ) : null}
-            </aside>
+            {mobile && !selectedId && (
+              <aside className="sidebar" aria-label="会话列表">
+                {actionError && <ErrorNotice info={actionError} />}
+                {welcome}
+                {recent}
+              </aside>
+            )}
 
             <section className="chat" aria-label="对话">
               {notice ? (
@@ -2837,19 +2823,13 @@ export default function App() {
               {actionError ? <ErrorNotice info={actionError} /> : null}
               {modelsError ? <ErrorNotice info={modelsError} onRetry={() => void loadModels()} /> : null}
 
-              {renderModelManager()}
 
               {!conversation ? (
-                <div className="empty-chat">
-                  <img src="/brand/mark.svg" width="52" height="52" alt="" />
-                  <h2>开始一段多轮对话</h2>
-                  <p className="muted">
-                    从左侧选择历史会话，或新建一个会话。多轮上下文由服务端组装，浏览器不会提交历史。
-                  </p>
-                  <button type="button" className="primary" onClick={() => void createConversation()}>
-                    新建会话
-                  </button>
-                </div>
+                selectedId ? (
+                  messagesError ? (
+                    <ErrorNotice info={messagesError} onRetry={() => void openConversation(selectedId)} />
+                  ) : <p className="muted small">正在加载会话…</p>
+                ) : !mobile && welcome
               ) : (
                 <>
                   <div className="chat-header">
@@ -2946,7 +2926,14 @@ export default function App() {
                     </div>
                   ) : null}
 
-                  <div className="messages" aria-live="polite">
+                  <div
+                    className="messages"
+                    aria-live="polite"
+                    ref={messageList}
+                    onScroll={({ currentTarget: list }) => {
+                      followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+                    }}
+                  >
                     {messageCursor !== null ? (
                       <button
                         type="button"
@@ -3133,7 +3120,7 @@ export default function App() {
                     <textarea
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
-                      placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本或办公文档"
+                      placeholder="输入消息，Shift + Enter 换行"
                       rows={3}
                       maxLength={32_768}
                       onKeyDown={(event) => {
@@ -3311,6 +3298,7 @@ export default function App() {
               goBackToList();
             } else {
               setView("chat");
+              void loadFirstPage();
               setDeleteConfirmOpen(false);
             }
           }}
@@ -3357,6 +3345,7 @@ export default function App() {
           <span>我的</span>
         </button>
       </nav>
+      </div>
     </div>
   );
 }
