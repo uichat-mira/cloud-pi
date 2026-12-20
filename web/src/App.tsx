@@ -294,19 +294,8 @@ function greetingForNow(): string {
   return "晚上好";
 }
 
-function PiBadge({
-  size = "md",
-  online = false,
-}: {
-  size?: "sm" | "md" | "lg" | "xl";
-  online?: boolean;
-}) {
-  return (
-    <span className={`pi-badge pi-badge-${size}`} aria-hidden="true">
-      π
-      {online ? <span className="pi-online-dot" /> : null}
-    </span>
-  );
+function BrandLogo() {
+  return <img className="brand-logo" src="/brand/cloud-pi-zh.svg" alt="烤派" />;
 }
 
 const TOOL_START_LABELS: Record<string, string> = {
@@ -2411,8 +2400,7 @@ export default function App() {
         </div>
         <main className="auth-main">
           <div className="auth-card card">
-            <PiBadge size="xl" />
-            <h1>烤派 Mira Cloud Pi</h1>
+            <h1><BrandLogo /></h1>
             <p>正在检查登录状态…</p>
           </div>
         </main>
@@ -2428,8 +2416,7 @@ export default function App() {
         </div>
         <main className="auth-main">
           <div className="auth-card card">
-            <PiBadge size="xl" />
-            <h1>烤派 Mira Cloud Pi</h1>
+            <h1><BrandLogo /></h1>
             <p>{sessionHint || "需要 Mira ID 登录后才能使用云 Agent 对话。"}</p>
             <a className="primary button" href="/oauth/start">
               使用 Mira ID 登录
@@ -2448,8 +2435,7 @@ export default function App() {
         </div>
         <main className="auth-main">
           <div className="auth-card card">
-            <PiBadge size="xl" />
-            <h1>烤派 Mira Cloud Pi</h1>
+            <h1><BrandLogo /></h1>
             <p>暂时无法连接 Cloud Pi 服务。</p>
             <button type="button" className="secondary" onClick={() => void bootstrap()}>
               重新连接
@@ -2468,13 +2454,9 @@ export default function App() {
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <PiBadge size="md" online />
-          <div className="brand-copy">
-            <h1>
-              Mira <span className="brand-cloud">Cloud Pi</span>
-            </h1>
-            <p className="muted small brand-account">账号：{subject || "已登录"}</p>
-          </div>
+          <h1><BrandLogo /></h1>
+          <span className="online-dot" role="img" aria-label="在线" />
+          <p className="muted small brand-account">账号：{subject || "已登录"}</p>
         </div>
         <div className="header-actions desktop-nav" aria-label="主导航">
           <button
@@ -2658,9 +2640,8 @@ export default function App() {
           <div className="workspace me-workspace">
             <section className="me-page" aria-label="我的">
               <div className="account-card">
-                <PiBadge size="lg" online />
                 <div className="account-copy">
-                  <h2>Mira Cloud Pi</h2>
+                  <h2><img src="/brand/cloud-pi-en.svg" alt="Cloud Pi" /></h2>
                   <p>账号：{subject || "已登录"}</p>
                   <p className="account-status">
                     <span className="online-dot" aria-hidden="true" /> 在线
@@ -2728,7 +2709,7 @@ export default function App() {
                 </div>
               </div>
 
-              <p className="version-line">Mira Cloud Pi · Web</p>
+              <p className="version-line">烤派 · Web</p>
             </section>
           </div>
         ) : (
@@ -2860,7 +2841,7 @@ export default function App() {
 
               {!conversation ? (
                 <div className="empty-chat">
-                  <PiBadge size="lg" />
+                  <img src="/brand/mark.svg" width="52" height="52" alt="" />
                   <h2>开始一段多轮对话</h2>
                   <p className="muted">
                     从左侧选择历史会话，或新建一个会话。多轮上下文由服务端组装，浏览器不会提交历史。
@@ -2991,9 +2972,7 @@ export default function App() {
                       <article key={message.messageId} className={`message message-${message.role}`}>
                         {message.role === "assistant" ? (
                           <div className="message-role">
-                            <span className="assistant-avatar" aria-hidden="true">
-                              π
-                            </span>
+                            <img className="assistant-avatar" src="/brand/mark.svg" alt="" />
                             <span>Mira</span>
                             {message.status !== "done" ? (
                               <span className={`status status-${message.status}`}>
@@ -3049,9 +3028,7 @@ export default function App() {
                         </article>
                         <article className="message message-assistant">
                           <div className="message-role">
-                            <span className="assistant-avatar" aria-hidden="true">
-                              π
-                            </span>
+                            <img className="assistant-avatar" src="/brand/mark.svg" alt="" />
                             <span>Mira</span>
                             <span className={`status status-${activeTurn.phase}`}>
                               {phaseLabel(activeTurn.phase)}

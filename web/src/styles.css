@@ -277,9 +277,18 @@ a.button svg {
 
 .auth-card h1 {
   margin: 0;
-  font-size: 26px;
-  line-height: 1.25;
-  font-weight: 600;
+  max-width: 100%;
+}
+
+.brand-logo {
+  display: block;
+  width: 100px;
+  max-width: 100%;
+  height: auto;
+}
+
+.auth-card .brand-logo {
+  width: 164px;
 }
 
 .auth-card p {
@@ -336,36 +345,17 @@ a.button svg {
   min-width: 0;
 }
 
-.brand-copy {
-  min-width: 0;
-}
-
 .brand h1 {
   margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-serif);
-  font-size: 20px;
-  line-height: 1.2;
-  font-weight: 600;
-  white-space: nowrap;
+  flex: none;
 }
 
-.brand-cloud {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-2);
-  background: rgba(29, 26, 21, .05);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 2px 8px;
-  line-height: 1.4;
+.brand .online-dot {
+  flex: none;
 }
 
 .brand-account {
-  margin: 2px 0 0;
+  margin: 0;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
@@ -373,58 +363,6 @@ a.button svg {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 280px;
-}
-
-.pi-badge {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #d67a54, var(--brand) 56%, var(--brand-deep));
-  color: #fffaf3;
-  font-family: var(--font-serif);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1;
-  box-shadow: 0 6px 16px rgba(157, 67, 37, .22);
-}
-
-.pi-badge-sm {
-  width: 30px;
-  height: 30px;
-  font-size: 16px;
-}
-
-.pi-badge-lg {
-  width: 52px;
-  height: 52px;
-  font-size: 27px;
-}
-
-.pi-badge-xl {
-  width: 64px;
-  height: 64px;
-  font-size: 33px;
-  box-shadow: 0 10px 24px rgba(157, 67, 37, .26);
-}
-
-.pi-online-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: #3a9d70;
-  border: 2px solid var(--bg);
-}
-
-.account-card .pi-online-dot {
-  border-color: var(--surface);
 }
 
 .mobile-topbar-actions {
@@ -726,17 +664,7 @@ a.button svg {
 .assistant-avatar {
   width: 26px;
   height: 26px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex: none;
-  background: linear-gradient(135deg, #d67a54, var(--brand-deep));
-  color: #fffaf3;
-  font-family: var(--font-serif);
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1;
 }
 
 .message-content {
@@ -1930,9 +1858,12 @@ a.button svg {
 
 .account-card h2 {
   margin: 0;
-  font-size: 24px;
-  line-height: 1.25;
-  font-weight: 600;
+}
+
+.account-card h2 img {
+  display: block;
+  width: 166px;
+  max-width: 100%;
 }
 
 .account-card p {
@@ -2098,8 +2029,8 @@ a.button svg {
     -webkit-backdrop-filter: none;
   }
 
-  .brand h1 {
-    font-size: 18px;
+  .brand-logo {
+    width: 94px;
   }
 
   .brand-account {

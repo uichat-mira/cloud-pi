@@ -59,6 +59,7 @@ function assertStrictShape(manifest, expectedAppId) {
     "appId",
     "description",
     "homeUrl",
+    "iconUrl",
     "manifestRevision",
     "name",
     "oauth",
@@ -75,7 +76,8 @@ function assertStrictShape(manifest, expectedAppId) {
   assert.equal(manifest.name, "Mira Cloud Pi");
   assert.equal(manifest.description, "自托管的 Mira 云 Agent 运行时");
   assert.equal(manifest.homeUrl, `${ORIGIN}/`);
-  assert.equal(manifest.manifestRevision, 2);
+  assert.equal(manifest.iconUrl, `${ORIGIN}/brand/icon.png`);
+  assert.equal(manifest.manifestRevision, 3);
   assert.equal(manifest.oauth.clientId, "cloud-pi-6260381");
   assert.deepEqual(manifest.oauth.redirectUris, [`${ORIGIN}/oauth/callback`]);
   assert.equal(manifest.registrationVerification.endpoint, `${ORIGIN}${MIRA_REGISTRATION_VERIFY_PATH}`);

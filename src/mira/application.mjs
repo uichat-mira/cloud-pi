@@ -43,7 +43,7 @@ export const APPLICATION_FIXED = Object.freeze({
   projectId: "cloud-pi",
   name: "Mira Cloud Pi",
   description: "自托管的 Mira 云 Agent 运行时",
-  manifestRevision: 2,
+  manifestRevision: 3,
   oauthClientId: "cloud-pi-6260381",
   oauthCallbackPath: "/oauth/callback",
 });
@@ -234,6 +234,7 @@ export function buildApplicationManifest({
     name: APPLICATION_FIXED.name,
     description: APPLICATION_FIXED.description,
     homeUrl: `${origin}/`,
+    iconUrl: `${origin}/brand/icon.png`,
     manifestRevision: APPLICATION_FIXED.manifestRevision,
     oauth: Object.freeze({
       clientId: APPLICATION_FIXED.oauthClientId,
