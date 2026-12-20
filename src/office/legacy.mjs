@@ -35,13 +35,25 @@ function decodeWindows1252(buffer) {
 }
 
 function normalizeExtractedText(value) {
-  return String(value ?? "")
-    .replace(/\u0000/g, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u000b\u000c]/g, "\n")
-    .replace(/[^\S\n\t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const normalized = String(value ?? "")
+    .replaceAll("\u0000", "")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .replaceAll("\u000b", "\n")
+    .replaceAll("\u000c", "\n");
+  const lines = [];
+  let previousBlank = false;
+  for (const rawLine of normalized.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (line.length === 0) {
+      if (!previousBlank) lines.push("");
+      previousBlank = true;
+      continue;
+    }
+    lines.push(line);
+    previousBlank = false;
+  }
+  return lines.join("\n").trim();
 }
 
 function boundedText(value, { truncatedLabel } = {}) {
@@ -113,7 +125,7 @@ function decodePptTextAtom(buffer, start, end, type) {
 function appendPptTextLines(lines, text) {
   if (!text) return;
   for (const part of text.split(/\n+/)) {
-    const line = part.replace(/[ \t]+$/g, "").trimEnd();
+    const line = part.trimEnd();
     if (line.trim().length > 0) lines.push(line);
   }
 }
