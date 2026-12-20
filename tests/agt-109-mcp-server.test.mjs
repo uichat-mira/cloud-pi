@@ -19,6 +19,16 @@ import { createAutoRuntime, createFakeAskStore } from "./helpers/ask-fixture.mjs
 const SESSION = "Bearer mcs_v1.abcdefgh12345678";
 const ENV = Object.freeze({ CLOUD_AGENT_APP_ID: "app-test-instance" });
 const CONFIG = loadMcpConfig(ENV);
+const OFFICIAL_JWKS_URL = "https://cloud-auth.tomzlab.cn/.well-known/jwks.json";
+
+test("AGT-109 defaults service credential verification to the official Cloud Auth JWKS", () => {
+  assert.equal(CONFIG.jwksUrl, OFFICIAL_JWKS_URL);
+  const overridden = loadMcpConfig({
+    CLOUD_AGENT_APP_ID: "app-test-instance",
+    CLOUD_AGENT_MCP_JWKS_URL: "https://auth.example.test/jwks",
+  });
+  assert.equal(overridden.jwksUrl, "https://auth.example.test/jwks");
+});
 
 function mcpBody(method, params = {}, id = 1) {
   return {
@@ -44,6 +54,7 @@ async function startHarness(t, options = {}) {
     host: "127.0.0.1",
     port: 0,
     env: options.env ?? ENV,
+    ...(options.applicationIdentity ? { applicationIdentity: options.applicationIdentity } : {}),
     now: options.now,
     logger: { info() {}, warn() {} },
     shutdownTimeoutMs: 300,
@@ -366,6 +377,24 @@ test("AGT-109 the default verifier accepts a real EdDSA service credential over 
   });
   assert.equal(malformed.status, 401);
   assert.match(malformed.headers.get("www-authenticate"), /resource_metadata/);
+});
+
+test("AGT-109 falls back to the AGT-108 identity appId and official JWKS when env omits them", async (t) => {
+  const fixture = credentialFixture();
+  const harness = await startHarness(t, {
+    env: {},
+    applicationIdentity: { appId: "app-test-instance" },
+    now: () => 1_790_000_100_000,
+    mcpFetch: async (url) => {
+      assert.equal(url, OFFICIAL_JWKS_URL);
+      return new Response(JSON.stringify(fixture.jwks), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const accepted = await harness.mcp(mcpBody("server/discover"), { token: `Bearer ${fixture.token}` });
+  assert.equal(accepted.status, 200);
 });
 
 test("AGT-109 application service credentials bind issuer, audience, app, service, resource and scope", () => {

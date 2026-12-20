@@ -371,7 +371,7 @@ function authorizedPath(method, raw) {
     if (parts.length === 2 && method === "GET") {
       const params = u.searchParams;
       if ([...params.keys()].some((key) => key !== "limit")) return null;
-      if (params.has("limit") && !/^(?:[1-9]|[1-9][0-9]|200)$/.test(params.get("limit"))) return null;
+      if (params.has("limit") && !/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/.test(params.get("limit"))) return null;
       return "/v1/memory" + (params.has("limit") ? `?limit=${params.get("limit")}` : "");
     }
     if (parts.length === 3 && method === "DELETE" && !u.search && MEMORY_ID.test(parts[2])) {

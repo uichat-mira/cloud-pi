@@ -654,6 +654,19 @@ test("AGT-118 gateway exposes the login page and delegates browser/ticket API id
   assert.equal(forwarded.at(-1).headers.cookie, undefined);
   assert.equal(forwarded.at(-1).headers["x-cloud-account-id"], undefined);
 
+  // Memory list accepts the full documented 1..200 limit range through the gateway.
+  for (const limit of [1, 99, 100, 199, 200]) {
+    const memoryRead = await fetch(`${base}/v1/memory?limit=${limit}`, { headers: { cookie } });
+    assert.equal(memoryRead.status, 200, `memory limit ${limit}`);
+    assert.equal(forwarded.at(-1).path, `/v1/memory?limit=${limit}`);
+  }
+  const forwardedBeforeRejected = forwarded.length;
+  for (const limit of [0, 201, "abc"]) {
+    const rejected = await fetch(`${base}/v1/memory?limit=${limit}`, { headers: { cookie } });
+    assert.equal(rejected.status, 404, `memory limit ${limit}`);
+  }
+  assert.equal(forwarded.length, forwardedBeforeRejected);
+
   // Owner-only management remains bearer-gated.
   assert.equal((await fetch(`${base}/v1/status`)).status, 401);
 });

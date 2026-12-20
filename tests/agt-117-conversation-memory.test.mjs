@@ -39,6 +39,15 @@ const ENV = Object.freeze({
 });
 const CONFIG = loadConversationAuthConfig(ENV);
 
+test("AGT-117 conversation auth defaults to the official Cloud Auth JWKS", () => {
+  const defaults = loadConversationAuthConfig({
+    CLOUD_AGENT_APP_ID: APP_ID,
+    CLOUD_AGENT_PUBLIC_ORIGIN: "https://pi.6260381.xyz",
+  });
+  assert.equal(defaults.jwksUrl, "https://cloud-auth.tomzlab.cn/.well-known/jwks.json");
+  assert.equal(CONFIG.jwksUrl, "https://auth.example.test/jwks");
+});
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

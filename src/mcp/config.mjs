@@ -25,6 +25,9 @@ export const MCP_ENV = Object.freeze({
 export const MCP_DEFAULTS = Object.freeze({
   publicOrigin: "https://pi.6260381.xyz",
   issuer: "mira:cloud-auth",
+  // Official Mira Cloud Auth JWKS (public keys only). Servers deployed without
+  // an explicit override must still be able to verify instance tickets.
+  jwksUrl: "https://cloud-auth.tomzlab.cn/.well-known/jwks.json",
   authOrigin: "http://127.0.0.1:8788",
   toolTimeoutMs: 240_000,
   pageSize: 50,
@@ -104,7 +107,7 @@ export function loadMcpConfig(env = process.env) {
     resourceMetadataUrl: `${publicOrigin}${MCP_RESOURCE_METADATA_PATH}`,
     issuer: present(env[MCP_ENV.issuer]) || MCP_DEFAULTS.issuer,
     appId: present(env[MCP_ENV.appId]) || null,
-    jwksUrl: present(env[MCP_ENV.jwksUrl]) || null,
+    jwksUrl: present(env[MCP_ENV.jwksUrl]) || MCP_DEFAULTS.jwksUrl,
     authOrigin,
     toolTimeoutMs,
     pageSize,

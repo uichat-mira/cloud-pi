@@ -183,7 +183,12 @@ export function createManagementApi(options = {}) {
     typeof options.askRequireAccountHeader === "boolean"
       ? options.askRequireAccountHeader
       : options.askAccountId === undefined;
-  const mcpConfig = options.mcpConfig ?? loadMcpConfig(options.env ?? process.env);
+  const baseMcpConfig = options.mcpConfig ?? loadMcpConfig(options.env ?? process.env);
+  const identityAppId = options.applicationIdentity?.appId;
+  const mcpConfig =
+    !baseMcpConfig.appId && typeof identityAppId === "string" && identityAppId.length > 0
+      ? { ...baseMcpConfig, appId: identityAppId }
+      : baseMcpConfig;
   const mcp =
     options.mcp ??
     createMcpService({
