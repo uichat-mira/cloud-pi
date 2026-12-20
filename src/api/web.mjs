@@ -18,7 +18,7 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>烤派 Mira Cloud Pi</title>
+<title>烤派</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
@@ -47,8 +47,8 @@ const HTML = `<!doctype html>
 </head>
 <body>
 <main>
-  <h1>Mira Cloud Pi</h1>
-  <p class="sub">使用 Mira ID 登录云 Agent</p>
+  <h1>烤派</h1>
+  <p class="sub">由 Mira 支持的云端智能体</p>
 
   <p class="state" id="state-text">正在检查登录状态…</p>
   <p class="state muted" id="detail-text" hidden></p>
@@ -116,7 +116,7 @@ const HTML = `<!doctype html>
       return;
     }
     if (kind === "logged_out") {
-      els.text.textContent = "尚未登录 Mira Cloud Pi。";
+      els.text.textContent = "尚未登录烤派。";
       els.login.hidden = false;
       return;
     }
@@ -133,7 +133,7 @@ const HTML = `<!doctype html>
       return;
     }
     if (kind === "unavailable") {
-      els.text.textContent = "暂时无法连接 Cloud Pi 服务，请稍后重试。";
+      els.text.textContent = "暂时无法连接烤派服务，请稍后重试。";
       els.retry.hidden = false;
       return;
     }

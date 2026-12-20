@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Mira Cloud Pi web conversation client (Vite + React + TypeScript)",
+  "description": "Cloud Pi web conversation client (Vite + React + TypeScript)",
   "engines": {
     "node": ">=22.19.0"
   },

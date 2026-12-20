@@ -50,8 +50,8 @@ export const FEISHU_REGISTRATION_ADDONS = Object.freeze({
 });
 
 export const FEISHU_REGISTRATION_PRESET = Object.freeze({
-  name: "Mira Cloud Pi",
-  desc: "Mira Cloud Pi 助手（{user}）",
+  name: "烤派",
+  desc: "烤派助手（{user}）",
 });
 
 export class FeishuRegistrationError extends Error {

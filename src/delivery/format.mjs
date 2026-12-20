@@ -130,7 +130,7 @@ export function buildDeliveryMessage({
       ? `触发结束（${triggerStatus}）`
       : "状态未知";
   const lines = [
-    "[Cloud Pi · 定时研究]",
+    "[烤派 · 定时研究]",
     `状态：${statusText}`,
   ];
   if (schedule?.name) lines.push(`任务：${shortLine(schedule.name, 120)}`);
@@ -159,7 +159,7 @@ export function buildDeliveryMessage({
   if (kind !== DELIVERY_KIND.STATUS && typeof report === "string" && report.trim()) {
     text += `\n\n──────────\n${report.trim()}`;
   }
-  text += "\n\n— Mira Cloud Agent（自动投递）";
+  text += "\n\n— 烤派（自动投递）";
   const split = splitBounded(text, {
     runId,
     maxCharsPerSegment: limits.maxCharsPerSegment,

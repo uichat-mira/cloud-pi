@@ -37,7 +37,7 @@ export function buildConversationServiceDeclaration({ publicOrigin = "https://pi
   return Object.freeze({
     serviceId: CONVERSATION_SERVICE_ID,
     name: "对话服务",
-    description: "Mira Cloud Pi 多轮对话与跨会话长期记忆（手机 Pi 专属入口）",
+    description: "烤派 多轮对话与跨会话长期记忆（手机 Pi 专属入口）",
     type: "http",
     protocol: Object.freeze({
       name: "http",

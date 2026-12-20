@@ -41,8 +41,8 @@ export const APPLICATION_LIMITS = Object.freeze({
 export const APPLICATION_FIXED = Object.freeze({
   schemaVersion: "1",
   projectId: "cloud-pi",
-  name: "Mira Cloud Pi",
-  description: "自托管的 Mira 云 Agent 运行时",
+  name: "烤派",
+  description: "由 Mira 支持的云端智能体",
   manifestRevision: 3,
   oauthClientId: "cloud-pi-6260381",
   oauthCallbackPath: "/oauth/callback",
