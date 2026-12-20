@@ -195,6 +195,24 @@ ${itemXml}
 </channel></rss>`;
 }
 
+/** Build a Toutiao-like HTML result page (`.result-content` + ala-data JSON). */
+export function toutiaoHtmlResults(items) {
+  const blocks = items
+    .map((item) => {
+      const data = {
+        title: item.title,
+        url: item.url,
+        host: item.host ?? "",
+        display: { summary: { text: item.snippet ?? "" } },
+      };
+      if (item.h5_url !== undefined) data.h5_url = item.h5_url;
+      if (item.extra && typeof item.extra === "object") Object.assign(data, item.extra);
+      return `<div class="result-content"><script data-for="ala-data">window.T = {"data":${JSON.stringify(data)}};</script><div class="result-title">${item.title}</div></div>`;
+    })
+    .join("\n");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>头条搜索</title></head><body>${blocks}</body></html>`;
+}
+
 /** Build a Bing-like HTML result page. */
 export function bingHtmlResults(items) {
   const blocks = items

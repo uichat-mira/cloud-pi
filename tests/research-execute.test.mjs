@@ -765,8 +765,9 @@ test("CLI --read is offline and reports run id, status and artifact paths", asyn
   );
 });
 
-test("CLI accepts the hackernews search provider and rejects unknown ones", () => {
+test("CLI accepts the hackernews/toutiao search providers and rejects unknown ones", () => {
   assert.equal(parseArgs(["--topic", "x", "--search-provider", "hackernews"]).searchProvider, "hackernews");
+  assert.equal(parseArgs(["--topic", "x", "--search-provider", "toutiao"]).searchProvider, "toutiao");
   assert.throws(() => parseArgs(["--topic", "x", "--search-provider", "nope"]), /--search-provider expects one of/);
 });
 

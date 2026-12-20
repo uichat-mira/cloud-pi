@@ -69,12 +69,26 @@ Verified by live probes on 2026-11-02 (host proxy `127.0.0.1:1080`):
 **Selected providers.** `auto` runs **Hacker News (Algolia)** and **Bing RSS**,
 merges and de-duplicates the result sets, then falls back to Bing HTML and to an
 operator-provided **SearXNG** instance (`RESEARCH_SEARXNG_URL`) when needed.
+For queries containing CJK characters it also runs **Toutiao web search** in the
+primary batch and keeps its results ahead of unrelated/generic Bing or HN hits
+so noisy fallback results cannot crowd out the relevant source. Non-CJK queries
+keep the existing Hacker News + Bing behavior.
+
+Live probe (2026-12-20): `https://so.toutiao.com/search?keyword=番禺天主教教会地点在哪里？`
+with a mobile browser UA and `Accept-Language: zh-CN` returned 10 `.result-content`
+blocks; the first carried 「大石天主堂 地址：广州市番禺区岗东路28号」. Result blocks
+embed `ala-data` JSON (`url`, `title`, `display.summary.text`, `host`); the
+`h5_url` query parameter is decoded to the direct HTTP(S) URL and `sslocal://`
+app links are filtered. Toutiao pages are ~1.8 MB and remain under the existing
+2 MiB `MAX_BODY_BYTES` cap; larger responses degrade with the existing `too_large`
+error.
 
 | Provider | Why | Date trust |
 | --- | --- | --- |
 | `hackernews` | public Algolia API, keyless, real ISO `created_at`, direct publisher URLs, real engineering signal for "最近 48 小时" | **verified** (`dateSource: "provider"`, HN submission time) |
 | `bing-rss` | general web, direct publisher URLs, `pubDate` present | **unverified hint** (`dateConfidence: "unverified"`) |
 | `bing-html` | same engine without RSS; parsed `li.b_algo`, `ck/a` links decoded | mostly absent |
+| `toutiao` | keyless Chinese web search HTML (`.result-content` + `ala-data` JSON), decoded `h5_url` direct links; used by `auto` for CJK queries | none reported |
 | `searxng` | operator-run metasearch JSON, native `time_range` | provider |
 
 **Date honesty is mandatory.** Live probing showed Bing RSS `pubDate` on
@@ -188,8 +202,9 @@ network + real runtime) and tests use fixtures.
 | Variable | Meaning |
 | --- | --- |
 | `RESEARCH_RUNS_DIR` | artifact root (default `.work/research-runs`) |
-| `RESEARCH_SEARCH_PROVIDER` | `auto` (default), `hackernews`, `bing-rss`, `bing-html`, `searxng` |
+| `RESEARCH_SEARCH_PROVIDER` | `auto` (default), `hackernews`, `bing-rss`, `bing-html`, `toutiao`, `searxng` |
 | `RESEARCH_SEARXNG_URL` | base URL of an operator-provided SearXNG instance |
+| `RESEARCH_TOUTIAO_URL` | override the Toutiao search endpoint (default `https://so.toutiao.com/search`) |
 | `RESEARCH_HTTPS_PROXY` | HTTP(S) proxy for tool traffic (falls back to `HTTPS_PROXY`) |
 | `RESEARCH_AGENT_RUNTIME_MODULE` | AGT-027 runtime module path; after AGT-027 lands on `dev`, `src/index.mjs` is used automatically |
 
