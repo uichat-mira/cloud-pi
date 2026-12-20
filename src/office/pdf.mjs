@@ -154,15 +154,8 @@ function groupPdfTextItems(items) {
   return lines;
 }
 
-/** Extract per-page text, best-effort table columns and AcroForm fields. */
-export async function extractPdf(data) {
-  if (!Buffer.isBuffer(data) || data.length < 5 || data.subarray(0, 5).toString("latin1") !== "%PDF-") {
-    throw new OfficeError(OFFICE_ERROR.INVALID_FILE, "file does not contain a PDF header");
-  }
-  const libDoc = await loadPdfLibDocument(data);
-  const formFields = readFormFields(libDoc);
+async function loadPdfjsDocument(data) {
   let pdfjs;
-  let pdfjsDocument = null;
   try {
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const loadingTask = pdfjs.getDocument({
@@ -172,7 +165,7 @@ export async function extractPdf(data) {
       isEvalSupported: false,
       verbosity: 0,
     });
-    pdfjsDocument = await loadingTask.promise;
+    return { pdfjs, document: await loadingTask.promise };
   } catch (error) {
     const name = String(error?.name ?? "");
     const message = String(error?.message ?? "");
@@ -181,10 +174,24 @@ export async function extractPdf(data) {
     }
     throw new OfficeError(OFFICE_ERROR.CORRUPT, "PDF document is corrupt or could not be parsed");
   }
+}
+
+/**
+ * Extract per-page text plus whether each page has a usable text layer.
+ * OCR rendering uses the page flags; `extractPdf` keeps the text-only result.
+ */
+export async function analyzePdf(data) {
+  if (!Buffer.isBuffer(data) || data.length < 5 || data.subarray(0, 5).toString("latin1") !== "%PDF-") {
+    throw new OfficeError(OFFICE_ERROR.INVALID_FILE, "file does not contain a PDF header");
+  }
+  const libDoc = await loadPdfLibDocument(data);
+  const formFields = readFormFields(libDoc);
+  const { document: pdfjsDocument } = await loadPdfjsDocument(data);
 
   try {
     const builder = new TextBuilder();
     const pageCount = pdfjsDocument.numPages;
+    const pages = [];
     let anyText = false;
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
       if (pageNumber > OFFICE_LIMITS.maxPdfPages) {
@@ -195,6 +202,9 @@ export async function extractPdf(data) {
       const page = await pdfjsDocument.getPage(pageNumber);
       const textContent = await page.getTextContent();
       const lines = groupPdfTextItems(textContent.items ?? []);
+      const textCharCount = lines.join("").replace(/\s+/g, "").length;
+      const hasText = textCharCount >= OFFICE_LIMITS.pdfTextLayerMinChars;
+      pages.push({ pageNumber, hasText, textCharCount });
       builder.line(`## Page ${pageNumber} / 第 ${pageNumber} 页`);
       if (lines.length === 0) {
         builder.line("[no text detected on this page / 此页未检测到文字]");
@@ -205,7 +215,7 @@ export async function extractPdf(data) {
     }
     if (!anyText) {
       builder.line(
-        "[未检测到文字层：该 PDF 没有可提取的文字（未执行 OCR）。 / No text layer detected; no text was extracted (OCR is not supported).]",
+        "[未检测到文字层：该 PDF 没有可提取的文字层。扫描版 PDF 的视觉 OCR 仅在消息中直接上传/引用该 PDF 且所选模型支持视觉能力时可用；office_read_document 工具只返回文本，不包含页面图片。 / No text layer detected; no text was extracted by the text parser. Visual OCR runs when this PDF is attached to a message with a vision-capable model.]",
       );
     }
     if (formFields.length > 0) {
@@ -215,7 +225,13 @@ export async function extractPdf(data) {
         builder.line(`- ${field.name} (${field.type}): ${field.value !== "" ? field.value : "(empty)"}`);
       }
     }
-    return builder.toString();
+    return {
+      text: builder.toString(),
+      pageCount,
+      pages,
+      formFields,
+      truncated: pageCount > pages.length,
+    };
   } catch (error) {
     throw mapOfficeError(error, { code: OFFICE_ERROR.CORRUPT, message: "PDF document text extraction failed" });
   } finally {
@@ -225,6 +241,203 @@ export async function extractPdf(data) {
       // Best-effort cleanup; the extraction result is already decided.
     }
   }
+}
+
+/** Extract per-page text, best-effort table columns and AcroForm fields. */
+export async function extractPdf(data) {
+  return (await analyzePdf(data)).text;
+}
+
+let canvasModulePromise = null;
+
+async function loadCanvasModule() {
+  if (!canvasModulePromise) {
+    canvasModulePromise = import("@napi-rs/canvas");
+  }
+  return await canvasModulePromise;
+}
+
+/**
+ * PDF.js draws glyph outlines through global `Path2D`/`DOMMatrix`/`ImageData`.
+ * Node 24 ships globals that are not compatible with `@napi-rs/canvas`; point
+ * them at the canvas implementation before rendering.
+ */
+function ensurePdfCanvasGlobals(canvasModule) {
+  if (canvasModule.Path2D) globalThis.Path2D = canvasModule.Path2D;
+  if (canvasModule.DOMMatrix) globalThis.DOMMatrix = canvasModule.DOMMatrix;
+  if (canvasModule.ImageData) globalThis.ImageData = canvasModule.ImageData;
+}
+
+function readableRenderFailure(error) {
+  if (error instanceof OfficeError) return error.message;
+  const name = String(error?.name ?? "");
+  const message = String(error?.message ?? "");
+  if (name === "PasswordException" || /password|encrypt/i.test(message)) {
+    return "PDF document is encrypted or password-protected";
+  }
+  if (/timeout|timed out/i.test(name) || /timeout|timed out/i.test(message)) {
+    return "PDF page rendering timed out";
+  }
+  if (/memory|allocation/i.test(message)) {
+    return "PDF page rendering ran out of memory";
+  }
+  if (/byte limit/i.test(message)) {
+    return "rendered PDF page exceeds the single-image byte limit";
+  }
+  if (/pixel limit|dimensions/i.test(message)) {
+    return "rendered PDF page exceeds the pixel/dimension limit";
+  }
+  if (/cancel/i.test(name) || /cancel/i.test(message)) {
+    return "PDF page rendering was cancelled";
+  }
+  return "PDF page rendering failed";
+}
+
+async function renderOnePdfPageWithTimeout(page, viewport, canvasModule, timeoutMs) {
+  const width = Math.max(1, Math.ceil(viewport.width));
+  const height = Math.max(1, Math.ceil(viewport.height));
+  const canvas = canvasModule.createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const renderTask = page.render({ canvasContext: context, viewport, background: "#ffffff" });
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try {
+        renderTask.cancel();
+      } catch {
+        // The task may already have settled.
+      }
+      reject(Object.assign(new Error("PDF page rendering timed out"), { name: "TimeoutError" }));
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  try {
+    await Promise.race([renderTask.promise, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return canvas;
+}
+
+/**
+ * Rasterize selected PDF pages to bounded PNG/JPEG image blocks. Each page is
+ * capped by dimensions/pixels and encoded bytes, and the returned set is
+ * capped by page count and total bytes. Individual page failures are reported
+ * instead of aborting the readable text layer.
+ */
+export async function renderPdfOcrPages(pageData, pageNumbers, options = {}) {
+  if (!Buffer.isBuffer(pageData) || pageData.length < 5 || pageData.subarray(0, 5).toString("latin1") !== "%PDF-") {
+    throw new OfficeError(OFFICE_ERROR.INVALID_FILE, "file does not contain a PDF header");
+  }
+  const maxPages = Number.isInteger(options.maxPages) && options.maxPages > 0
+    ? options.maxPages
+    : OFFICE_LIMITS.maxPdfOcrPagesPerPdf;
+  const maxImageBytes = Number.isFinite(options.maxImageBytes)
+    ? options.maxImageBytes
+    : OFFICE_LIMITS.maxPdfOcrImageBytes;
+  const maxTotalBytes = Number.isFinite(options.maxTotalBytes)
+    ? options.maxTotalBytes
+    : OFFICE_LIMITS.maxPdfOcrImageTotalBytes;
+  const maxDimension = Number.isFinite(options.maxDimension)
+    ? options.maxDimension
+    : OFFICE_LIMITS.maxPdfOcrPageDimension;
+  const maxPixels = Number.isFinite(options.maxPixels)
+    ? options.maxPixels
+    : OFFICE_LIMITS.maxPdfOcrPagePixels;
+  const timeoutMs = Number.isFinite(options.timeoutMs)
+    ? options.timeoutMs
+    : OFFICE_LIMITS.pdfOcrRenderTimeoutMs;
+  const scaleLimit = Number.isFinite(options.scale) && options.scale > 0 ? Math.min(3, options.scale) : 2;
+
+  const requested = Array.isArray(pageNumbers)
+    ? [...new Set(pageNumbers.filter((value) => Number.isInteger(value) && value > 0))]
+    : [];
+  const selected = requested.slice(0, maxPages);
+  const images = [];
+  const failures = [];
+  if (selected.length === 0) return { images, failures };
+
+  let canvasModule;
+  try {
+    canvasModule = await loadCanvasModule();
+  } catch {
+    throw new OfficeError(
+      OFFICE_ERROR.PARSE_ERROR,
+      "PDF page rendering is unavailable because the image canvas dependency could not be loaded",
+    );
+  }
+  const { document: pdfjsDocument } = await loadPdfjsDocument(pageData);
+  ensurePdfCanvasGlobals(canvasModule);
+
+  let totalBytes = 0;
+  try {
+    for (let index = 0; index < selected.length; index += 1) {
+      const pageNumber = selected[index];
+      if (totalBytes >= maxTotalBytes) {
+        failures.push({ pageNumber, reason: "OCR image total byte limit exceeded" });
+        continue;
+      }
+      let canvas = null;
+      try {
+        const page = await pdfjsDocument.getPage(pageNumber);
+        const base = page.getViewport({ scale: 1 });
+        if (!Number.isFinite(base.width) || !Number.isFinite(base.height) || base.width <= 0 || base.height <= 0) {
+          throw new Error("invalid PDF page dimensions");
+        }
+        const byDimension = maxDimension / Math.max(base.width, base.height);
+        const byPixels = Math.sqrt(maxPixels / (base.width * base.height));
+        const scale = Math.max(0.05, Math.min(scaleLimit, byDimension * 0.98, byPixels * 0.98));
+        const viewport = page.getViewport({ scale });
+        const width = Math.max(1, Math.ceil(viewport.width));
+        const height = Math.max(1, Math.ceil(viewport.height));
+        if (width > maxDimension || height > maxDimension || width * height > maxPixels) {
+          throw new Error("PDF page rendering exceeds pixel limit");
+        }
+        canvas = await renderOnePdfPageWithTimeout(page, viewport, canvasModule, timeoutMs);
+        let mimeType = "image/png";
+        let bytes = Buffer.from(canvas.toBuffer("image/png"));
+        if (bytes.length > maxImageBytes) {
+          mimeType = "image/jpeg";
+          bytes = Buffer.from(canvas.toBuffer("image/jpeg", 85));
+        }
+        if (bytes.length > maxImageBytes) {
+          throw new Error("PDF page image exceeds byte limit");
+        }
+        if (totalBytes + bytes.length > maxTotalBytes) {
+          failures.push({ pageNumber, reason: "OCR image total byte limit exceeded" });
+          continue;
+        }
+        totalBytes += bytes.length;
+        images.push({
+          pageNumber,
+          width,
+          height,
+          bytes: bytes.length,
+          image: { type: "image", data: bytes.toString("base64"), mimeType },
+        });
+      } catch (error) {
+        failures.push({ pageNumber, reason: readableRenderFailure(error) });
+      } finally {
+        if (canvas) {
+          try {
+            canvas.width = 0;
+            canvas.height = 0;
+          } catch {
+            // Best-effort release.
+          }
+        }
+      }
+    }
+  } finally {
+    try {
+      await pdfjsDocument?.destroy();
+    } catch {
+      // Best-effort cleanup; rendered images are already captured.
+    }
+  }
+  return { images, failures };
 }
 
 function contentWidthOf(doc) {

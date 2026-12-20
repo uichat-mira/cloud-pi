@@ -16,8 +16,10 @@
 | 格式 | 上传/读取 | 生成 | 修改/操作 |
 | --- | --- | --- | --- |
 | DOCX (`.docx`) | 正文、标题/列表基本结构、表格单元格、批注（作者与内容）、修订（`w:ins` 插入 / `w:del` 删除分开标注） | 标题、段落、列表、基础字体/颜色/粗斜体、表格、批注、修订 | 追加段落、替换正文文字、修改表格单元格、添加批注；原文件不变，另存新附件 |
-| PDF (`.pdf`) | 按页提取文字（尽力按坐标还原表格列）、AcroForm 字段名/类型/当前值；无文字层时明确说明未提取文字，不做 OCR | 多页文本与表格，内嵌 Noto Sans Hans 中文字体 | 合并、按页范围拆分、填写 AcroForm 文本/复选框/下拉/单选/列表字段（可 flatten）；原文件不变 |
+| PDF (`.pdf`) | 按页提取文字（尽力按坐标还原表格列）、AcroForm 字段名/类型/当前值；无文字层页面在 AGT-153 中由支持视觉的模型做页面图片 OCR，本地文本提取本身不做 OCR | 多页文本与表格，内嵌 Noto Sans Hans 中文字体 | 合并、按页范围拆分、填写 AcroForm 文本/复选框/下拉/单选/列表字段（可 flatten）；原文件不变 |
 | XLSX/XLSM (`.xlsx`/`.xlsm`) | 多工作表名、单元格坐标、值、公式文本（如 `=SUM(A1:A3)`）、日期值 | 多工作表、值、公式、数字/日期格式、基础样式、列宽 | XLSX 修改单元格值与公式；原文件不变，另存新附件。XLSM 仅按普通 OOXML 读取数据/公式，不执行宏，暂不支持编辑另存 |
+| DOC (`.doc`) | AGT-153：旧 OLE Word 文档尽力提取正文/表格单元格文本，只读（见 `agt-153-office-ocr-legacy.md`） | 不支持 | 不支持 |
+| PPT (`.ppt`) | AGT-153：旧 OLE PowerPoint 文档尽力按页提取文本记录，只读（见 `agt-153-office-ocr-legacy.md`） | 不支持 | 不支持 |
 | XLS (`.xls`) | 旧 BIFF8 工作簿可读取工作表名、坐标、值与公式（SheetJS） | 不支持 | 不支持 |
 | PPTX (`.pptx`) | 按 `presentation.xml` 幻灯片顺序提取每页文字、表格文字、演讲者备注 | 多页、标题/正文/项目符号/表格/备注、基础主题色与字体字号 | 替换指定页或全部页中的文字；原文件不变，另存新附件 |
 | CSV | 沿用既有文本附件路径（`text/csv`） | — | — |
@@ -32,8 +34,10 @@
 
 | 扩展名 | MIME |
 | --- | --- |
+| `.doc` | `application/msword`（AGT-153，见 `agt-153-office-ocr-legacy.md`） |
 | `.docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
 | `.pdf` | `application/pdf` |
+| `.ppt` | `application/vnd.ms-powerpoint`（AGT-153） |
 | `.pptx` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` |
 | `.xlsx` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` |
 | `.xlsm` | `application/vnd.ms-excel.sheet.macroEnabled.12`（兼容旧写法别名 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.macroEnabled.12`，存储为前者） |
@@ -41,8 +45,8 @@
 
 服务端为准，依次校验：
 
-1. 声明的 MIME 与文件名扩展名必须互相匹配；不匹配、未知类型或旧 `.doc` 等返回 `415 unsupported_media_type`；
-2. 实际字节结构必须符合声明格式：PDF 需 `%PDF-` 文件头、`startxref` 与 `%%EOF` 且能被解析；OOXML（DOCX/PPTX/XLSX/XLSM）必须是 ZIP 且包含对应主 XML 部件；XLS 必须是 OLE 复合文档；
+1. 声明的 MIME 与文件名扩展名必须互相匹配；不匹配或未知类型（如 `.odt`）返回 `415 unsupported_media_type`；
+2. 实际字节结构必须符合声明格式：PDF 需 `%PDF-` 文件头、`startxref` 与 `%%EOF` 且能被解析；OOXML（DOCX/PPTX/XLSX/XLSM）必须是 ZIP 且包含对应主 XML 部件；XLS 必须是 OLE 复合文档；`.doc`/`.ppt` 必须是 OLE 且包含 `WordDocument` + `0Table`/`1Table`（或 `PowerPoint Document`）必需流且未加密（AGT-153）；
 3. 损坏、截断、加密/密码保护文件返回 `422 unprocessable_entity` 与可读原因，不落盘、不产生半条消息；单文件超 8MB 返回 `413`；
 4. 服务端持久化原始字节，并在 `meta.json` 记录 `kind: "office"` 与来源 `origin`（`upload` / `generated`）。
 
@@ -132,7 +136,7 @@ GET /v1/conversations/:conversationId/attachments/:attachmentId/content
 
 ## 7. 已知限制（如实声明）
 
-- **不做 OCR**：扫描版 PDF 或图片文字不提取；无文字层时明确提示。
+- **本地不做 OCR 引擎**：AGT-153 对无文字层 PDF 页面使用所选多模态模型的视觉能力（页面栅格化为图片，受页数/像素/字节上限约束）；模型不支持视觉时明确提示，不使用 tesseract/PaddleOCR 等本地 OCR。详见 `agt-153-office-ocr-legacy.md`。
 - **不执行宏**：`.xlsm` 只读取数据与公式，不执行 VBA；编辑 `.xlsm` 暂不支持。
 - **不生成 Excel 图表**：所选 ExcelJS 无法生成图表，`office_create_xlsx` 不提供图表
   参数，不伪称支持；公式重算由打开文件的 Excel/WPS 完成，服务端只保留公式文本与
@@ -143,7 +147,7 @@ GET /v1/conversations/:conversationId/attachments/:attachmentId/content
   Noto Sans Hans 字体子集。
 - **PDF 表单**：支持常见 AcroForm 文本/复选框/下拉/单选/列表字段；XFA、自定义脚本、
   签名字段不处理。含非 WinAnsi 字符的文本字段会尝试嵌入内置中文字体以生成外观流。
-- **旧格式**：不处理 `.doc`/`.ppt`，仅支持 `.xls` 读取。
+- **旧格式**：`.xls` 读取见上；AGT-153 新增 `.doc`/`.ppt` 只读尽力文本提取（不还原版式、图片、图表、动画或完整表格）。见 `agt-153-office-ocr-legacy.md`。
 - **安全边界**：每次解析/生成仍受 8MB 上传与工具限额约束；复杂或恶意超大压缩内容
   由内部行/列/页/字符上限截断保护，不保证任意合法大文档完整提取。
 - 线上真实文件（真实 Word 批注/修订、真实扫描 PDF、真实 Excel 图表/宏、真实 PPT
@@ -154,7 +158,7 @@ GET /v1/conversations/:conversationId/attachments/:attachmentId/content
 ```bash
 npm ci --no-audit --no-fund
 npm test
-node --test tests/agt-151-office.test.mjs
+node --test tests/agt-151-office.test.mjs tests/agt-153-office.test.mjs
 cd web && npm ci && npm run build
 ```
 

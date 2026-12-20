@@ -20,8 +20,17 @@ export {
   officeFormatFromMime,
   validateOfficeDocument,
 } from "./formats.mjs";
+export { extractDoc, extractPpt, parsePptStream } from "./legacy.mjs";
 export { extractDocx, createDocxBuffer, editDocxBuffer } from "./docx.mjs";
-export { extractPdf, createPdfBuffer, mergePdfBuffers, splitPdfBuffer, fillPdfFormBuffer } from "./pdf.mjs";
+export {
+  analyzePdf,
+  extractPdf,
+  createPdfBuffer,
+  mergePdfBuffers,
+  splitPdfBuffer,
+  fillPdfFormBuffer,
+  renderPdfOcrPages,
+} from "./pdf.mjs";
 export { extractPptx, createPptxBuffer, editPptxBuffer } from "./pptx.mjs";
 export { extractSpreadsheet, createXlsxBuffer, editXlsxBuffer } from "./spreadsheet.mjs";
 export { extractOfficeDocument } from "./extract.mjs";

@@ -20,9 +20,11 @@ const TEXT_TYPES = new Set([
   "application/json",
 ]);
 const OFFICE_TYPES: Record<string, string> = {
+  "application/msword": "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/pdf": "application/pdf",
+  "application/vnd.ms-powerpoint": "application/vnd.ms-powerpoint",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation":
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
@@ -44,8 +46,10 @@ const EXTENSION_TYPES: Record<string, string> = {
   markdown: "text/markdown",
   csv: "text/csv",
   json: "application/json",
+  doc: "application/msword",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pdf: "application/pdf",
+  ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
@@ -97,11 +101,12 @@ export function classifyAttachment(file: AttachmentFileInfo): ClassifiedAttachme
 export function attachmentAccept(supportsVision: boolean): string {
   const text = "text/plain,text/markdown,text/csv,application/json,.md,.markdown,.txt,.csv,.json";
   const office =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf," +
+    "application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document," +
+    "application/pdf,application/vnd.ms-powerpoint," +
     "application/vnd.openxmlformats-officedocument.presentationml.presentation," +
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet," +
     "application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel," +
-    ".docx,.pdf,.pptx,.xlsx,.xlsm,.xls";
+    ".doc,.docx,.pdf,.ppt,.pptx,.xlsx,.xlsm,.xls";
   const base = `${text},${office}`;
   return supportsVision ? `image/png,image/jpeg,image/webp,${base}` : base;
 }
@@ -150,7 +155,7 @@ export function validateAttachment(
     return {
       ok: false,
       code: "unsupported_type",
-      reason: `${displayName(file)} 类型不受支持；仅支持 PNG/JPG/WebP 图片、文本类文件和 DOCX/PDF/PPTX/XLSX/XLSM/XLS 办公文档。`,
+      reason: `${displayName(file)} 类型不受支持；仅支持 PNG/JPG/WebP 图片、文本类文件和 DOC/DOCX/PDF/PPT/PPTX/XLSX/XLSM/XLS 办公文档。`,
       file: displayName(file),
     };
   }
