@@ -23,7 +23,7 @@ import { RuntimeUnavailableError, loadAgentRuntimePort } from "../src/research/p
 import { executeResearch, readResearchRun, RunValidationError } from "../src/research/index.mjs";
 import { RunStoreError, resolveRunsRoot } from "../src/research/run-store.mjs";
 
-const SEARCH_PROVIDERS = new Set(["auto", "hackernews", "bing-rss", "bing-html", "searxng"]);
+const SEARCH_PROVIDERS = new Set(["auto", "hackernews", "bing-rss", "bing-html", "toutiao", "searxng"]);
 
 const USAGE = `Cloud-Pi research CLI (AGT-028)
 
@@ -35,7 +35,7 @@ Live run:
     --max-pages <n>            page-read budget (contract max 20)
     --max-runtime-ms <n>       global deadline (contract max 900000)
     --runs-dir <dir>           artifact root (default: $${ENV.RUNS_DIR} or .work/research-runs)
-    --search-provider <name>   auto | hackernews | bing-rss | bing-html | searxng
+    --search-provider <name>   auto | hackernews | bing-rss | bing-html | toutiao | searxng
     --runtime-module <spec>    AGT-027 runtime module (default: $${ENV.AGENT_RUNTIME_MODULE})
 
 Read a persisted run (offline):
