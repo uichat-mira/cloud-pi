@@ -929,8 +929,18 @@ test("AGT-151 generated files are registered on assistant messages and downloada
     "office tools must be exposed during a conversation turn",
   );
 
-  const history = await h.messages(conversationId);
-  const assistant = history.filter((message) => message.role === "assistant").at(-1);
+  // The run becomes terminal before its settle observer finishes persisting the
+  // assistant message, so wait for that write instead of reading too early.
+  let assistant;
+  const persistDeadline = Date.now() + 3_000;
+  do {
+    const history = await h.messages(conversationId);
+    assistant = history.filter((message) => message.role === "assistant").at(-1);
+    if (assistant?.content === "已生成交付文档" && Array.isArray(assistant.attachments) && assistant.attachments.length > 0) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } while (Date.now() < persistDeadline);
   assert.equal(assistant.content, "已生成交付文档");
   assert.equal(Array.isArray(assistant.attachments), true);
   assert.equal(assistant.attachments.length, 1);
