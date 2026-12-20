@@ -284,9 +284,9 @@ test("AGT-127 unsupported media types are refused with 415 and no stored file", 
   const h = await harness(t);
   const conversationId = await h.createConversation("text-only");
   const uploaded = await h.upload(conversationId, {
-    filename: "doc.pdf",
-    contentType: "application/pdf",
-    data: Buffer.from("%PDF-1.7", "utf8"),
+    filename: "archive.zip",
+    contentType: "application/zip",
+    data: Buffer.from("PK\u0003\u0004zip", "utf8"),
   });
   assert.equal(uploaded.status, 415, JSON.stringify(uploaded.body));
   assert.equal(uploaded.body.error.code, "unsupported_media_type");

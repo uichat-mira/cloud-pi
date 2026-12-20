@@ -26,6 +26,17 @@ import {
   renderTextAttachments,
 } from "../conversation/attachments.mjs";
 import {
+  OFFICE_ERROR,
+  OfficeError,
+  assertOfficeTypeConsistency,
+  extractOfficeDocument,
+  mimeTypeForFormat,
+  normalizeMimeType,
+  officeFormatForAttachment,
+  validateOfficeDocument,
+} from "../office/index.mjs";
+import { createOfficeTools } from "../office/tools.mjs";
+import {
   CONVERSATION_STATUS,
   ConversationStoreError,
   isValidConversationId,
@@ -141,6 +152,12 @@ const FILENAME_MIME = Object.freeze({
   markdown: "text/markdown",
   csv: "text/csv",
   json: "application/json",
+  docx: mimeTypeForFormat("docx"),
+  pdf: mimeTypeForFormat("pdf"),
+  pptx: mimeTypeForFormat("pptx"),
+  xlsx: mimeTypeForFormat("xlsx"),
+  xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
+  xls: mimeTypeForFormat("xls"),
 });
 
 function mimeFromFilename(filename) {
@@ -508,11 +525,36 @@ export function createConversationService({
     if (!isValidConversationId(conversationId)) throw notFound();
     const limit = parseLimit(query.limit, CONVERSATION_LIMITS.defaultMessageLimit, CONVERSATION_LIMITS.maxMessageLimit);
     const before = parseBefore(query.before);
+    let page;
     try {
-      return await conversationStore.readMessages(accountId, conversationId, { limit, before });
+      page = await conversationStore.readMessages(accountId, conversationId, { limit, before });
     } catch (error) {
       throw mapStoreError(error);
     }
+    if (!attachmentStore) return page;
+    const messages = [];
+    for (const message of page.messages) {
+      const ids = Array.isArray(message.attachmentIds) ? message.attachmentIds : [];
+      if (ids.length === 0) {
+        messages.push(message);
+        continue;
+      }
+      const attachments = [];
+      for (const attachmentId of ids) {
+        try {
+          const entry = await attachmentStore.readAttachment(accountId, conversationId, attachmentId);
+          if (!entry) continue;
+          attachments.push({
+            ...toAttachmentView(entry.record),
+            downloadUrl: `/v1/conversations/${conversationId}/attachments/${attachmentId}/content`,
+          });
+        } catch {
+          // A missing/corrupt generated attachment is skipped; history still loads.
+        }
+      }
+      messages.push({ ...message, attachments });
+    }
+    return { ...page, messages };
   }
 
   function validateAppendBody(
@@ -631,12 +673,17 @@ export function createConversationService({
       );
     }
 
-    const declared = file.contentType ?? mimeFromFilename(file.filename);
-    const classified = attachmentKindFor(declared);
+    const rawDeclared = normalizeMimeType(file.contentType);
+    const declared =
+      rawDeclared && rawDeclared !== "application/octet-stream"
+        ? rawDeclared
+        : mimeFromFilename(file.filename);
+    const classified = attachmentKindFor(declared, file.filename);
     if (!classified) {
       throw new ApiError(
         API_ERROR.UNSUPPORTED_MEDIA_TYPE,
-        "unsupported attachment type; allowed: image/png, image/jpeg, image/webp, text/plain, text/markdown, text/csv, application/json",
+        "unsupported attachment type; allowed: image/png, image/jpeg, image/webp, text/plain, text/markdown, " +
+          "text/csv, application/json, .docx, .pdf, .pptx, .xlsx, .xlsm, .xls",
       );
     }
     if (classified.kind === ATTACHMENT_KIND.TEXT && file.data.length > ATTACHMENT_LIMITS.maxTextFileBytes) {
@@ -644,6 +691,27 @@ export function createConversationService({
         API_ERROR.PAYLOAD_TOO_LARGE,
         `text attachment must not exceed ${ATTACHMENT_LIMITS.maxTextFileBytes} bytes`,
       );
+    }
+    if (classified.kind === ATTACHMENT_KIND.OFFICE) {
+      try {
+        assertOfficeTypeConsistency({
+          format: classified.format,
+          mimeType: declared,
+          filename: file.filename,
+        });
+        await validateOfficeDocument(classified.format, file.data);
+      } catch (error) {
+        if (error instanceof OfficeError) {
+          if (error.code === OFFICE_ERROR.UNSUPPORTED_TYPE) {
+            throw new ApiError(API_ERROR.UNSUPPORTED_MEDIA_TYPE, error.message);
+          }
+          if (error.code === OFFICE_ERROR.TOO_LARGE) {
+            throw new ApiError(API_ERROR.PAYLOAD_TOO_LARGE, error.message);
+          }
+          throw new ApiError(API_ERROR.UNPROCESSABLE_ENTITY, error.message);
+        }
+        throw error;
+      }
     }
 
     const stored = await attachmentStore.createAttachment({
@@ -683,6 +751,29 @@ export function createConversationService({
       if (record.kind === ATTACHMENT_KIND.IMAGE) {
         images.push({ type: "image", data: data.toString("base64"), mimeType: record.mimeType });
         imageBytes += data.length;
+        continue;
+      }
+      if (record.kind === ATTACHMENT_KIND.OFFICE) {
+        let decoded;
+        let parseFailed = false;
+        try {
+          const format = officeFormatForAttachment(record);
+          if (!format) {
+            throw new OfficeError(OFFICE_ERROR.UNSUPPORTED_TYPE, "unsupported office attachment format");
+          }
+          decoded = await extractOfficeDocument(format, data);
+        } catch (error) {
+          const reason = error instanceof OfficeError ? error.message : "office document could not be parsed";
+          decoded = `[Office attachment could not be parsed / 无法解析办公文档: ${reason}]`;
+          parseFailed = true;
+        }
+        const kept = decoded.slice(0, Math.max(0, remainingTextChars));
+        remainingTextChars -= kept.length;
+        textEntries.push({
+          record,
+          content: kept,
+          truncated: !parseFailed && kept.length < decoded.length,
+        });
         continue;
       }
       const decoded = data.toString("utf8");
@@ -816,6 +907,19 @@ export function createConversationService({
     const scheduleTools = schedules
       ? [createScheduleCreateTool({ schedules, accountId, conversationId })]
       : [];
+    const generatedAttachmentIds = [];
+    const officeTools = attachmentStore
+      ? createOfficeTools({
+          attachmentStore,
+          accountId,
+          conversationId,
+          onAttachmentCreated: (record) => {
+            if (record?.attachmentId && !generatedAttachmentIds.includes(record.attachmentId)) {
+              generatedAttachmentIds.push(record.attachmentId);
+            }
+          },
+        })
+      : [];
 
     let created;
     try {
@@ -829,7 +933,7 @@ export function createConversationService({
           accountId,
           assembled: true,
           runId: askRunId,
-          customTools: [...researchTools, ...workspaceTools, memoryTool, ...scheduleTools],
+          customTools: [...researchTools, ...workspaceTools, ...officeTools, memoryTool, ...scheduleTools],
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {
@@ -858,6 +962,9 @@ export function createConversationService({
                 content: typeof view.answer === "string" ? view.answer : "",
                 status,
                 runId: view.runId,
+                ...(generatedAttachmentIds.length > 0
+                  ? { attachmentIds: [...generatedAttachmentIds] }
+                  : {}),
               });
               const current = await conversationStore.getConversation(accountId, conversationId);
               if (current) {
@@ -944,6 +1051,15 @@ export function createConversationService({
       idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
     }
     return { ...view, reused: false };
+  }
+
+  /** Resolve one attachment's bytes within the verified account/conversation. */
+  async function getAttachmentContent(conversationId, attachmentId, { accountId } = {}) {
+    if (!isValidConversationId(conversationId) || !isValidAttachmentId(attachmentId)) throw notFound();
+    if (!attachmentStore) throw new ApiError(API_ERROR.BUSY, "attachment store is not configured");
+    const entry = await attachmentStore.readAttachment(accountId, conversationId, attachmentId);
+    if (!entry) throw notFound("attachment not found");
+    return { record: entry.record, data: entry.data };
   }
 
   async function listMemory(query = {}, { accountId } = {}) {
@@ -1035,6 +1151,7 @@ export function createConversationService({
     listMessages,
     appendMessage,
     createAttachment,
+    getAttachmentContent,
     listMemory,
     deleteMemory,
     listModels,

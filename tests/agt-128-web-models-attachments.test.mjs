@@ -34,7 +34,18 @@ test("AGT-128 classifies supported images and text files by type or extension", 
     kind: "text",
     mimeType: "text/plain",
   });
-  assert.equal(classifyAttachment(file("report.pdf", "application/pdf", 10)), null);
+  assert.deepEqual(classifyAttachment(file("report.pdf", "application/pdf", 10)), {
+    kind: "office",
+    mimeType: "application/pdf",
+  });
+  assert.deepEqual(classifyAttachment(file("plan.docx", "", 10)), {
+    kind: "office",
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  });
+  assert.deepEqual(
+    classifyAttachment(file("sheet.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12", 10)),
+    { kind: "office", mimeType: "application/vnd.ms-excel.sheet.macroEnabled.12" },
+  );
   assert.equal(classifyAttachment(file("archive.zip", "", 10)), null);
 });
 
@@ -95,6 +106,8 @@ test("AGT-128 vision gating also drives the file picker accept list", () => {
   assert.match(attachmentAccept(true), /text\/plain/);
   assert.doesNotMatch(attachmentAccept(false), /image\//);
   assert.match(attachmentAccept(false), /application\/json/);
+  assert.match(attachmentAccept(false), /application\/pdf/);
+  assert.match(attachmentAccept(false), /\.docx/);
 });
 
 test("AGT-128 file sizes and truncation are surfaced as readable copy", () => {

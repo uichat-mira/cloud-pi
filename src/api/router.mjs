@@ -227,6 +227,14 @@ const ROUTES = [
       c.createConversationAttachment(params.conversationId, { rawBody, contentType }, { headers }),
   },
   {
+    name: "conversations.attachments.content",
+    method: "GET",
+    pattern: ["v1", "conversations", ":conversationId", "attachments", ":attachmentId", "content"],
+    binary: true,
+    run: (c, { params, headers }) =>
+      c.getConversationAttachmentContent(params.conversationId, params.attachmentId, { headers }),
+  },
+  {
     name: "memory.list",
     method: "GET",
     pattern: ["v1", "memory"],
@@ -419,6 +427,32 @@ export function createApiRouter({ controller }) {
           status: matched.route.successStatus ?? 200,
           route: routeName,
           stream: data,
+        };
+      }
+      if (matched.route.binary) {
+        const record = data?.record ?? {};
+        const buffer = Buffer.isBuffer(data?.data) ? data.data : Buffer.alloc(0);
+        const filename = typeof record.filename === "string" && record.filename.length > 0
+          ? record.filename
+          : record.attachmentId ?? "attachment";
+        const asciiFallback = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+        const encoded = encodeURIComponent(filename).replace(
+          /[!'()*]/g,
+          (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+        return {
+          status: matched.route.successStatus ?? 200,
+          route: routeName,
+          binary: buffer,
+          headers: {
+            "content-type": typeof record.mimeType === "string" && record.mimeType.length > 0
+              ? record.mimeType
+              : "application/octet-stream",
+            "content-disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`,
+            "content-length": String(buffer.length),
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          },
         };
       }
       if (matched.route.empty) {

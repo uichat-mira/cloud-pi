@@ -5,18 +5,25 @@
  * so account/conversation deletion removes them with one recursive delete:
  *
  *   <STATE_DIR>/conversations/<accountId>/<conversationId>/attachments/<attachmentId>/
- *     meta.json   account/conversation ownership, type, size, sha256, createdAt
- *     content     raw bytes (images) or UTF-8 text
+ *     meta.json   account/conversation ownership, type, origin, size, sha256, createdAt
+ *     content     raw bytes (images, office documents) or UTF-8 text
  *
- * Only the v1 allowlist is accepted. Text is extracted under a fixed character
- * budget and fenced as untrusted data; images are handed to the runtime as Pi
+ * Only the v1 allowlist (plus AGT-151 office formats) is accepted. Uploaded and
+ * generated documents are extracted under a shared bounded character budget
+ * and fenced as untrusted data; images are handed to the runtime as Pi
  * `ImageContent` blocks, never concatenated into the prompt string.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { atomicWriteFile } from "../fs/atomic.mjs";
 import { ASK_STATE_ENV, isValidAccountId } from "../ask/store.mjs";
+import {
+  normalizeMimeType,
+  officeFormatFromFilename,
+  officeFormatFromMime,
+  mimeTypeForFormat,
+} from "../office/formats.mjs";
 import { isValidConversationId } from "./store.mjs";
 
 export const ATTACHMENT_ID_PATTERN = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/;
@@ -34,7 +41,7 @@ export const ATTACHMENT_LIMITS = Object.freeze({
   maxTextExtractChars: 12_000,
 });
 
-export const ATTACHMENT_KIND = Object.freeze({ IMAGE: "image", TEXT: "text" });
+export const ATTACHMENT_KIND = Object.freeze({ IMAGE: "image", TEXT: "text", OFFICE: "office" });
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const TEXT_TYPES = new Set([
@@ -44,11 +51,24 @@ const TEXT_TYPES = new Set([
   "application/json",
 ]);
 
-/** Map a declared MIME type onto the v1 support list, or `null` (→ 415). */
-export function attachmentKindFor(mimeType) {
-  const normalized = String(mimeType ?? "").split(";")[0].trim().toLowerCase();
+/**
+ * Map a declared MIME type (or filename extension when MIME is absent) onto
+ * the support list, or `null` (→ 415). Office formats additionally validate
+ * the filename extension and container bytes in the conversation service.
+ */
+export function attachmentKindFor(mimeType, filename = null) {
+  const normalized = normalizeMimeType(mimeType);
   if (IMAGE_TYPES.has(normalized)) return { kind: ATTACHMENT_KIND.IMAGE, mimeType: normalized };
   if (TEXT_TYPES.has(normalized)) return { kind: ATTACHMENT_KIND.TEXT, mimeType: normalized };
+  if (!normalized || normalized === "application/octet-stream") {
+    const format = officeFormatFromFilename(filename);
+    if (format) {
+      return { kind: ATTACHMENT_KIND.OFFICE, mimeType: mimeTypeForFormat(format), format };
+    }
+    return null;
+  }
+  const format = officeFormatFromMime(normalized);
+  if (format) return { kind: ATTACHMENT_KIND.OFFICE, mimeType: mimeTypeForFormat(format), format };
   return null;
 }
 
@@ -154,7 +174,16 @@ function assertMetaShape(record, { accountId, conversationId, attachmentId } = {
   if (accountId && record.accountId !== accountId) fail("accountId does not match directory");
   if (conversationId && record.conversationId !== conversationId) fail("conversationId does not match");
   if (attachmentId && record.attachmentId !== attachmentId) fail("attachmentId does not match directory");
-  if (record.kind !== ATTACHMENT_KIND.IMAGE && record.kind !== ATTACHMENT_KIND.TEXT) fail("unknown kind");
+  if (
+    record.kind !== ATTACHMENT_KIND.IMAGE &&
+    record.kind !== ATTACHMENT_KIND.TEXT &&
+    record.kind !== ATTACHMENT_KIND.OFFICE
+  ) {
+    fail("unknown kind");
+  }
+  if (record.origin !== undefined && record.origin !== "upload" && record.origin !== "generated") {
+    fail("unknown origin");
+  }
   if (typeof record.mimeType !== "string" || record.mimeType.length === 0) fail("mimeType missing");
   if (!Number.isInteger(record.size) || record.size < 0) fail("size must be a non-negative integer");
   if (typeof record.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(record.sha256)) fail("sha256 missing");
@@ -187,12 +216,20 @@ export function createAttachmentStore({ stateDir, env = process.env, now = () =>
     data,
     filename = null,
     attachmentId = generateAttachmentId({ now: clock() }),
+    origin = "upload",
   } = {}) {
     if (!isValidAccountId(accountId)) throw new Error("invalid account id");
     if (!isValidConversationId(conversationId)) throw new Error("invalid conversation id");
     if (!isValidAttachmentId(attachmentId)) throw new Error("invalid attachment id");
     if (!Buffer.isBuffer(data)) throw new Error("attachment data must be a Buffer");
-    if (kind !== ATTACHMENT_KIND.IMAGE && kind !== ATTACHMENT_KIND.TEXT) throw new Error("invalid attachment kind");
+    if (
+      kind !== ATTACHMENT_KIND.IMAGE &&
+      kind !== ATTACHMENT_KIND.TEXT &&
+      kind !== ATTACHMENT_KIND.OFFICE
+    ) {
+      throw new Error("invalid attachment kind");
+    }
+    if (origin !== "upload" && origin !== "generated") throw new Error("invalid attachment origin");
     if (typeof mimeType !== "string" || mimeType.length === 0) throw new Error("attachment mimeType is required");
 
     const dir = attachmentDir(accountId, conversationId, attachmentId);
@@ -201,6 +238,7 @@ export function createAttachmentStore({ stateDir, env = process.env, now = () =>
       accountId,
       conversationId,
       kind,
+      origin,
       mimeType,
       size: data.length,
       sha256: createHash("sha256").update(data).digest("hex"),
@@ -249,10 +287,41 @@ export function createAttachmentStore({ stateDir, env = process.env, now = () =>
     return { record, data };
   }
 
+  /** List valid attachment metadata for one account/conversation. */
+  async function listAttachments(accountId, conversationId) {
+    if (!isValidAccountId(accountId) || !isValidConversationId(conversationId)) return [];
+    const attachmentsDir = safeJoin(rootDir, accountId, conversationId, "attachments");
+    let entries;
+    try {
+      entries = await readdir(attachmentsDir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
+      throw error;
+    }
+    const records = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !isValidAttachmentId(entry.name)) continue;
+      try {
+        const metaRaw = await readFile(safeJoin(attachmentsDir, entry.name, "meta.json"), "utf8");
+        const record = JSON.parse(metaRaw);
+        assertMetaShape(record, { accountId, conversationId, attachmentId: entry.name });
+        records.push(record);
+      } catch {
+        // A corrupt/foreign directory is skipped rather than failing the list.
+      }
+    }
+    records.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+      return a.attachmentId < b.attachmentId ? -1 : 1;
+    });
+    return records;
+  }
+
   return {
     rootDir,
     createAttachment,
     readAttachment,
+    listAttachments,
   };
 }
 

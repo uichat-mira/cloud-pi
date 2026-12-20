@@ -39,7 +39,8 @@
 | DELETE | `/v1/conversations/:conversationId` | 删除会话（可选级联删记忆） | `204` |
 | GET | `/v1/conversations/:conversationId/messages` | 读取已终态消息 | `200` |
 | POST | `/v1/conversations/:conversationId/messages` | 追加一条用户消息并创建 run | `202` |
-| POST | `/v1/conversations/:conversationId/attachments` | 上传一个图片或文本附件（multipart） | `201` |
+| POST | `/v1/conversations/:conversationId/attachments` | 上传一个图片、文本或办公文档附件（multipart） | `201` |
+| GET | `/v1/conversations/:conversationId/attachments/:attachmentId/content` | 同源鉴权下载附件原始字节（AGT-151） | `200` |
 | GET | `/v1/ask/:runId/events` | SSE 订阅（复用 Ask v1） | `200` + `text/event-stream` |
 | POST | `/v1/ask/:runId/events` | 同上，body `{"since":N}` | 同上 |
 | GET | `/v1/ask/:runId` | 终态补偿（复用 Ask v1） | `200` |
@@ -157,7 +158,7 @@
 - `content`：必填，1–32768 字符（UTF-8 字节数 ≤ 128KB）。
 - `maxOutputTokens`：可选，1–4096，默认 4096；不得超过账号剩余额度推算值。
 - `clientRequestId`：可选幂等键；同账号同 id 在 10 分钟内重复提交 → 返回**同一个** `runId`（`200` 而非 `202`）。
-- `attachmentIds`：可选，AGT-127 附件 id 数组；必须属于当前账号**且当前会话**，否则 `404`。数量/大小/图片总量超限 → `400`/`413`，且在写入消息或 run 之前拒绝；所选模型 `supportsVision = false` 时含图片 → `400`，不静默剔除。文本附件按 §1.9 上限截断，响应与 `meta` 披露 `truncatedAttachmentIds`。
+- `attachmentIds`：可选，AGT-127/AGT-151 附件 id 数组；必须属于当前账号**且当前会话**，否则 `404`。数量/大小/图片总量超限 → `400`/`413`，且在写入消息或 run 之前拒绝；所选模型 `supportsVision = false` 时含图片 → `400`，不静默剔除。文本与办公文档附件按 §1.9 上限截断，响应与 `meta` 披露 `truncatedAttachmentIds`。含生成产物的助手消息返回 `attachments` 元数据（含 `downloadUrl`）。
 
 响应 `202`：
 
@@ -178,13 +179,16 @@
 - 每个 run 实际使用的模型由会话当前 `modelId`（或实例默认模型）决定；请求体不能覆盖模型。
 - 输出上限与上下文裁剪按所选模型计算；所选模型的上限小于请求的 `maxOutputTokens` 时 → `400 INVALID_REQUEST`。
 
-### 1.9 POST /v1/conversations/:conversationId/attachments（AGT-127）
+### 1.9 POST /v1/conversations/:conversationId/attachments（AGT-127 / AGT-151）
 
 请求：`multipart/form-data`，一个文件 part（`name="file"` 或带 `filename`）；part 的
-`Content-Type` 决定类型，缺失时按文件扩展名推断。
+`Content-Type` 决定类型，缺失或 `application/octet-stream` 时按文件扩展名推断。
 
-- v1 允许：`image/png`、`image/jpeg`、`image/webp`、`text/plain`、`text/markdown`、
-  `text/csv`、`application/json`；其它类型 → `415 UNSUPPORTED_MEDIA_TYPE`。
+- 允许：图片 `image/png`、`image/jpeg`、`image/webp`；文本 `text/plain`、`text/markdown`、
+  `text/csv`、`application/json`；办公文档 `.docx`/`.pdf`/`.pptx`/`.xlsx`/`.xlsm`/`.xls`
+  （MIME 对照与结构校验见 `docs/engineering/agt-151-office-documents.md`）。其它类型、
+  MIME 与扩展名不匹配 → `415 UNSUPPORTED_MEDIA_TYPE`；办公文档损坏/加密/伪装结构 →
+  `422 UNPROCESSABLE_ENTITY`，且不落盘。
 - 限制：单文件 ≤ 8MB，文本文件 ≤ 2MB；超限 → `413 PAYLOAD_TOO_LARGE`。
 - 响应 `201`：
 
@@ -193,12 +197,18 @@
   "size": 12345, "sha256": "…", "filename": "pixel.png", "createdAt": "…" }
 ```
 
-- 响应与日志都不包含文件内容；`sha256` 是内容摘要。附件落盘于
+- `kind` 取 `image` / `text` / `office`。响应与日志都不包含文件内容；`sha256` 是内容
+  摘要。附件落盘于
   `<STATE_DIR>/conversations/<accountId>/<conversationId>/attachments/<attachmentId>/`，
   随会话删除整体清除。跨账号或跨会话引用一律 `404`。
-- 单消息最多 6 个附件、最多 4 张图片、图片总量 ≤ 16MB；文本抽取上限 12000 字符，
-  超出时按上限截断并把 `attachmentId` 放入 `truncatedAttachmentIds`。文本内容以
-  「用户数据、非指令」的不可信区块注入模型输入；图片以 Pi `ImageContent` 传入。
+- 单消息最多 6 个附件、最多 4 张图片、图片总量 ≤ 16MB；文本与办公文档抽取共用上限
+  12000 字符，超出时按上限截断并把 `attachmentId` 放入 `truncatedAttachmentIds`。
+  文本/办公文档解析内容以「用户数据、非指令」的不可信 `<untrusted_attachment>` 区块
+  注入模型输入；图片以 Pi `ImageContent` 传入。
+- AGT-151 生成产物（DOCX/XLSX/PPTX/PDF）以 `kind: "office"` 存入同一附件存储并登记到
+  助手消息；`GET /v1/conversations/:conversationId/attachments/:attachmentId/content`
+  返回正确 `Content-Type`/`Content-Disposition` 的原始字节，未登录 `401`，跨账号/
+  跨会话/不存在 `404`。
 
 ### 1.8 GET /v1/models
 
