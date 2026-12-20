@@ -15,7 +15,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     name: "ask",
     title: "Cloud Pi Ask",
     description:
-      "Ask the Mira Cloud Pi agent one question and return the completed answer. The account is taken only from the bearer credential.",
+      "Ask the Cloud Pi agent one question and return the completed answer. The account is taken only from the bearer credential.",
     inputSchema: Object.freeze({
       type: "object",
       additionalProperties: false,
@@ -87,7 +87,7 @@ export const MCP_CAPABILITIES = Object.freeze([
   Object.freeze({
     id: "ask",
     title: "云端问答",
-    description: "通过 Mira Cloud Pi 的既有 ask 服务完成一次问答，并可按 runId 读取本账号的终态。",
+    description: "向烤派提问，可通过 runId 查询本账号的最终结果。",
     toolRefs: MCP_TOOL_NAMES,
     selectionWeightHint: 0.8,
   }),
@@ -117,7 +117,7 @@ export function buildMcpServiceDeclaration({
   return Object.freeze({
     serviceId: MCP_SERVICE_ID,
     name: "问答服务",
-    description: "Mira Cloud Pi 云端问答（标准 MCP）",
+    description: "烤派云端问答（标准 MCP）",
     type: "mcp",
     protocol: Object.freeze({
       name: "mcp",

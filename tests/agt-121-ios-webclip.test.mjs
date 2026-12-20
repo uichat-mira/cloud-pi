@@ -83,6 +83,9 @@ test("AGT-121 Web Clip icon is an embedded PNG data payload", () => {
   assert.equal(typeof icon, "string");
   assert.ok(icon.length > 0);
   const bytes = Buffer.from(icon, "base64");
+  assert.deepEqual(bytes, readFileSync(new URL("../web/public/brand/icon.png", import.meta.url)));
+  assert.equal(bytes.readUInt32BE(16), 180);
+  assert.equal(bytes.readUInt32BE(20), 180);
   assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 });
 

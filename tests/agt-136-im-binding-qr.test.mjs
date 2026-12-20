@@ -87,6 +87,7 @@ test("AGT-136 Feishu registration exposes a QR, is single-flight per account and
   assert.equal(started.qrcodeUrl, FEISHU_QR_URL);
   assert.ok(started.remainingMs > 0);
   assert.equal(harness.calls[0].createOnly, true);
+  assert.deepEqual(harness.calls[0].appPreset, { name: "烤派", desc: "烤派助手（{user}）" });
   assert.equal(harness.calls[0].appId, undefined);
   assert.ok(harness.calls[0].addons.events.items.tenant.includes("im.message.receive_v1"));
 

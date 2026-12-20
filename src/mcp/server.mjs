@@ -148,7 +148,7 @@ export function createMcpService({
   function resourceMetadata() {
     return {
       resource: config.resource,
-      resource_name: "Mira Cloud Pi Ask",
+      resource_name: "Cloud Pi Ask",
       authorization_servers: [config.authOrigin],
       scopes_supported: [config.scope],
       bearer_methods_supported: ["header"],
@@ -268,7 +268,7 @@ export function createMcpService({
           supportedVersions: [MCP_PROTOCOL_VERSION],
           capabilities: { tools: { listChanged: false } },
           instructions:
-            "Mira Cloud Pi exposes an ask tool. The account is derived from the bearer credential; never pass an account.",
+            "Cloud Pi exposes an ask tool. The account is derived from the bearer credential; never pass an account.",
           ttlMs: TTL_MS,
           cacheScope: CACHE_SCOPE,
         }),

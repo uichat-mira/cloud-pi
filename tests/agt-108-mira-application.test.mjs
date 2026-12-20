@@ -59,6 +59,7 @@ function assertStrictShape(manifest, expectedAppId) {
     "appId",
     "description",
     "homeUrl",
+    "iconUrl",
     "manifestRevision",
     "name",
     "oauth",
@@ -72,10 +73,11 @@ function assertStrictShape(manifest, expectedAppId) {
   assert.equal(manifest.schemaVersion, "1");
   assert.equal(manifest.appId, expectedAppId);
   assert.equal(manifest.projectId, "cloud-pi");
-  assert.equal(manifest.name, "Mira Cloud Pi");
-  assert.equal(manifest.description, "自托管的 Mira 云 Agent 运行时");
+  assert.equal(manifest.name, "烤派");
+  assert.equal(manifest.description, "由 Mira 支持的云端智能体");
   assert.equal(manifest.homeUrl, `${ORIGIN}/`);
-  assert.equal(manifest.manifestRevision, 2);
+  assert.equal(manifest.iconUrl, `${ORIGIN}/brand/icon.png`);
+  assert.equal(manifest.manifestRevision, 3);
   assert.equal(manifest.oauth.clientId, "cloud-pi-6260381");
   assert.deepEqual(manifest.oauth.redirectUris, [`${ORIGIN}/oauth/callback`]);
   assert.equal(manifest.registrationVerification.endpoint, `${ORIGIN}${MIRA_REGISTRATION_VERIFY_PATH}`);
@@ -84,6 +86,7 @@ function assertStrictShape(manifest, expectedAppId) {
   const service = manifest.services.find((entry) => entry.serviceId === "ask");
   assert.ok(service, "the MCP ask service must remain declared");
   assert.equal(service.name, "问答服务");
+  assert.match(service.description, /^烤派/);
   assert.equal(service.type, "mcp");
   assert.equal(service.protocol.name, "mcp");
   assert.equal(service.protocol.version, "2026-07-28");
@@ -112,6 +115,7 @@ function assertStrictShape(manifest, expectedAppId) {
   const conversation = manifest.services.find((entry) => entry.serviceId === "conversation");
   assert.ok(conversation, "the conversation service must be declared");
   assert.equal(conversation.name, "对话服务");
+  assert.match(conversation.description, /^烤派/);
   assert.equal(conversation.type, "http");
   assert.equal(conversation.protocol.name, "http");
   assert.equal(conversation.protocol.endpoint, `${ORIGIN}/v1/conversations`);
