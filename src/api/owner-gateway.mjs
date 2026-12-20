@@ -46,6 +46,7 @@ const MODEL_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,200}$/;
 // that keeps `..` and separators from reaching the loopback API.
 const ASK_RUN_ID = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const CONVERSATION_ID = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const ATTACHMENT_ID = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const MEMORY_ID = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/;
 const INSTANCE_TICKET = /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_BODY = 16_384;
@@ -349,6 +350,16 @@ function authorizedPath(method, raw) {
     if (parts.length === 4 && parts[3] === "attachments") {
       if (method === "POST" && !u.search) return base + "/attachments";
       return null;
+    }
+    if (
+      parts.length === 6 &&
+      parts[3] === "attachments" &&
+      parts[5] === "content" &&
+      method === "GET" &&
+      !u.search &&
+      ATTACHMENT_ID.test(parts[4] ?? "")
+    ) {
+      return base + "/attachments/" + parts[4] + "/content";
     }
     if (parts.length === 4 && parts[3] === "messages") {
       if (method === "POST" && !u.search) return base + "/messages";
@@ -900,6 +911,29 @@ export function createOwnerGateway({
                 ? 360_000
                 : 10_000;
           const result = await requestAgent({ path, method, body, timeoutMs, headers });
+          const cleanPath = path.split("?")[0];
+          const isAttachmentContent =
+            method === "GET" && /^\/v1\/conversations\/[^/]+\/attachments\/[^/]+\/content$/.test(cleanPath);
+          if (isAttachmentContent) {
+            if (result.data.length > ATTACHMENT_LIMITS.maxFileBytes + 1_048_576) {
+              return respond(res, 502, { error: "response_too_large" });
+            }
+            const forwarded = {
+              "content-length": result.data.length,
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+              "x-frame-options": "DENY",
+            };
+            if (typeof result.headers?.["content-type"] === "string") {
+              forwarded["content-type"] = result.headers["content-type"];
+            }
+            if (typeof result.headers?.["content-disposition"] === "string") {
+              forwarded["content-disposition"] = result.headers["content-disposition"];
+            }
+            res.writeHead(result.status, forwarded);
+            res.end(result.data);
+            return;
+          }
           if (result.data.length > 1_048_576) return respond(res, 502, { error: "response_too_large" });
           res.writeHead(result.status, {
             "content-type": "application/json; charset=utf-8",

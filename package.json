@@ -30,6 +30,7 @@
     "test:models": "node --test \"tests/agt-126-*.test.mjs\"",
     "test:model-admin": "node --test \"tests/agt-135-*.test.mjs\"",
     "test:attachments": "node --test \"tests/agt-127-*.test.mjs\"",
+    "test:office": "node --test \"tests/agt-151-*.test.mjs\"",
     "test:workspace": "node --test \"tests/agt-131-*.test.mjs\"",
     "test:web": "node --test \"tests/agt-118-*.test.mjs\"",
     "test:web-client": "node --test \"tests/agt-119-*.test.mjs\"",
@@ -67,13 +68,24 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-coding-agent": "1.4.0",
+    "@embedpdf/fonts-sc": "1.0.0",
     "@larksuiteoapi/node-sdk": "1.76.0",
+    "@mozilla/readability": "^0.6.0",
+    "@pdf-lib/fontkit": "1.1.1",
     "@tencent-connect/qqbot-connector": "1.2.0",
     "@tencent-connect/qqbot-nodejs": "1.1.0",
     "@wecom/aibot-node-sdk": "1.0.7",
-    "@mozilla/readability": "^0.6.0",
+    "@xmldom/xmldom": "0.9.12",
+    "croner": "11.0.0",
+    "docx": "9.18.0",
+    "exceljs": "4.4.0",
+    "jszip": "3.10.1",
     "linkedom": "^0.18.15",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "4.10.38",
+    "pdfkit": "0.21.0",
+    "pptxgenjs": "4.0.1",
     "undici": "^6.29.1",
-    "croner": "11.0.0"
+    "xlsx": "0.18.5"
   }
 }

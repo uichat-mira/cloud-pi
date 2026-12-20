@@ -13,6 +13,7 @@ import type {
   ImFeishuQrView,
   ImQrBindView,
   MemoryEntry,
+  MessageAttachmentView,
   ModelCreateInput,
   ModelDiscoverResult,
   ModelListPage,
@@ -213,7 +214,11 @@ function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) 
             <span
               className="attachment-file-icon"
               aria-hidden="true"
-              title="文本内容仅发送给模型，不在本地保留"
+              title={
+                attachment.kind === "office"
+                  ? "办公文档内容解析后发送给模型"
+                  : "文本内容仅发送给模型，不在本地保留"
+              }
             >
               文件
             </span>
@@ -224,6 +229,33 @@ function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) 
           <span className="muted small">{formatFileSize(attachment.size)}</span>
         </li>
       ))}
+    </ul>
+  );
+}
+
+function MessageFiles({ attachments }: { attachments: MessageAttachmentView[] }) {
+  if (attachments.length === 0) return null;
+  return (
+    <ul className="attachment-chips message-files" aria-label="可下载文件">
+      {attachments.map((attachment, index) => {
+        const filename = attachment.filename ?? attachment.attachmentId;
+        return (
+          <li key={`${attachment.attachmentId}-${index}`} className="attachment-chip">
+            <a
+              className="attachment-download"
+              href={attachment.downloadUrl}
+              download={filename}
+              title={`下载 ${filename}`}
+            >
+              <span className="attachment-file-icon" aria-hidden="true">
+                下载
+              </span>
+              <span className="attachment-name">{filename}</span>
+              <span className="muted small">{formatFileSize(attachment.size)}</span>
+            </a>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -281,12 +313,34 @@ const TOOL_START_LABELS: Record<string, string> = {
   research_web_search: "正在搜索…",
   research_read_page: "正在打开页面…",
   memory_write: "正在记录记忆…",
+  office_read_document: "正在读取文档…",
+  office_create_docx: "正在生成 Word 文档…",
+  office_create_xlsx: "正在生成 Excel 表格…",
+  office_create_pptx: "正在生成 PowerPoint…",
+  office_create_pdf: "正在生成 PDF…",
+  office_merge_pdf: "正在合并 PDF…",
+  office_split_pdf: "正在拆分 PDF…",
+  office_fill_pdf_form: "正在填写 PDF 表单…",
+  office_edit_docx: "正在修改 Word 文档…",
+  office_edit_xlsx: "正在修改 Excel 表格…",
+  office_edit_pptx: "正在修改 PowerPoint…",
 };
 
 const TOOL_NAME_LABELS: Record<string, string> = {
   research_web_search: "搜索网页",
   research_read_page: "打开页面",
   memory_write: "记录记忆",
+  office_read_document: "读取文档",
+  office_create_docx: "生成 Word 文档",
+  office_create_xlsx: "生成 Excel 表格",
+  office_create_pptx: "生成 PowerPoint",
+  office_create_pdf: "生成 PDF",
+  office_merge_pdf: "合并 PDF",
+  office_split_pdf: "拆分 PDF",
+  office_fill_pdf_form: "填写 PDF 表单",
+  office_edit_docx: "修改 Word 文档",
+  office_edit_xlsx: "修改 Excel 表格",
+  office_edit_pptx: "修改 PowerPoint",
 };
 
 function toolStepLabel(step: ToolStepView): string {
@@ -2971,6 +3025,9 @@ export default function App() {
                             message.content
                           )}
                         </div>
+                        {message.role === "assistant" && message.attachments?.length ? (
+                          <MessageFiles attachments={message.attachments} />
+                        ) : null}
                         {message.role === "assistant" &&
                         message.runId &&
                         turnMetas[message.runId]?.turnIndex ? (
@@ -3099,7 +3156,7 @@ export default function App() {
                     <textarea
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
-                      placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本类文件"
+                      placeholder="输入消息，Enter 发送，Shift+Enter 换行；用“图片”添加图片，用“文件”添加文本或办公文档"
                       rows={3}
                       maxLength={32_768}
                       onKeyDown={(event) => {
@@ -3127,7 +3184,7 @@ export default function App() {
                       </label>
                       <label
                         className={`secondary attachment-trigger${insertDisabled ? " is-disabled" : ""}`}
-                        title="插入文本文件"
+                        title="插入文本或办公文档"
                       >
                         文件
                         <input

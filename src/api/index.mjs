@@ -84,6 +84,15 @@ export {
   renderTextAttachments,
 } from "../conversation/attachments.mjs";
 export {
+  OFFICE_ERROR,
+  OFFICE_FORMAT,
+  OFFICE_LIMITS,
+  OFFICE_TOOL_NAMES,
+  createOfficeTools,
+  extractOfficeDocument,
+  validateOfficeDocument,
+} from "../office/index.mjs";
+export {
   CONVERSATION_DEFAULTS,
   ConversationStoreError,
   createConversationStore,

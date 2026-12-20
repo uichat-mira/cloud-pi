@@ -90,7 +90,7 @@ export interface ModelDiscoverResult {
   truncated: boolean;
 }
 
-export type AttachmentKind = "image" | "text";
+export type AttachmentKind = "image" | "text" | "office";
 
 export interface AttachmentView {
   attachmentId: string;
@@ -100,6 +100,10 @@ export interface AttachmentView {
   sha256: string;
   filename: string | null;
   createdAt: string;
+}
+
+export interface MessageAttachmentView extends AttachmentView {
+  downloadUrl: string;
 }
 
 export interface ConversationListPage {
@@ -117,6 +121,8 @@ export interface ConversationMessage {
   createdAt: string;
   runId: string | null;
   status: MessageStatus;
+  attachmentIds?: string[];
+  attachments?: MessageAttachmentView[];
 }
 
 export interface MessageListPage {

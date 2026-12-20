@@ -20,6 +20,8 @@ import { ASK_STATE_ENV, isValidAccountId } from "../ask/store.mjs";
 
 export const CONVERSATION_ID_PATTERN = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/;
 export const MESSAGE_ID_PATTERN = /^msg-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const MESSAGE_ATTACHMENT_ID_PATTERN = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/;
+const MAX_MESSAGE_ATTACHMENT_IDS = 50;
 
 export const CONVERSATION_STATUS = Object.freeze({
   DONE: "done",
@@ -172,7 +174,42 @@ function assertMessageShape(record, { expectAccountId, expectConversationId } = 
   if (record.runId !== null && typeof record.runId !== "string") fail("runId must be a string or null");
   if (!Object.values(CONVERSATION_STATUS).includes(record.status)) fail("unknown status");
   if (!Number.isInteger(record.seq) || record.seq < 1) fail("seq must be a positive integer");
+  if (record.attachmentIds !== undefined) {
+    if (!Array.isArray(record.attachmentIds) || record.attachmentIds.length > MAX_MESSAGE_ATTACHMENT_IDS) {
+      fail("attachmentIds must be a bounded array");
+    }
+    const seen = new Set();
+    for (const attachmentId of record.attachmentIds) {
+      if (typeof attachmentId !== "string" || !MESSAGE_ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+        fail("attachmentIds contains an invalid id");
+      }
+      if (seen.has(attachmentId)) fail("attachmentIds must not contain duplicates");
+      seen.add(attachmentId);
+    }
+  }
   return record;
+}
+
+function validateMessageAttachmentIds(value) {
+  if (!Array.isArray(value) || value.length > MAX_MESSAGE_ATTACHMENT_IDS) {
+    throw new ConversationStoreError(
+      CONVERSATION_ERROR.INVALID_REQUEST,
+      `attachmentIds must be an array of at most ${MAX_MESSAGE_ATTACHMENT_IDS} ids`,
+    );
+  }
+  const seen = new Set();
+  const ids = [];
+  for (const attachmentId of value) {
+    if (typeof attachmentId !== "string" || !MESSAGE_ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+      throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "attachmentIds contains an invalid id");
+    }
+    if (seen.has(attachmentId)) {
+      throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "attachmentIds must not contain duplicates");
+    }
+    seen.add(attachmentId);
+    ids.push(attachmentId);
+  }
+  return ids;
 }
 
 function messageFileName(record) {
@@ -402,12 +439,23 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         createdAt: message.createdAt,
         runId: message.runId,
         status: message.status,
+        ...(Array.isArray(message.attachmentIds) && message.attachmentIds.length > 0
+          ? { attachmentIds: [...message.attachmentIds] }
+          : {}),
       })),
       nextCursor: filtered.length > page.length ? page[0]?.seq ?? null : null,
     };
   }
 
-  async function appendMessage({ accountId, conversationId, role, content, runId = null, status = "done" }) {
+  async function appendMessage({
+    accountId,
+    conversationId,
+    role,
+    content,
+    runId = null,
+    status = "done",
+    attachmentIds,
+  }) {
     return withLock(`${accountId}\u0000${conversationId}`, async () => {
       const conversation = await readConversation(accountId, conversationId);
       if (!conversation) {
@@ -425,6 +473,7 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         runId,
         status,
         seq,
+        ...(attachmentIds !== undefined ? { attachmentIds: validateMessageAttachmentIds(attachmentIds) } : {}),
       };
       assertMessageShape(record, { expectAccountId: accountId, expectConversationId: conversationId });
       await mkdir(messagesDir(accountId, conversationId), { recursive: true });
@@ -465,6 +514,9 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         record.status = patch.status;
       }
       if (patch.runId !== undefined) record.runId = patch.runId;
+      if (patch.attachmentIds !== undefined) {
+        record.attachmentIds = validateMessageAttachmentIds(patch.attachmentIds);
+      }
       await atomicWriteFile(file, `${JSON.stringify(record)}\n`);
       return clone(record);
     });

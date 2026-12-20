@@ -1293,6 +1293,23 @@ a.button svg {
   color: #fffaf3;
 }
 
+.message-files {
+  margin-top: 8px;
+}
+
+.attachment-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: inherit;
+  text-decoration: none;
+}
+
+.attachment-download:hover .attachment-name {
+  text-decoration: underline;
+}
+
 .attachment-chip-error {
   border-color: rgba(181, 70, 47, .25);
 }

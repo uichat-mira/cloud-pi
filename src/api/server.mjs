@@ -346,10 +346,11 @@ export function createManagementApi(options = {}) {
         res.end();
         return;
       }
-      const raw = typeof result.rawBody === "string";
-      const payload = raw ? result.rawBody : JSON.stringify(result.body);
+      const binary = Buffer.isBuffer(result.binary);
+      const raw = !binary && typeof result.rawBody === "string";
+      const payload = binary ? result.binary : raw ? result.rawBody : JSON.stringify(result.body);
       res.writeHead(result.status, {
-        "content-type": "application/json; charset=utf-8",
+        ...(binary ? {} : { "content-type": "application/json; charset=utf-8" }),
         "content-length": Buffer.byteLength(payload),
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",

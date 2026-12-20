@@ -19,6 +19,20 @@ const TEXT_TYPES = new Set([
   "text/csv",
   "application/json",
 ]);
+const OFFICE_TYPES: Record<string, string> = {
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/pdf": "application/pdf",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel.sheet.macroenabled.12":
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.macroenabled.12":
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+  "application/vnd.ms-excel": "application/vnd.ms-excel",
+};
 
 const EXTENSION_TYPES: Record<string, string> = {
   png: "image/png",
@@ -30,6 +44,12 @@ const EXTENSION_TYPES: Record<string, string> = {
   markdown: "text/markdown",
   csv: "text/csv",
   json: "application/json",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
+  xls: "application/vnd.ms-excel",
 };
 
 export interface AttachmentFileInfo {
@@ -63,15 +83,27 @@ export function classifyAttachment(file: AttachmentFileInfo): ClassifiedAttachme
   const declared = normalizeMime(file.type);
   if (IMAGE_TYPES.has(declared)) return { kind: "image", mimeType: declared };
   if (TEXT_TYPES.has(declared)) return { kind: "text", mimeType: declared };
+  if (Object.prototype.hasOwnProperty.call(OFFICE_TYPES, declared)) {
+    return { kind: "office", mimeType: OFFICE_TYPES[declared] };
+  }
   if (declared !== "" && declared !== "application/octet-stream") return null;
   const inferred = mimeFromFilename(file.name ?? "");
   if (!inferred) return null;
-  return { kind: IMAGE_TYPES.has(inferred) ? "image" : "text", mimeType: inferred };
+  if (IMAGE_TYPES.has(inferred)) return { kind: "image", mimeType: inferred };
+  if (TEXT_TYPES.has(inferred)) return { kind: "text", mimeType: inferred };
+  return { kind: "office", mimeType: OFFICE_TYPES[inferred.toLowerCase()] ?? inferred };
 }
 
 export function attachmentAccept(supportsVision: boolean): string {
   const text = "text/plain,text/markdown,text/csv,application/json,.md,.markdown,.txt,.csv,.json";
-  return supportsVision ? `image/png,image/jpeg,image/webp,${text}` : text;
+  const office =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf," +
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation," +
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet," +
+    "application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel," +
+    ".docx,.pdf,.pptx,.xlsx,.xlsm,.xls";
+  const base = `${text},${office}`;
+  return supportsVision ? `image/png,image/jpeg,image/webp,${base}` : base;
 }
 
 /** Visible fallback when a thumbnail cannot be decoded instead of a black box. */
@@ -118,7 +150,7 @@ export function validateAttachment(
     return {
       ok: false,
       code: "unsupported_type",
-      reason: `${displayName(file)} 类型不受支持；仅支持 PNG/JPG/WebP 图片和文本类文件。`,
+      reason: `${displayName(file)} 类型不受支持；仅支持 PNG/JPG/WebP 图片、文本类文件和 DOCX/PDF/PPTX/XLSX/XLSM/XLS 办公文档。`,
       file: displayName(file),
     };
   }
@@ -138,7 +170,7 @@ export function validateAttachment(
       file: displayName(file),
     };
   }
-  if (classified.kind === "image" && file.size > ATTACHMENT_LIMITS.maxFileBytes) {
+  if ((classified.kind === "image" || classified.kind === "office") && file.size > ATTACHMENT_LIMITS.maxFileBytes) {
     return {
       ok: false,
       code: "file_too_large",

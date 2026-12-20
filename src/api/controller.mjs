@@ -730,6 +730,11 @@ export function createApiController({
       return await requireConversation().createAttachment(conversationId, { rawBody, contentType }, { accountId });
     },
 
+    async getConversationAttachmentContent(conversationId, attachmentId, { headers = {} } = {}) {
+      const accountId = await conversationAccountFor(headers, false);
+      return await requireConversation().getAttachmentContent(conversationId, attachmentId, { accountId });
+    },
+
     async listImBindings(query, { headers = {} } = {}) {
       const accountId = await conversationAccountFor(headers, false);
       try {
