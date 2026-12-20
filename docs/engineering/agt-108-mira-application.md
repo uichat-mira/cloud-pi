@@ -44,7 +44,7 @@ node -e 'const f=require("fs").readFileSync(process.argv[1],"utf8"); console.log
 
 清单由 `src/mira/application.mjs` 从实例身份和 AGT-109 的 `buildMcpServiceDeclaration()` 构造，不维护手写副本。固定公开值：
 
-- `projectId: "cloud-pi"`、`name: "Mira Cloud Pi"`、`manifestRevision: 3`（沿用第 2 版的服务声明，新增同源 `iconUrl`，指向 `/brand/icon.png`）；
+- `projectId: "cloud-pi"`、`name: "烤派"`、`description: "由 Mira 支持的云端智能体"`、`manifestRevision: 3`（保留第 2 版的服务标识与权限，更新品牌文案，新增同源 `iconUrl`，指向 `/brand/icon.png`）；
 - `homeUrl: "https://pi.6260381.xyz/"`；
 - `oauth.clientId: "cloud-pi-6260381"`、`oauth.redirectUris: ["https://pi.6260381.xyz/oauth/callback"]`；
 - `registrationVerification.endpoint: "https://pi.6260381.xyz/mira/verify-registration"`；
