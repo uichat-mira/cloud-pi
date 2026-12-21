@@ -21,7 +21,12 @@ import { createMemoryStore } from "../src/memory/store.mjs";
 import { createModelRegistry } from "../src/models/registry.mjs";
 import { createOwnerGateway, loadOwnerGatewayConfig } from "../src/api/owner-gateway.mjs";
 import { OAUTH_CSRF_COOKIE, OAUTH_SESSION_COOKIE } from "../src/mira/oauth.mjs";
-import { autofillModelId, modelDiscoveryNotice } from "../web/src/lib/model-discovery.ts";
+import {
+  modelDiscoveryNotice,
+  registryModelIdFor,
+  TOKEN_LIMIT_PRESETS,
+  uniqueRegistryModelId,
+} from "../web/src/lib/model-discovery.ts";
 import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
 const NOW = new Date("2026-12-19T03:00:00.000Z");
@@ -473,13 +478,23 @@ test("AGT-145 owner gateway exposes POST /v1/models/discover and preserves exist
   assert.equal(forwarded.at(-1).method, "DELETE");
 });
 
-test("AGT-145 frontend discovery helpers autofill only an empty model id and describe notices", () => {
-  assert.equal(autofillModelId("", "gpt-4.1-mini"), "gpt-4.1-mini");
-  assert.equal(autofillModelId("   ", "deepseek_v3"), "deepseek_v3");
-  assert.equal(autofillModelId("existing", "gpt-4.1-mini"), null);
-  assert.equal(autofillModelId("", "bad model/id"), null);
-  assert.equal(autofillModelId("", ".."), null);
-  assert.equal(autofillModelId("", "x".repeat(201)), null);
+test("AGT-145 frontend discovery helpers derive registry ids, presets and notices", () => {
+  assert.equal(registryModelIdFor("gpt-4.1-mini"), "gpt-4.1-mini");
+  assert.equal(registryModelIdFor("deepseek_v3"), "deepseek_v3");
+  assert.equal(registryModelIdFor("vendor/model:free"), "vendor-model-free");
+  assert.equal(registryModelIdFor(".."), "model");
+  assert.equal(registryModelIdFor("x".repeat(250)).length, 200);
+  assert.equal(uniqueRegistryModelId("gpt-4.1-mini", []), "gpt-4.1-mini");
+  assert.equal(uniqueRegistryModelId("gpt-4.1-mini", ["gpt-4.1-mini"]), "gpt-4.1-mini-2");
+  assert.equal(
+    uniqueRegistryModelId("gpt-4.1-mini", ["gpt-4.1-mini", "gpt-4.1-mini-2"]),
+    "gpt-4.1-mini-3",
+  );
+  assert.deepEqual(TOKEN_LIMIT_PRESETS, [
+    { label: "128k", value: "131072" },
+    { label: "256k", value: "262144" },
+    { label: "1M", value: "1048576" },
+  ]);
 
   assert.equal(
     modelDiscoveryNotice({ models: [], count: 0, truncated: false }),

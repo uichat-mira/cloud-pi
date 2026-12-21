@@ -66,7 +66,7 @@ import {
   removeMemory,
   sortMemories,
 } from "./lib/memory";
-import { autofillModelId, modelDiscoveryNotice } from "./lib/model-discovery";
+import { modelDiscoveryNotice, TOKEN_LIMIT_PRESETS, uniqueRegistryModelId } from "./lib/model-discovery";
 import { currentModel, modelLabel, modelSupportsVision } from "./lib/models";
 import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
 import {
@@ -136,9 +136,7 @@ interface PendingAttachment extends DisplayAttachment {
 }
 
 interface ModelFormState {
-  id: string;
   name: string;
-  provider: string;
   modelId: string;
   baseUrl: string;
   apiKey: string;
@@ -151,9 +149,7 @@ interface ModelFormState {
 
 function emptyModelForm(): ModelFormState {
   return {
-    id: "",
     name: "",
-    provider: "",
     modelId: "",
     baseUrl: "",
     apiKey: "",
@@ -792,9 +788,7 @@ export default function App() {
     setAdminModelNotice(null);
     resetModelDiscovery();
     setModelForm({
-      id: model.id,
       name: model.name,
-      provider: model.provider,
       modelId: model.modelId,
       baseUrl: "",
       apiKey: "",
@@ -836,7 +830,6 @@ export default function App() {
       if (editingModelId) {
         await api.updateModel(editingModelId, {
           name: modelForm.name.trim() || undefined,
-          provider: modelForm.provider.trim() || undefined,
           modelId: modelForm.modelId.trim() || undefined,
           baseUrl: modelForm.baseUrl.trim() || undefined,
           apiKey: modelForm.apiKey.trim() || undefined,
@@ -848,22 +841,27 @@ export default function App() {
         });
         setAdminModelNotice("模型已更新，后续对话立即生效。");
       } else {
-        if (!modelForm.id.trim() || !modelForm.baseUrl.trim() || !modelForm.apiKey.trim()) {
+        const modelId = modelForm.modelId.trim();
+        if (!modelId || !modelForm.baseUrl.trim() || !modelForm.apiKey.trim()) {
           setAdminModelsError({
             code: "invalid_request",
             kind: "invalid",
             title: "缺少必填项",
-            detail: "新增模型需要 id、baseUrl 与密钥。",
+            detail: "新增模型需要模型 ID、Base URL 与 API 密钥。",
             action: null,
             retryable: false,
           });
           return;
         }
+        const registryId = uniqueRegistryModelId(
+          modelId,
+          adminModels.map((model) => model.id),
+        );
         const input: ModelCreateInput = {
-          id: modelForm.id.trim(),
+          id: registryId,
+          provider: registryId.slice(0, 100),
           name: modelForm.name.trim() || undefined,
-          provider: modelForm.provider.trim() || undefined,
-          modelId: modelForm.modelId.trim() || undefined,
+          modelId,
           baseUrl: modelForm.baseUrl.trim(),
           apiKey: modelForm.apiKey.trim(),
           contextWindow,
@@ -2243,34 +2241,6 @@ export default function App() {
                 <form className="model-form" onSubmit={(event) => void submitModelForm(event)}>
                   <h4>{editingModelId ? `编辑模型 ${editingModelId}` : "新增模型"}</h4>
                   <div className="model-form-grid">
-                    <label>
-                      <span className="muted small">模型 ID</span>
-                      <input
-                        value={modelForm.id}
-                        onChange={(event) => setModelForm((form) => ({ ...form, id: event.target.value }))}
-                        disabled={Boolean(editingModelId)}
-                        placeholder="例如 chat-small"
-                        maxLength={128}
-                      />
-                    </label>
-                    <label>
-                      <span className="muted small">展示名称</span>
-                      <input
-                        value={modelForm.name}
-                        onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
-                        placeholder="例如 Chat Small"
-                        maxLength={200}
-                      />
-                    </label>
-                    <label>
-                      <span className="muted small">Provider</span>
-                      <input
-                        value={modelForm.provider}
-                        onChange={(event) => setModelForm((form) => ({ ...form, provider: event.target.value }))}
-                        placeholder="留空使用模型 ID"
-                        maxLength={100}
-                      />
-                    </label>
                     <label className="model-form-wide">
                       <span className="muted small">Base URL</span>
                       <input
@@ -2290,28 +2260,15 @@ export default function App() {
                       />
                     </label>
                     <div className="model-form-wide model-discover-field">
-                      <div className="model-discover-input-row">
-                        <label>
-                          <span className="muted small">上游模型 ID</span>
-                          <input
-                            value={modelForm.modelId}
-                            onChange={(event) =>
-                              setModelForm((form) => ({ ...form, modelId: event.target.value }))
-                            }
-                            placeholder="留空使用模型 ID"
-                            maxLength={200}
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          className="secondary small model-discover-button"
-                          onClick={() => void fetchModelList()}
-                          disabled={modelDiscoverLoading}
-                          aria-label="从服务器获取模型列表"
-                        >
-                          {modelDiscoverLoading ? "获取中…" : "获取模型列表"}
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        className="secondary small model-discover-button"
+                        onClick={() => void fetchModelList()}
+                        disabled={modelDiscoverLoading}
+                        aria-label="从服务器获取模型列表"
+                      >
+                        {modelDiscoverLoading ? "获取中…" : "获取模型列表"}
+                      </button>
                       {modelDiscoverResult ? (
                         <select
                           className="model-discover-select"
@@ -2324,14 +2281,7 @@ export default function App() {
                           onChange={(event) => {
                             const selected = event.target.value;
                             if (!selected) return;
-                            setModelForm((form) => {
-                              const autofill = autofillModelId(form.id, selected);
-                              return {
-                                ...form,
-                                modelId: selected,
-                                ...(autofill ? { id: autofill } : {}),
-                              };
-                            });
+                            setModelForm((form) => ({ ...form, modelId: selected }));
                           }}
                         >
                           <option value="">从服务器选择模型…</option>
@@ -2353,24 +2303,82 @@ export default function App() {
                         </p>
                       ) : null}
                     </div>
-                    <label>
-                      <span className="muted small">上下文上限</span>
+                    <label className="model-form-wide">
+                      <span className="muted small">模型 ID</span>
                       <input
+                        value={modelForm.modelId}
+                        onChange={(event) =>
+                          setModelForm((form) => ({ ...form, modelId: event.target.value }))
+                        }
+                        placeholder="选择上方模型或手动填写模型 ID"
+                        maxLength={200}
+                      />
+                    </label>
+                    <label className="model-form-wide">
+                      <span className="muted small">展示名称</span>
+                      <input
+                        value={modelForm.name}
+                        onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
+                        placeholder="例如 Chat Small"
+                        maxLength={200}
+                      />
+                    </label>
+                    <div className="model-form-wide model-token-field">
+                      <div className="model-token-head">
+                        <label className="muted small" htmlFor="model-context-window">
+                          上下文上限
+                        </label>
+                        <div className="model-token-presets" role="group" aria-label="上下文上限快捷值">
+                          {TOKEN_LIMIT_PRESETS.map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              className="model-token-preset"
+                              onClick={() =>
+                                setModelForm((form) => ({ ...form, contextWindow: preset.value }))
+                              }
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        id="model-context-window"
                         inputMode="numeric"
                         value={modelForm.contextWindow}
                         onChange={(event) => setModelForm((form) => ({ ...form, contextWindow: event.target.value }))}
                         placeholder="131072"
                       />
-                    </label>
-                    <label>
-                      <span className="muted small">输出上限</span>
+                    </div>
+                    <div className="model-form-wide model-token-field">
+                      <div className="model-token-head">
+                        <label className="muted small" htmlFor="model-max-output-tokens">
+                          输出上限
+                        </label>
+                        <div className="model-token-presets" role="group" aria-label="输出上限快捷值">
+                          {TOKEN_LIMIT_PRESETS.map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              className="model-token-preset"
+                              onClick={() =>
+                                setModelForm((form) => ({ ...form, maxOutputTokens: preset.value }))
+                              }
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <input
+                        id="model-max-output-tokens"
                         inputMode="numeric"
                         value={modelForm.maxOutputTokens}
                         onChange={(event) => setModelForm((form) => ({ ...form, maxOutputTokens: event.target.value }))}
                         placeholder="4096"
                       />
-                    </label>
+                    </div>
                   </div>
                   <div className="model-form-checks">
                     <label className="checkbox-row">
