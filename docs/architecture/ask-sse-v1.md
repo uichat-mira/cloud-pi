@@ -119,7 +119,7 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 {"seq":9,"code":"RATE_LIMITED","message":"…","retryable":true,"retryAfterMs":3000}
 ```
 
-`code` 封闭集合：`INVALID_REQUEST`、`UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`CONFLICT`、`RATE_LIMITED`、`BUDGET_EXCEEDED`、`TIMEOUT`、`UPSTREAM_FAILED`、`CANCELLED`、`EVENTS_EXPIRED`。
+`code` 封闭集合：`INVALID_REQUEST`、`UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`CONFLICT`、`RATE_LIMITED`、`BUDGET_EXCEEDED`、`TIMEOUT`、`TOOL_BUDGET_EXHAUSTED`、`UPSTREAM_FAILED`、`CANCELLED`、`EVENTS_EXPIRED`（AGT-166 新增 `TOOL_BUDGET_EXHAUSTED`：运行级工具调用预算触顶，`retryable:false`，提示用户简化请求后重试；已有部分 `delta` 会保留）。
 客户端**只按 code 分支**，不解析 `message`。
 
 5. 心跳：每 15s 发送一行注释 `: ping`（**不是事件**，不占 seq，不触发客户端状态变化）。

@@ -21,7 +21,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { classifyError, RuntimeError } from "./errors.mjs";
+import { classifyError, RuntimeError, TOOL_BUDGET_EXHAUSTED_MESSAGE } from "./errors.mjs";
 import { CONFIG_KEYS, describeConfig, loadConfig, normalizeConfig, redactSecrets } from "./config.mjs";
 import { createModelRuntime } from "./provider.mjs";
 import { redactOpaqueHandles } from "./redaction.mjs";
@@ -114,6 +114,7 @@ function createRunGuard({ capture, allowedTools, maxToolCalls, onEvent, secrets 
       if (executed >= maxToolCalls) {
         record.status = "blocked";
         record.reason = "tool_budget_exhausted";
+        capture.budgetExhausted = true;
         return {
           block: true,
           reason: `tool_budget_exhausted: this run allows at most ${maxToolCalls} tool calls`,
@@ -280,7 +281,7 @@ export async function createAgentRuntime(options = {}) {
       // random UUID for callers that never persist.
       const runId = typeof generateRunId === "function" ? generateRunId() : randomUUID();
       const startedAt = Date.now();
-      const capture = { records: new Map(), order: [] };
+      const capture = { records: new Map(), order: [], budgetExhausted: false };
 
       let timedOut = false;
       let cancelled = false;
@@ -579,6 +580,12 @@ function buildRunRecord({ runId, config, capture, session, promptError, timedOut
   } else if (promptError) {
     status = "failed";
     error = classifyError(promptError, { secrets });
+  } else if (capture.budgetExhausted) {
+    // The tool-budget gate terminated the loop. Pi reports the underlying
+    // model turn as a normal stop, so without this check the run would look
+    // successful with an empty answer even though its work was cut short.
+    status = "failed";
+    error = classifyError(new RuntimeError("tool_budget_exhausted", TOOL_BUDGET_EXHAUSTED_MESSAGE), { secrets });
   } else if (idleTimedOut) {
     status = "timeout";
     error = classifyError(new Error(`session did not become idle within ${IDLE_GRACE_MS}ms`), {

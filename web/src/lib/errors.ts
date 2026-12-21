@@ -82,6 +82,15 @@ export function describeSseError(code: string, options: ErrorOptions = {}): Erro
       );
     case "TIMEOUT":
       return info(code, "transient", "回答超时", "模型在限定时间内没有完成回答。", "可以重试这次提问。", true);
+    case "TOOL_BUDGET_EXHAUSTED":
+      return info(
+        code,
+        "invalid",
+        "工具调用次数已达上限",
+        "本次回答需要的工具调用次数超过了上限，未能完成全部步骤。",
+        "请简化请求后重试。",
+        false,
+      );
     case "UPSTREAM_FAILED":
       return info(code, "transient", "模型服务暂时不可用", "上游生成服务出错，本次回答已终止。", "请稍后重试。", true);
     case "CANCELLED":

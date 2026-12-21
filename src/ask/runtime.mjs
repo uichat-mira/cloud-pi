@@ -23,11 +23,19 @@ export function mapAskRuntimeResult(record) {
     typeof usage.outputTokens === "number" ? usage.outputTokens : Number.isFinite(usage.output) ? usage.output : 0;
   const total = typeof usage.totalTokens === "number" ? usage.totalTokens : input + output;
   const status = raw.status === "completed" ? "succeeded" : raw.status;
+  const rawError = raw.error && typeof raw.error === "object" ? raw.error : null;
+  const error = rawError
+    ? {
+        code: typeof rawError.code === "string" ? rawError.code : "provider_error",
+        message: typeof rawError.message === "string" ? rawError.message : "",
+      }
+    : null;
   return {
     status,
     text: typeof raw.text === "string" ? raw.text : "",
     stopReason: status === "succeeded" ? "stop" : "error",
     usage: { input, output, total, usageSource: usage.source === "unknown" ? "estimated" : "provider" },
+    ...(error ? { error } : {}),
   };
 }
 
@@ -36,7 +44,9 @@ export function mapAskRuntimeResult(record) {
  * round-trips (search → read → answer); a plain ask stays single-turn.
  */
 export const ASK_RUNTIME_LIMITS = Object.freeze({
-  maxTurnsWithTools: 7,
+  // Covers a full research + file/office chain (for example 6 research calls
+  // plus workspace_write / office_create_docx) without terminating midway.
+  maxTurnsWithTools: 16,
   maxTurnsPlain: 1,
 });
 
