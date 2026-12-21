@@ -27,6 +27,7 @@
 import { createHash } from "node:crypto";
 import { ASK_QUOTA_ERROR, AskQuotaError, createAskQuota } from "../ask/quota.mjs";
 import { generateAskRunId } from "../ask/store.mjs";
+import { TOOL_BUDGET_EXHAUSTED_MESSAGE } from "../errors.mjs";
 import { sanitizeToolSummary } from "../tool-observation.mjs";
 import { createAskStream, isTerminalAskEvent } from "./ask-stream.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
@@ -62,6 +63,10 @@ function invalid(message) {
 
 function notFound() {
   return new ApiError(API_ERROR.NOT_FOUND, "ask run not found");
+}
+
+function isToolBudgetExhausted(result) {
+  return typeof result?.error?.code === "string" && result.error.code.toLowerCase() === "tool_budget_exhausted";
 }
 
 function unavailable(message) {
@@ -712,7 +717,7 @@ export function createAskService({
       return;
     }
 
-    if (result.status === "succeeded") {
+    if (result.status === "succeeded" && !isToolBudgetExhausted(result)) {
       const usage = projectUsage(result.usage) ?? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" };
       const finishReason = result.stopReason === "length" ? "length" : "stop";
       await terminate(ownerAccountId, runId, {
@@ -726,6 +731,26 @@ export function createAskService({
             finishReason,
             usage,
             ...(Number.isFinite(result.durationMs) ? { durationMs: result.durationMs } : {}),
+          },
+        },
+      });
+      return;
+    }
+
+    if (isToolBudgetExhausted(result)) {
+      await terminate(ownerAccountId, runId, {
+        status: "error",
+        finishReason: "error",
+        answer: typeof result.text === "string" ? result.text : "",
+        event: {
+          type: "error",
+          data: {
+            code: "TOOL_BUDGET_EXHAUSTED",
+            message:
+              typeof result.error?.message === "string" && result.error.message.length > 0
+                ? result.error.message
+                : TOOL_BUDGET_EXHAUSTED_MESSAGE,
+            retryable: false,
           },
         },
       });

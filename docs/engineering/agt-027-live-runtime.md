@@ -93,7 +93,7 @@ try {
 
 - `allowedTools`：**执行**白名单，默认空（fail closed）。空值表示任何工具都不能执行。
 - `exposedTools`：模型**可见**的工具；默认与 `allowedTools` 相同。二者分开时，可见但未授权的调用会在 `tool_call` 钩子被拒绝，返回 `tool_not_granted`，且**不会**进入工具执行体。
-- `maxToolCalls`：超过预算的调用返回 `tool_budget_exhausted` 并拒绝执行；是否终止当前批次由 Pi 对同一批全部工具结果的处理决定。
+- `maxToolCalls`：超过预算的调用返回 `tool_budget_exhausted`、拒绝执行并终止本次 run；run record 记为 `failed`（`error.code="tool_budget_exhausted"`），已产生的部分正文保留在 `text` 中。
 - 内置 `read` / `bash` / `edit` / `write` 默认不暴露（`tools: []`），除非调用方显式允许。
 
 ### Run record（稳定契约）
@@ -116,7 +116,7 @@ try {
 }
 ```
 
-`status`：`succeeded | failed | timeout | cancelled`。超时是**整个 run 的硬截止时间**（含 session 装配）；到期后中止并在有界等待后返回 `timeout`，即使工具忽略 AbortSignal。调用方在 run 开始前已取消时不会启动模型或工具。错误分类：`config_error`、`auth_error`、`model_not_found`、`rate_limit`、`invalid_request`、`provider_unavailable`、`network_error`、`timeout`、`cancelled`、`tool_denied`、`tool_budget_exhausted`、`tool_error`、`provider_error`。消息在写出前统一脱敏并截断。
+`status`：`succeeded | failed | timeout | cancelled`。超时是**整个 run 的硬截止时间**（含 session 装配）；到期后中止并在有界等待后返回 `timeout`，即使工具忽略 AbortSignal。调用方在 run 开始前已取消时不会启动模型或工具。工具调用预算触顶时 run 以 `failed` 结束、错误码为 `tool_budget_exhausted`，而不是返回成功 + 空文本。错误分类：`config_error`、`auth_error`、`model_not_found`、`rate_limit`、`invalid_request`、`provider_unavailable`、`network_error`、`timeout`、`cancelled`、`tool_denied`、`tool_budget_exhausted`、`tool_error`、`provider_error`。消息在写出前统一脱敏并截断。
 
 ## 5. 安全边界
 

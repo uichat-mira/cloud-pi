@@ -146,6 +146,7 @@ test("AGT-119 SSE error codes map to distinct actionable copy", () => {
   const budget = describeSseError("BUDGET_EXCEEDED");
   const cancelled = describeSseError("CANCELLED");
   const expired = describeSseError("EVENTS_EXPIRED");
+  const toolBudget = describeSseError("TOOL_BUDGET_EXHAUSTED");
 
   assert.equal(conflict.kind, "conflict");
   assert.match(conflict.action, /取消|等待/);
@@ -156,6 +157,9 @@ test("AGT-119 SSE error codes map to distinct actionable copy", () => {
   assert.equal(cancelled.kind, "cancelled");
   assert.equal(cancelled.retryable, false);
   assert.match(expired.detail, /最终回答/);
+  assert.equal(toolBudget.kind, "invalid");
+  assert.match(toolBudget.title, /工具调用/);
+  assert.match(toolBudget.action, /简化/);
 
   assert.notEqual(conflict.title, rate.title);
   assert.notEqual(rate.title, budget.title);

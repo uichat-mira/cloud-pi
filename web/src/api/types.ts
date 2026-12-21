@@ -314,6 +314,7 @@ export type AskErrorCode =
   | "RATE_LIMITED"
   | "BUDGET_EXCEEDED"
   | "TIMEOUT"
+  | "TOOL_BUDGET_EXHAUSTED"
   | "UPSTREAM_FAILED"
   | "CANCELLED"
   | "EVENTS_EXPIRED";

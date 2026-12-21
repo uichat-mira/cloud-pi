@@ -9,6 +9,9 @@ import { redactSecrets } from "./config.mjs";
 
 const RETRYABLE = new Set(["rate_limit", "provider_unavailable", "network_error"]);
 
+/** Stable user-facing copy for a run that exhausted its tool-call budget. */
+export const TOOL_BUDGET_EXHAUSTED_MESSAGE = "工具调用次数已达上限，请简化请求后重试";
+
 /** Error raised by the runtime itself; carries a stable machine-readable code. */
 export class RuntimeError extends Error {
   constructor(code, message, options = {}) {

@@ -267,11 +267,13 @@ test("AGT-123 Ask adapter raises the tool turn budget to the agreed range", asyn
   });
   await adapter.run("question", { customTools: [fakeTool(SEARCH, async () => searchResult("ok"))] });
   assert.equal(calls[0].limits.maxTurns, ASK_RUNTIME_LIMITS.maxTurnsWithTools);
-  assert.ok(calls[0].limits.maxTurns >= 6 && calls[0].limits.maxTurns <= 8);
+  assert.equal(ASK_RUNTIME_LIMITS.maxTurnsWithTools, 16);
+  assert.ok(calls[0].limits.maxTurns >= 16);
   assert.equal(calls[0].limits.maxToolCalls, calls[0].limits.maxTurns);
 
   await adapter.run("plain", { customTools: [] });
   assert.equal(calls[1].limits.maxTurns, 1);
+  assert.equal(ASK_RUNTIME_LIMITS.maxTurnsPlain, 1);
   assert.equal(calls[1].limits.maxToolCalls, undefined);
 });
 

@@ -207,6 +207,8 @@ describe("AGT-027 T3: a granted tool executes through the real Pi pipeline", () 
         ["spy_tool", "blocked", "tool_budget_exhausted"],
       ],
     );
+    assert.equal(record.status, "failed", "budget exhaustion must not be reported as success");
+    assert.equal(record.error.code, "tool_budget_exhausted");
   });
 });
 
