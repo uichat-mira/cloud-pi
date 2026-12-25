@@ -11,6 +11,7 @@
  */
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { maskId } from "./config.mjs";
+import { FEISHU_GROUP_HISTORY_DEFAULTS, normalizeFeishuGroupHistory } from "./history.mjs";
 
 const BOT_INFO_PATH = "/open-apis/bot/v3/info";
 
@@ -379,6 +380,41 @@ export function createFeishuTransport({
     return { messageId };
   }
 
+  /**
+   * Read the recent messages of a group chat through `im.v1.message.list` and
+   * return normalized oldest→newest entries, excluding the triggering message.
+   * The caller treats any failure as "no history" rather than failing the turn.
+   */
+  async function listGroupHistory(chatId, { excludeMessageId, limit, pageSize } = {}) {
+    if (typeof chatId !== "string" || !RECEIVE_ID_PATTERN.chat_id.test(chatId)) {
+      const error = new Error("Feishu group history requires a valid chat id");
+      error.code = "invalid_chat_id";
+      throw error;
+    }
+    const safePageSize = Number.isInteger(pageSize)
+      ? Math.max(1, Math.min(FEISHU_GROUP_HISTORY_DEFAULTS.pageSize, pageSize))
+      : FEISHU_GROUP_HISTORY_DEFAULTS.pageSize;
+    const response = await client.im.message.list({
+      params: {
+        container_id_type: "chat",
+        container_id: chatId,
+        sort_type: "ByCreateTimeDesc",
+        page_size: safePageSize,
+        with_sender_name: true,
+      },
+    });
+    if (typeof response?.code === "number" && response.code !== 0) {
+      const error = new Error(`Feishu history list failed: code=${response.code}`);
+      error.code = "feishu_api_error";
+      error.feishuCode = response.code;
+      throw error;
+    }
+    return normalizeFeishuGroupHistory(response?.data?.items, {
+      excludeMessageId,
+      limit: Number.isInteger(limit) && limit > 0 ? limit : FEISHU_GROUP_HISTORY_DEFAULTS.limit,
+    });
+  }
+
   function stop() {
     if (!started) return;
     started = false;
@@ -398,6 +434,7 @@ export function createFeishuTransport({
     stop,
     reply,
     send,
+    listGroupHistory,
     probeBotOpenId,
     getBotOpenId: () => botOpenId,
     /** Read-only diagnostics for live evidence: isolation + shared defaults. */

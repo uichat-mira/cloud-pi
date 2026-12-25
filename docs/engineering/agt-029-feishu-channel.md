@@ -120,6 +120,13 @@ src/channels/feishu/
 open_id 匹配；未开启“获取群组中所有消息”时，未 @ 的群消息不会到达，这是平台过滤，
 不是本适配器漏判。
 
+群 @ 回复会通过 `im.v1.message.list`（`container_id_type=chat`，按时间倒序）读取本群最近
+聊天记录，作为不可信上下文附带在提示词中：只取真人文本消息，排除当前触发消息、机器人/
+应用消息、已删除与非文本消息，默认最多 30 条 / 4000 字 / 单条 800 字。应用需具备读取
+会话历史消息的权限（如 `im:message:readonly`，以飞书后台该接口的权限要求为准）。读取失败
+（无权限、限流等）时降级为仅当前消息并记录 `feishu_group_history_unavailable` 警告，不影响
+正常回复。群聊仍走独立、无工具、无状态 runtime，不读写绑定账号的私聊会话。
+
 ## 7. 命令与本地验证
 
 ```bash
@@ -161,5 +168,6 @@ T3 的 faux 模型只替代模型边界，Session 组装、extension、工具权
 5. 回复没有应用级重试；依赖 SDK 连接重连，投递失败只记录 outcome。
 6. 卡片按钮回调（webhook/card action）未实现。
 7. `FEISHU_ALLOWED_CHAT_IDS` 是 POC 本地允许列表，不是 Cloud Auth 正式群授权管理。
-8. 群聊不读取非 @ 消息作为上下文（隐私边界待产品另行决定）。
+8. 群聊非 @ 消息仍不主动参与对话；仅在群 @ 时通过 `im.v1.message.list` 拉取最近群文本
+   消息作为上下文（不缓存、不持久化，读取失败降级为无历史）。
 9. Live 未稳定复现 `/stop` 的人工窗口；Adapter abort 与真实 Pi Session AbortSignal 由 T2/T3 覆盖。
