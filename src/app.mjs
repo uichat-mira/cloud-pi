@@ -780,6 +780,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
           ask: askService,
           publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
           env,
+          generateRunId: collaborators.generateRunId,
           logger: { warn: (detail) => log({ level: "warn", event: "cloud_agent_native_im", detail }) },
         });
         await nativeChannels.start();

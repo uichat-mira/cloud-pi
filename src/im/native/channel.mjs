@@ -4,17 +4,20 @@
  * After a QR binding succeeds this manager keeps exactly one connection per
  * active account/platform binding:
  *
- *   QQ     official QQBot SDK WebSocket; C2C text only
+ *   QQ     official QQBot SDK WebSocket; C2C text and group @ text
  *   WeChat iLink long-poll `getupdates`; text only
  *
- * Inbound text is routed through the shared `binding-turn` runner, so account
- * resolution, conversation ownership and the model call stay identical to the
- * octop sidecar path. This module never accepts an account id from the IM side:
- * the binding record is the only source of the owning account.
+ * Inbound C2C text is routed through the shared `binding-turn` runner, so
+ * account resolution, conversation ownership and the model call stay identical
+ * to the octop sidecar path. QQ group @ messages use a separate stateless,
+ * tool-free runner and never touch the bound account conversation. This module
+ * never accepts an account id from the IM side: the binding record is the only
+ * source of the owning account.
  */
 import { IM_PLATFORM_LABELS } from "../bindings.mjs";
 import { createBindingTurnRunner } from "../binding-turn.mjs";
 import { NATIVE_ERROR_CODES, NativeTransportError, sanitizeSummary, text } from "./errors.mjs";
+import { createQqGroupAgentRunner } from "./qq-runner.mjs";
 import { assertWeixinBaseUrl, createWeixinIlinkClient } from "./weixin.mjs";
 
 const MESSAGE_ITEM_TEXT = 1;
@@ -48,6 +51,29 @@ function senderMatchesBinding(binding, senderId) {
   return Boolean(expected) && Boolean(actual) && actual === expected;
 }
 
+function qqGroupMentioned(message, appId) {
+  if (message?.rawEventType === "GROUP_AT_MESSAGE_CREATE") return true;
+  if (Array.isArray(message?.mentions) && message.mentions.some((mention) => mention?.is_you === true)) {
+    return true;
+  }
+  const content = text(message?.content);
+  if (!appId || !content) return false;
+  return content.includes(`<@!${appId}>`) || content.includes(`<@${appId}>`);
+}
+
+function stripQqMentionMarkup(content) {
+  return text(content).replace(/<@!?[^>]+>/g, "").trim();
+}
+
+function qqGroupReplyTarget(message) {
+  const target = message?.replyTarget;
+  if (target?.scope === "group" && text(target.targetId)) return target;
+  const groupOpenid = text(message?.groupOpenid);
+  if (!groupOpenid) return null;
+  const msgId = text(message?.messageId);
+  return { scope: "group", targetId: groupOpenid, ...(msgId ? { msgId } : {}) };
+}
+
 function extractWeixinText(message) {
   const items = Array.isArray(message?.item_list) ? message.item_list : [];
   const parts = [];
@@ -70,7 +96,9 @@ function extractWeixinText(message) {
  * @param {Record<string,string|undefined>} [options.env]
  * @param {typeof fetch} [options.fetchImpl]
  * @param {Function} [options.qqBotFactory] async (credentials) => QQBot-like
+ * @param {Function} [options.qqGroupRunnerFactory] async () => QQ group chat runner (tests)
  * @param {Function} [options.weixinClientFactory] (credentials) => iLink client
+ * @param {() => string} [options.generateRunId] shared run id generator
  * @param {() => number} [options.now]
  * @param {object} [options.logger]
  * @param {number} [options.reconcileIntervalMs]
@@ -86,7 +114,9 @@ export function createNativeImChannelManager({
   env = process.env,
   fetchImpl = globalThis.fetch,
   qqBotFactory = null,
+  qqGroupRunnerFactory = null,
   weixinClientFactory = null,
+  generateRunId,
   now = () => Date.now(),
   logger = {},
   reconcileIntervalMs = DEFAULT_RECONCILE_INTERVAL_MS,
@@ -127,6 +157,33 @@ export function createNativeImChannelManager({
   let timer = null;
   let stopped = false;
   let reconciling = null;
+  let qqGroupRunner = null;
+  let qqGroupRunnerPromise = null;
+
+  async function getQqGroupRunner() {
+    if (qqGroupRunner) return qqGroupRunner;
+    if (!qqGroupRunnerPromise) {
+      qqGroupRunnerPromise = (async () => {
+        const runner =
+          typeof qqGroupRunnerFactory === "function"
+            ? await qqGroupRunnerFactory()
+            : createQqGroupAgentRunner({ env, generateRunId });
+        if (!runner || typeof runner.runTurn !== "function") {
+          throw new NativeTransportError(
+            NATIVE_ERROR_CODES.notConfigured,
+            "the QQ group runner is unavailable",
+            "qq_group_runner_invalid",
+          );
+        }
+        qqGroupRunner = runner;
+        return runner;
+      })();
+      qqGroupRunnerPromise.catch(() => {
+        qqGroupRunnerPromise = null;
+      });
+    }
+    return await qqGroupRunnerPromise;
+  }
 
   async function resolveQqBotFactory() {
     if (typeof qqBotFactory === "function") return qqBotFactory;
@@ -159,8 +216,38 @@ export function createNativeImChannelManager({
     }
 
     let stopped = false;
+
+    async function handleGroupMessage(message) {
+      if (stopped) return;
+      if (message?.senderIsBot === true || message?.author?.isBot === true) return;
+      if (!qqGroupMentioned(message, credentials.appId)) return;
+      const content = stripQqMentionMarkup(message?.content);
+      if (!content) return;
+      const target = qqGroupReplyTarget(message);
+      if (!target) return;
+      let runner;
+      try {
+        runner = await getQqGroupRunner();
+      } catch (error) {
+        logger.warn?.(`native: qq group runner unavailable (${sanitizeSummary(error?.message) || error?.code || "unknown"})`);
+        return;
+      }
+      if (stopped) return;
+      try {
+        const result = await runner.runTurn({ text: content });
+        if (!stopped && result?.text) await bot.sendText(target, result.text);
+      } catch (error) {
+        logger.warn?.(`native: qq group turn failed (${error?.code ?? error?.name ?? "error"})`);
+      }
+    }
+
     bot.on("message", async (_ctx, message) => {
-      if (stopped || message?.kind !== "c2c") return;
+      if (stopped) return;
+      if (message?.kind === "group") {
+        await handleGroupMessage(message);
+        return;
+      }
+      if (message?.kind !== "c2c") return;
       const externalUserId = text(message?.author?.id ?? message?.senderId);
       const content = text(message?.content);
       if (!externalUserId || !content) return;
@@ -367,7 +454,15 @@ export function createNativeImChannelManager({
       timer = null;
       const current = [...workers.values()];
       workers.clear();
-      await Promise.all(current.map((worker) => worker.stop().catch(() => {})));
+      const groupRunner = qqGroupRunner;
+      qqGroupRunner = null;
+      qqGroupRunnerPromise = null;
+      await Promise.all([
+        ...current.map((worker) => worker.stop().catch(() => {})),
+        ...(groupRunner && typeof groupRunner.dispose === "function"
+          ? [Promise.resolve().then(() => groupRunner.dispose()).catch(() => {})]
+          : []),
+      ]);
     },
     get size() {
       return workers.size;

@@ -12,7 +12,7 @@ kept as an explicit fallback.
 
 | Platform | QR login | Private text |
 | --- | --- | --- |
-| `qq` | `@tencent-connect/qqbot-connector` `startQrConnect` | `@tencent-connect/qqbot-nodejs` `QQBot` WebSocket, C2C only |
+| `qq` | `@tencent-connect/qqbot-connector` `startQrConnect` | `@tencent-connect/qqbot-nodejs` `QQBot` WebSocket, C2C text and group @ text |
 | `wechat` | iLink `get_bot_qrcode` / `get_qrcode_status` | iLink `getupdates` / `sendmessage`, text only |
 
 ```text
@@ -77,8 +77,12 @@ The legacy `sidecar_*` codes are unchanged for the `octop` path.
 - Inbound text resolves its account only from the persisted binding index; an
   IM sender cannot supply an account id. Unbound users receive binding
   guidance and never reach the model.
-- Only C2C text is handled. Group messages, files, images, voice and streaming
-  are intentionally out of scope.
+- QQ handles C2C text and group messages that explicitly @ the bot. Group
+  replies use a stateless, tool-free runner: they never read or write the bound
+  account conversation, memory, tools or credentials, and `@` gate failures,
+  non-`@` group messages and bot-authored messages are ignored. WeChat stays
+  C2C text only. Files, images, voice, streaming and channel/guild messages
+  remain out of scope.
 
 ## Dependency and license notes
 
