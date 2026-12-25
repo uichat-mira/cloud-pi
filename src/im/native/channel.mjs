@@ -18,6 +18,7 @@ import { IM_PLATFORM_LABELS } from "../bindings.mjs";
 import { createBindingTurnRunner } from "../binding-turn.mjs";
 import { NATIVE_ERROR_CODES, NativeTransportError, sanitizeSummary, text } from "./errors.mjs";
 import { createQqGroupAgentRunner } from "./qq-runner.mjs";
+import { createQqGroupHistoryStore } from "./qq-group-history.mjs";
 import { assertWeixinBaseUrl, createWeixinIlinkClient } from "./weixin.mjs";
 
 const MESSAGE_ITEM_TEXT = 1;
@@ -159,6 +160,7 @@ export function createNativeImChannelManager({
   let reconciling = null;
   let qqGroupRunner = null;
   let qqGroupRunnerPromise = null;
+  const qqGroupHistory = createQqGroupHistoryStore();
 
   async function getQqGroupRunner() {
     if (qqGroupRunner) return qqGroupRunner;
@@ -220,11 +222,21 @@ export function createNativeImChannelManager({
     async function handleGroupMessage(message) {
       if (stopped) return;
       if (message?.senderIsBot === true || message?.author?.isBot === true) return;
-      if (!qqGroupMentioned(message, credentials.appId)) return;
       const content = stripQqMentionMarkup(message?.content);
       if (!content) return;
       const target = qqGroupReplyTarget(message);
-      if (!target) return;
+      const groupKey = text(message?.groupOpenid) || text(target?.targetId);
+      if (!groupKey) return;
+      const mentioned = qqGroupMentioned(message, credentials.appId);
+      const history = qqGroupHistory.list(groupKey);
+      qqGroupHistory.append(groupKey, {
+        messageId: text(message?.messageId),
+        senderId: text(message?.author?.id ?? message?.senderId),
+        senderName: text(message?.author?.name ?? message?.senderName),
+        content,
+        at: now(),
+      });
+      if (!mentioned || !target) return;
       let runner;
       try {
         runner = await getQqGroupRunner();
@@ -234,7 +246,7 @@ export function createNativeImChannelManager({
       }
       if (stopped) return;
       try {
-        const result = await runner.runTurn({ text: content });
+        const result = await runner.runTurn({ text: content, history });
         if (!stopped && result?.text) await bot.sendText(target, result.text);
       } catch (error) {
         logger.warn?.(`native: qq group turn failed (${error?.code ?? error?.name ?? "error"})`);
@@ -457,6 +469,7 @@ export function createNativeImChannelManager({
       const groupRunner = qqGroupRunner;
       qqGroupRunner = null;
       qqGroupRunnerPromise = null;
+      qqGroupHistory.clearAll();
       await Promise.all([
         ...current.map((worker) => worker.stop().catch(() => {})),
         ...(groupRunner && typeof groupRunner.dispose === "function"

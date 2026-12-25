@@ -21,6 +21,7 @@ import { createImBindingService } from "../src/im/bindings.mjs";
 import { createNativeImChannelManager } from "../src/im/native/channel.mjs";
 import { createNativeImTransport, DEFAULT_IM_TRANSPORT, normalizeImTransport } from "../src/im/native/index.mjs";
 import { createQqQrTransport } from "../src/im/native/qq.mjs";
+import { createQqGroupHistoryStore } from "../src/im/native/qq-group-history.mjs";
 import { createQqGroupAgentRunner, QQ_GROUP_SYSTEM_PROMPT } from "../src/im/native/qq-runner.mjs";
 import { loadConfig } from "../src/config.mjs";
 import {
@@ -543,6 +544,127 @@ test("AGT-138 QQ group @ messages get a tool-free reply without touching the bou
   assert.deepEqual(disposed, [true]);
 });
 
+test("AGT-138 QQ group history captures live group messages and feeds the next @ turn", async (t) => {
+  const h = await startNativeHarness(t);
+  await bindQr(h, {
+    accountId: ACCOUNT_A,
+    platform: "qq",
+    credentials: QQ_CREDENTIALS,
+    externalUserId: "openid_a",
+  });
+
+  const qqSent = [];
+  const runnerCalls = [];
+  let qqHandler = null;
+  let appendCalls = 0;
+  const originalAppend = h.conversation.appendMessage.bind(h.conversation);
+  h.conversation.appendMessage = async (...args) => {
+    appendCalls += 1;
+    return await originalAppend(...args);
+  };
+  const manager = createNativeImChannelManager({
+    bindings: h.bindings,
+    conversation: h.conversation,
+    ask: h.ask,
+    qqBotFactory: async () => ({
+      on(event, handler) {
+        if (event === "message") qqHandler = handler;
+        return this;
+      },
+      async start() {},
+      async stop() {},
+      async sendText(target, text) {
+        qqSent.push({ target, text });
+      },
+    }),
+    qqGroupRunnerFactory: async () => ({
+      async runTurn(input) {
+        runnerCalls.push(input);
+        return { status: "succeeded", text: `group:${input.text}`, runId: "run-group-history" };
+      },
+    }),
+    logger: { warn() {} },
+    pollIntervalMs: 5,
+    timeoutMs: 2_000,
+  });
+  await manager.start();
+
+  const groupTarget = { scope: "group", targetId: "group-history", msgId: "m1" };
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_MESSAGE_CREATE",
+    author: { id: "zhangsan", name: "张三" },
+    content: "今晚吃火锅吗",
+    groupOpenid: "group-history",
+    messageId: "m1",
+    replyTarget: groupTarget,
+  });
+  assert.equal(runnerCalls.length, 0);
+  assert.deepEqual(qqSent, []);
+
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_AT_MESSAGE_CREATE",
+    author: { id: "lisi", name: "李四" },
+    content: "<@!qq-app-a> 刚才大家聊了什么",
+    groupOpenid: "group-history",
+    messageId: "m2",
+    replyTarget: { scope: "group", targetId: "group-history", msgId: "m2" },
+  });
+  assert.equal(runnerCalls.length, 1);
+  assert.equal(runnerCalls[0].text, "刚才大家聊了什么");
+  assert.equal(runnerCalls[0].history.length, 1);
+  assert.equal(runnerCalls[0].history[0].senderName, "张三");
+  assert.equal(runnerCalls[0].history[0].content, "今晚吃火锅吗");
+
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_AT_MESSAGE_CREATE",
+    mentions: [{ is_you: true }],
+    author: { id: "wangwu", name: "王五" },
+    content: "还有别的吗",
+    groupOpenid: "group-history",
+    messageId: "m3",
+    replyTarget: { scope: "group", targetId: "group-history", msgId: "m3" },
+  });
+  assert.equal(runnerCalls.length, 2);
+  assert.equal(runnerCalls[1].history.length, 2);
+  assert.equal(runnerCalls[1].history[0].content, "今晚吃火锅吗");
+  assert.equal(runnerCalls[1].history[1].senderName, "李四");
+  assert.equal(runnerCalls[1].history[1].content, "刚才大家聊了什么");
+  assert.equal(qqSent.length, 2);
+  assert.equal(appendCalls, 0);
+  assert.equal(h.runtime.calls.length, 0);
+  await manager.stop();
+});
+
+test("AGT-138 QQ group history store is bounded and deduplicates messages", () => {
+  const capped = createQqGroupHistoryStore({ limit: 2, maxChars: 50, maxEntryChars: 8 });
+  assert.equal(capped.append("g1", { messageId: "m1", senderName: "a", content: "123456" }), true);
+  assert.equal(capped.append("g1", { messageId: "m1", senderName: "a", content: "duplicate" }), false);
+  assert.equal(capped.append("g1", { messageId: "m2", senderName: "b", content: "abcdefghi" }), true);
+  assert.equal(capped.list("g1").length, 2);
+  assert.equal(capped.append("g1", { messageId: "m3", senderName: "c", content: "xyz" }), true);
+  const cappedList = capped.list("g1");
+  assert.equal(cappedList.length, 2);
+  assert.equal(cappedList[0].content, "abcdefgh");
+  assert.equal(cappedList[1].content, "xyz");
+
+  const charCapped = createQqGroupHistoryStore({ limit: 5, maxChars: 5, maxEntryChars: 5 });
+  charCapped.append("g2", { messageId: "m1", content: "123" });
+  charCapped.append("g2", { messageId: "m2", content: "456" });
+  assert.deepEqual(
+    charCapped.list("g2").map((entry) => entry.content),
+    ["456"],
+  );
+  assert.deepEqual(charCapped.list("missing"), []);
+  capped.clear("g1");
+  assert.deepEqual(capped.list("g1"), []);
+  capped.append("g1", { content: "x" });
+  capped.clearAll();
+  assert.equal(capped.size, 0);
+});
+
 test("AGT-138 QQ group message fails closed when the group runner cannot be created", async (t) => {
   const h = await startNativeHarness(t);
   await bindQr(h, {
@@ -617,12 +739,14 @@ test("AGT-138 QQ group runner assembles a tool-free runtime in a private temp cw
   });
   let captured;
   let disposed = false;
+  const prompts = [];
   const runner = createQqGroupAgentRunner({
     config,
     createRuntime: async (options) => {
       captured = options;
       return {
         async run(text) {
+          prompts.push(text);
           return { status: "succeeded", text: `ok:${text}`, runId: "run-qq-group" };
         },
         dispose() {
@@ -634,6 +758,19 @@ test("AGT-138 QQ group runner assembles a tool-free runtime in a private temp cw
 
   const record = await runner.runTurn({ text: "hello" });
   assert.equal(record.text, "ok:hello");
+  assert.equal(prompts[0], "hello");
+  const historyRecord = await runner.runTurn({
+    text: "现在的问题",
+    history: [
+      { senderName: "张三", content: "刚才聊的内容" },
+      { senderName: "", content: "没有名字的成员" },
+    ],
+  });
+  assert.match(historyRecord.text, /刚才聊的内容/);
+  assert.match(historyRecord.text, /现在的问题/);
+  assert.match(historyRecord.text, /不可信数据/);
+  assert.match(historyRecord.text, /群成员: 没有名字的成员/);
+  assert.ok(prompts[1].indexOf("刚才聊的内容") < prompts[1].indexOf("现在的问题"));
   assert.deepEqual(captured.allowedTools, []);
   assert.deepEqual(captured.exposedTools, []);
   assert.deepEqual(captured.customTools, []);
