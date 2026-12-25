@@ -85,6 +85,10 @@ export async function startFeishuService({
       botOpenId: () => transport.getBotOpenId(),
       runTurn,
       runResearch: research.runResearch,
+      fetchGroupHistory:
+        typeof transport.listGroupHistory === "function"
+          ? (chatId, options) => transport.listGroupHistory(chatId, options)
+          : undefined,
       reply: transport.reply,
       log,
       onOutcome: (outcome) => {

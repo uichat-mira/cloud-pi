@@ -175,6 +175,8 @@ export function buildResearchReply(record, { maxChars = MAX_RESEARCH_REPLY_CHARS
  * @param {Function} [options.runResearch] async ({topic, chatId, chatType, messageId, signal}) =>
  *   research record `{status, runId, report, reportUnavailable?, durationMs?}`; when absent an
  *   explicit research command fails closed without starting a run
+ * @param {Function} [options.fetchGroupHistory] async (chatId, {excludeMessageId}) =>
+ *   recent group text entries ordered oldest→newest; failures degrade to no history
  * @param {Function} options.reply async (messageId, text) => {messageId?}
  * @param {object} [options.dedupe] dedupe store (tests/injection)
  * @param {Function} [options.onOutcome] observes every decision/outcome (no message text)
@@ -184,6 +186,7 @@ export function createFeishuChannel({
   botOpenId,
   runTurn,
   runResearch,
+  fetchGroupHistory,
   reply,
   dedupe = createDedupeStore(),
   onOutcome,
@@ -373,6 +376,20 @@ export function createFeishuChannel({
           });
         }
       } else {
+        let history;
+        if (event.chatType === "group" && typeof fetchGroupHistory === "function") {
+          try {
+            const fetched = await fetchGroupHistory(event.chatId, { excludeMessageId: event.messageId });
+            if (Array.isArray(fetched) && fetched.length > 0) history = fetched;
+          } catch (error) {
+            log({
+              level: "warn",
+              event: "feishu_group_history_unavailable",
+              chatId: maskMessageId(event.chatId),
+              code: String(error?.code ?? error?.name ?? "error"),
+            });
+          }
+        }
         record = await runTurn({
           text: event.text,
           chatId: event.chatId,
@@ -380,6 +397,7 @@ export function createFeishuChannel({
           messageId: event.messageId,
           eventId: event.eventId,
           senderOpenId: event.senderOpenId,
+          ...(history ? { history } : {}),
           signal: controller.signal,
         });
       }
