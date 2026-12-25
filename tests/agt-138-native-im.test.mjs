@@ -21,6 +21,8 @@ import { createImBindingService } from "../src/im/bindings.mjs";
 import { createNativeImChannelManager } from "../src/im/native/channel.mjs";
 import { createNativeImTransport, DEFAULT_IM_TRANSPORT, normalizeImTransport } from "../src/im/native/index.mjs";
 import { createQqQrTransport } from "../src/im/native/qq.mjs";
+import { createQqGroupAgentRunner, QQ_GROUP_SYSTEM_PROMPT } from "../src/im/native/qq-runner.mjs";
+import { loadConfig } from "../src/config.mjs";
 import {
   assertWeixinBaseUrl,
   createWeixinIlinkClient,
@@ -433,6 +435,223 @@ test("AGT-138 native channel routes QQ and WeChat private text through the accou
 
   await manager.stop();
   assert.equal(manager.size, 0);
+});
+
+test("AGT-138 QQ group @ messages get a tool-free reply without touching the bound conversation", async (t) => {
+  const h = await startNativeHarness(t);
+  await bindQr(h, {
+    accountId: ACCOUNT_A,
+    platform: "qq",
+    credentials: QQ_CREDENTIALS,
+    externalUserId: "openid_a",
+  });
+
+  const qqSent = [];
+  const groupCalls = [];
+  const disposed = [];
+  let qqHandler = null;
+  const qqBotFactory = async () => ({
+    on(event, handler) {
+      if (event === "message") qqHandler = handler;
+      return this;
+    },
+    async start() {},
+    async stop() {},
+    async sendText(target, text) {
+      qqSent.push({ target, text });
+    },
+  });
+  let appendCalls = 0;
+  const originalAppend = h.conversation.appendMessage.bind(h.conversation);
+  h.conversation.appendMessage = async (...args) => {
+    appendCalls += 1;
+    return await originalAppend(...args);
+  };
+
+  const manager = createNativeImChannelManager({
+    bindings: h.bindings,
+    conversation: h.conversation,
+    ask: h.ask,
+    qqBotFactory,
+    qqGroupRunnerFactory: async () => ({
+      async runTurn({ text }) {
+        groupCalls.push(text);
+        return { status: "succeeded", text: `group:${text}`, runId: "run-group" };
+      },
+      async dispose() {
+        disposed.push(true);
+      },
+    }),
+    logger: { warn() {} },
+    pollIntervalMs: 5,
+    timeoutMs: 2_000,
+  });
+  await manager.start();
+  assert.equal(typeof qqHandler, "function");
+
+  const groupTarget = { scope: "group", targetId: "group-1", msgId: "m1" };
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_AT_MESSAGE_CREATE",
+    senderId: "member-openid",
+    author: { id: "member-openid" },
+    content: "<@!qq-app-a> 群里问一下",
+    groupOpenid: "group-1",
+    messageId: "m1",
+    replyTarget: groupTarget,
+  });
+  assert.deepEqual(groupCalls, ["群里问一下"]);
+  assert.deepEqual(qqSent, [{ target: groupTarget, text: "group:群里问一下" }]);
+  assert.equal(appendCalls, 0);
+  assert.equal(h.runtime.calls.length, 0);
+
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_MESSAGE_CREATE",
+    author: { id: "member-openid" },
+    content: "没有 @ 机器人的普通群消息",
+    groupOpenid: "group-1",
+    messageId: "m2",
+    replyTarget: { scope: "group", targetId: "group-1", msgId: "m2" },
+  });
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_AT_MESSAGE_CREATE",
+    senderIsBot: true,
+    author: { id: "member-openid" },
+    content: "bot loop",
+    groupOpenid: "group-1",
+    messageId: "m3",
+    replyTarget: { scope: "group", targetId: "group-1", msgId: "m3" },
+  });
+  assert.equal(groupCalls.length, 1);
+  assert.equal(qqSent.length, 1);
+
+  await qqHandler(null, {
+    kind: "group",
+    mentions: [{ is_you: true }],
+    author: { id: "member-openid" },
+    content: "另一种 @ 标记",
+    groupOpenid: "group-1",
+    messageId: "m4",
+    replyTarget: { scope: "group", targetId: "group-1", msgId: "m4" },
+  });
+  assert.deepEqual(groupCalls, ["群里问一下", "另一种 @ 标记"]);
+  assert.equal(qqSent[1].target.targetId, "group-1");
+
+  await manager.stop();
+  assert.deepEqual(disposed, [true]);
+});
+
+test("AGT-138 QQ group message fails closed when the group runner cannot be created", async (t) => {
+  const h = await startNativeHarness(t);
+  await bindQr(h, {
+    accountId: ACCOUNT_A,
+    platform: "qq",
+    credentials: QQ_CREDENTIALS,
+    externalUserId: "openid_a",
+  });
+
+  const qqSent = [];
+  const warnings = [];
+  let qqHandler = null;
+  let appendCalls = 0;
+  const originalAppend = h.conversation.appendMessage.bind(h.conversation);
+  h.conversation.appendMessage = async (...args) => {
+    appendCalls += 1;
+    return await originalAppend(...args);
+  };
+  const manager = createNativeImChannelManager({
+    bindings: h.bindings,
+    conversation: h.conversation,
+    ask: h.ask,
+    qqBotFactory: async () => ({
+      on(event, handler) {
+        if (event === "message") qqHandler = handler;
+        return this;
+      },
+      async start() {},
+      async stop() {},
+      async sendText(target, text) {
+        qqSent.push({ target, text });
+      },
+    }),
+    qqGroupRunnerFactory: async () => {
+      throw Object.assign(new Error("model config missing"), { code: "config_error" });
+    },
+    logger: { warn: (message) => warnings.push(message) },
+    pollIntervalMs: 5,
+    timeoutMs: 2_000,
+  });
+  await manager.start();
+  await qqHandler(null, {
+    kind: "group",
+    rawEventType: "GROUP_AT_MESSAGE_CREATE",
+    author: { id: "member-openid" },
+    content: "hello group",
+    groupOpenid: "group-1",
+    messageId: "m1",
+    replyTarget: { scope: "group", targetId: "group-1", msgId: "m1" },
+  });
+
+  assert.deepEqual(qqSent, []);
+  assert.equal(appendCalls, 0);
+  assert.equal(h.runtime.calls.length, 0);
+  assert.ok(warnings.some((message) => /qq group runner unavailable/.test(message)));
+  await manager.stop();
+});
+
+test("AGT-138 QQ group runner assembles a tool-free runtime in a private temp cwd", async () => {
+  assert.throws(
+    () => createQqGroupAgentRunner({ env: {} }),
+    (error) => error?.name === "ConfigError" && error.fields.includes("CLOUD_PI_MODEL_BASE_URL"),
+  );
+
+  const config = loadConfig({
+    CLOUD_PI_MODEL_BASE_URL: "https://faux.example.com/v1",
+    CLOUD_PI_MODEL_API_KEY: "sk-test-0123456789abcdef",
+    CLOUD_PI_MODEL_ID: "faux-qq-group-model",
+    CLOUD_PI_MODEL_PROVIDER_ID: "faux-qq-group",
+    CLOUD_PI_MODEL_CONTEXT_WINDOW: "8192",
+    CLOUD_PI_MODEL_MAX_OUTPUT_TOKENS: "1024",
+  });
+  let captured;
+  let disposed = false;
+  const runner = createQqGroupAgentRunner({
+    config,
+    createRuntime: async (options) => {
+      captured = options;
+      return {
+        async run(text) {
+          return { status: "succeeded", text: `ok:${text}`, runId: "run-qq-group" };
+        },
+        dispose() {
+          disposed = true;
+        },
+      };
+    },
+  });
+
+  const record = await runner.runTurn({ text: "hello" });
+  assert.equal(record.text, "ok:hello");
+  assert.deepEqual(captured.allowedTools, []);
+  assert.deepEqual(captured.exposedTools, []);
+  assert.deepEqual(captured.customTools, []);
+  assert.equal(captured.extensionFactories.length, 1);
+  assert.match(captured.cwd, /cloud-pi-qq-group-/);
+
+  let handler;
+  captured.extensionFactories[0]({
+    on(event, callback) {
+      if (event === "before_agent_start") handler = callback;
+    },
+  });
+  const patched = await handler({ systemPrompt: "BASE PROMPT" });
+  assert.ok(patched.systemPrompt.startsWith(QQ_GROUP_SYSTEM_PROMPT));
+  assert.ok(patched.systemPrompt.endsWith("BASE PROMPT"));
+
+  await runner.dispose();
+  assert.equal(disposed, true);
 });
 
 test("AGT-138 native channel refuses a WeChat credential pointing at another host", async (t) => {

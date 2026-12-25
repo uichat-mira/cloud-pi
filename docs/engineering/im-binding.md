@@ -66,8 +66,10 @@ QQ / 微信的二维码由官方扫码接口生成，凭证是扫码产物，不
   `get_bot_qrcode` / `get_qrcode_status`，只允许 `ilinkai.weixin.qq.com`。
 - `octop`：沿用 AGT-133 的 sidecar 会话状态机。
 - 扫码成功后，原生运行时为每个账号/平台维护一个私聊连接：QQ 走官方 QQBot
-  WebSocket，微信走 iLink `getupdates` / `sendmessage`；只处理私聊文本，并复用
+  WebSocket，微信走 iLink `getupdates` / `sendmessage`；私聊文本复用
   `binding-turn.mjs` 的账号解析、会话与模型调用链路。
+- QQ 群内明确 @ 机器人时会回复一条无状态、无工具、不读取绑定账号会话或记忆的
+  通用回答；未 @ 的群消息、机器人自身消息与其他消息类型忽略。微信仍只处理私聊文本。
 
 ## 错误码
 
