@@ -80,9 +80,13 @@ The legacy `sidecar_*` codes are unchanged for the `octop` path.
 - QQ handles C2C text and group messages that explicitly @ the bot. Group
   replies use a stateless, tool-free runner: they never read or write the bound
   account conversation, memory, tools or credentials, and `@` gate failures,
-  non-`@` group messages and bot-authored messages are ignored. WeChat stays
-  C2C text only. Files, images, voice, streaming and channel/guild messages
-  remain out of scope.
+  non-`@` group messages and bot-authored messages are ignored. When the QQ
+  group "all messages" scope is enabled, the process keeps a bounded in-memory
+  window (latest 30 entries / 4000 chars per group) of live group text and
+  passes it as untrusted context on the next @ turn. It is process-local and
+  cannot fetch platform history from before the bot was connected or while it
+  was offline. WeChat stays C2C text only. Files, images, voice, streaming and
+  channel/guild messages remain out of scope.
 
 ## Dependency and license notes
 
