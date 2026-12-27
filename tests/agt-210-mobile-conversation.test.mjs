@@ -85,7 +85,18 @@ async function setup(t) {
     assert.match(client.headers["content-type"], /^text\/event-stream/);
     return client;
   }
-  return { request, stream, model };
+  // The terminal frame and assistant message precede the final thread write.
+  // Each scenario creates a fresh thread and completes exactly one turn.
+  async function waitForTurn(runId) {
+    let thread = await request(wire.thread);
+    for (let i = 0; i < 100 && thread.turnCount === 0; i++) {
+      await delay(20);
+      thread = await request(wire.thread);
+    }
+    assert.equal(thread.turnCount, 1);
+    assert.equal(thread.lastRunId, runId);
+  }
+  return { request, stream, model, waitForTurn };
 }
 
 function checkFrames(frames, expected) {
@@ -104,7 +115,7 @@ function checkFrames(frames, expected) {
 }
 
 test("AGT-210 conversation-only client switches threads and resumes from the last delivered sequence", async (t) => {
-  const { request, stream, model } = await setup(t);
+  const { request, stream, model, waitForTurn } = await setup(t);
   const first = await request(wire.create);
   const second = await request(wire.createSecond);
   assert.notEqual(first.conversationId, second.conversationId);
@@ -131,28 +142,20 @@ test("AGT-210 conversation-only client switches threads and resumes from the las
   checkFrames(resumed.frames, wire.resume.events);
   checkFrames([...initial.frames, ...resumed.frames], wire.stream.events);
   assert.equal(model.handles.length, 1);
-  let result = await request(wire.terminal);
-  for (let i = 0; i < 50 && result.status === "running"; i++) {
-    await delay(20);
-    result = await request(wire.terminal);
-  }
+  await waitForTurn(run.runId);
+  const result = await request(wire.terminal);
   assert.equal(result.status, "done");
   assert.equal(result.answer, wire.terminal.response.data.answer);
   const other = await request(wire.secondHistory);
   assert.deepEqual(other.messages, []);
 
-  // The event log can finish just before the conversation write completes.
-  let history = await request(wire.history);
-  for (let i = 0; i < 50 && history.messages.at(-1)?.status === "running"; i++) {
-    await delay(20);
-    history = await request(wire.history);
-  }
+  const history = await request(wire.history);
   const turns = (messages) => messages.map(({ role, content, status }) => [role, content, status]);
   assert.deepEqual(turns(history.messages), turns(wire.history.response.data.messages));
 });
 
 test("AGT-210 optional operations and explicit cancellation use the conversation ticket", async (t) => {
-  const { request, stream, model } = await setup(t);
+  const { request, stream, model, waitForTurn } = await setup(t);
   await request(wire.create);
   assert.deepEqual(await request(wire.models), wire.models.response.data);
   assert.equal((await request(wire.chooseModel)).modelId, wire.chooseModel.body.modelId);
@@ -170,5 +173,6 @@ test("AGT-210 optional operations and explicit cancellation use the conversation
   const stopped = await stream(wire.cancelledStream);
   await stopped.waitForEnd();
   checkFrames(stopped.frames, wire.cancelledStream.events);
+  await waitForTurn(run.runId);
   assert.equal((await request(wire.cancelled)).status, "cancelled");
 });
