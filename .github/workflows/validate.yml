@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: "22.22.1"
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - name: Test release and rollback in a disposable directory
         run: bash tests/dev-release.sh
