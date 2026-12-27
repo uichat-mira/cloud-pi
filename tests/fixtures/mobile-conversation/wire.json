@@ -1,0 +1,384 @@
+{
+  "create": {
+    "method": "POST",
+    "path": "/v1/conversations",
+    "body": {"title":"山海"},
+    "status": 201,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T100505-95711a",
+        "title": "山海",
+        "createdAt": "2026-12-27T10:05:05.223Z",
+        "updatedAt": "2026-12-27T10:05:05.223Z",
+        "turnCount": 0,
+        "lastRunId": null,
+        "modelId": "vision"
+      }
+    }
+  },
+  "list": {
+    "method": "GET",
+    "path": "/v1/conversations?limit=50",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversations": [
+          {
+            "conversationId": "c-20261227T100505-95711a",
+            "title": "山海",
+            "createdAt": "2026-12-27T10:05:05.223Z",
+            "updatedAt": "2026-12-27T10:05:05.223Z",
+            "turnCount": 0,
+            "lastRunId": null,
+            "modelId": "vision"
+          }
+        ],
+        "nextCursor": null
+      }
+    }
+  },
+  "thread": {
+    "method": "GET",
+    "path": "/v1/conversations/c-20261227T100505-95711a",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T100505-95711a",
+        "title": "山海",
+        "createdAt": "2026-12-27T10:05:05.223Z",
+        "updatedAt": "2026-12-27T10:05:05.223Z",
+        "turnCount": 0,
+        "lastRunId": null,
+        "modelId": "vision"
+      }
+    }
+  },
+  "send": {
+    "method": "POST",
+    "path": "/v1/conversations/c-20261227T100505-95711a/messages",
+    "body": {"content":"请回答山海","clientRequestId":"turn-1"},
+    "status": 202,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T100505-95711a",
+        "userMessageId": "msg-20261227T100505-dd379a",
+        "assistantMessageId": "msg-20261227T100505-abdbc7",
+        "runId": "r-20261227T100505-b3d28a",
+        "status": "running",
+        "eventsUrl": "/v1/ask/r-20261227T100505-b3d28a/events",
+        "createdAt": "2026-12-27T10:05:05.235Z",
+        "reused": false
+      }
+    }
+  },
+  "stream": {
+    "method": "POST",
+    "path": "/v1/ask/r-20261227T100505-b3d28a/events",
+    "body": {"since":0},
+    "status": 200,
+    "events": [
+      {
+        "id": 1,
+        "event": "meta",
+        "data": {
+          "conversationId": "c-20261227T100505-95711a",
+          "turnIndex": 1,
+          "contextTurns": 0,
+          "trimmed": false,
+          "memoryIdsUsed": [],
+          "model": "vision",
+          "v": 2,
+          "runId": "r-20261227T100505-b3d28a",
+          "maxOutputTokens": 4096,
+          "seq": 1
+        }
+      },
+      {"id":2,"event":"delta","data":{"text":"山","seq":2}},
+      {"id":3,"event":"delta","data":{"text":"海","seq":3}},
+      {
+        "id": 4,
+        "event": "done",
+        "data": {
+          "finishReason": "stop",
+          "usage": {"inputTokens":3,"outputTokens":2,"usageSource":"provider"},
+          "durationMs": 0,
+          "seq": 4
+        }
+      }
+    ]
+  },
+  "resume": {
+    "method": "POST",
+    "path": "/v1/ask/r-20261227T100505-b3d28a/events",
+    "body": {"since":2},
+    "status": 200,
+    "events": [
+      {"id":3,"event":"delta","data":{"text":"海","seq":3}},
+      {
+        "id": 4,
+        "event": "done",
+        "data": {
+          "finishReason": "stop",
+          "usage": {"inputTokens":3,"outputTokens":2,"usageSource":"provider"},
+          "durationMs": 0,
+          "seq": 4
+        }
+      }
+    ]
+  },
+  "terminal": {
+    "method": "GET",
+    "path": "/v1/ask/r-20261227T100505-b3d28a",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "runId": "r-20261227T100505-b3d28a",
+        "status": "done",
+        "answer": "山海",
+        "finishReason": "stop",
+        "usage": {"inputTokens":3,"outputTokens":2,"usageSource":"provider"},
+        "model": "vision",
+        "createdAt": "2026-12-27T10:05:05.240Z",
+        "startedAt": "2026-12-27T10:05:05.241Z",
+        "endedAt": "2026-12-27T10:05:05.250Z",
+        "lastEventSeq": 4
+      }
+    }
+  },
+  "history": {
+    "method": "GET",
+    "path": "/v1/conversations/c-20261227T100505-95711a/messages?limit=100",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "messages": [
+          {
+            "messageId": "msg-20261227T100505-dd379a",
+            "role": "user",
+            "content": "请回答山海",
+            "createdAt": "2026-12-27T10:05:05.235Z",
+            "runId": "r-20261227T100505-b3d28a",
+            "status": "done"
+          },
+          {
+            "messageId": "msg-20261227T100505-abdbc7",
+            "role": "assistant",
+            "content": "山海",
+            "createdAt": "2026-12-27T10:05:05.236Z",
+            "runId": "r-20261227T100505-b3d28a",
+            "status": "done"
+          }
+        ],
+        "nextCursor": null
+      }
+    }
+  },
+  "models": {
+    "method": "GET",
+    "path": "/v1/models",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "models": [
+          {
+            "modelId": "vision",
+            "name": "Vision",
+            "provider": "test",
+            "supportsVision": true,
+            "contextWindow": 32768,
+            "maxOutputTokens": 4096,
+            "enabled": true,
+            "default": true
+          },
+          {
+            "modelId": "text-only",
+            "name": "Text only",
+            "provider": "test",
+            "supportsVision": false,
+            "contextWindow": 32768,
+            "maxOutputTokens": 4096,
+            "enabled": true,
+            "default": false
+          }
+        ],
+        "defaultModelId": "vision"
+      }
+    }
+  },
+  "chooseModel": {
+    "method": "PATCH",
+    "path": "/v1/conversations/c-20261227T100505-95711a",
+    "body": {"modelId":"vision"},
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T100505-95711a",
+        "title": "山海",
+        "createdAt": "2026-12-27T10:05:05.223Z",
+        "updatedAt": "2026-12-27T10:05:05.257Z",
+        "turnCount": 0,
+        "lastRunId": "r-20261227T100505-b3d28a",
+        "modelId": "vision"
+      }
+    }
+  },
+  "memory": {
+    "method": "GET",
+    "path": "/v1/memory?limit=200",
+    "status": 200,
+    "response": {"ok":true,"data":{"memory":[],"count":0,"total":0}}
+  },
+  "upload": {
+    "method": "POST",
+    "path": "/v1/conversations/c-20261227T100505-95711a/attachments",
+    "multipart": {"field":"file","filename":"sample.png","contentType":"image/png"},
+    "status": 201,
+    "response": {
+      "ok": true,
+      "data": {
+        "attachmentId": "att-20261227T100505-1578df",
+        "mimeType": "image/png",
+        "kind": "image",
+        "size": 64,
+        "sha256": "65095d91e5822b46121278a7ce72f3c18b618c132c03b1ead8ccc5f7502ec4e8",
+        "filename": "sample.png",
+        "createdAt": "2026-12-27T10:05:05.262Z"
+      }
+    }
+  },
+  "invalid": {
+    "method": "POST",
+    "path": "/v1/conversations/c-20261227T100505-95711a/messages",
+    "body": {"content":"  "},
+    "status": 400,
+    "response": {"ok":false,"error":{"code":"invalid_request","message":"content is required"}}
+  },
+  "sendImage": {
+    "method": "POST",
+    "path": "/v1/conversations/c-20261227T100505-95711a/messages",
+    "body": {"content":"请看图片","clientRequestId":"turn-2","attachmentIds":["att-20261227T100505-1578df"]},
+    "status": 202,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T100505-95711a",
+        "userMessageId": "msg-20261227T100505-6ce021",
+        "assistantMessageId": "msg-20261227T100505-a177a2",
+        "runId": "r-20261227T100505-5892f2",
+        "status": "running",
+        "eventsUrl": "/v1/ask/r-20261227T100505-5892f2/events",
+        "createdAt": "2026-12-27T10:05:05.266Z",
+        "attachmentIds": ["att-20261227T100505-1578df"],
+        "truncatedAttachmentIds": [],
+        "reused": false
+      }
+    }
+  },
+  "cancel": {
+    "method": "POST",
+    "path": "/v1/ask/r-20261227T100505-5892f2/cancel",
+    "body": {},
+    "status": 202,
+    "response": {
+      "ok": true,
+      "data": {
+        "runId": "r-20261227T100505-5892f2",
+        "status": "cancelled",
+        "answer": "",
+        "finishReason": "cancelled",
+        "usage": null,
+        "model": "vision",
+        "createdAt": "2026-12-27T10:05:05.269Z",
+        "startedAt": "2026-12-27T10:05:05.270Z",
+        "endedAt": "2026-12-27T10:05:05.273Z",
+        "lastEventSeq": 2,
+        "cancelledBy": "client"
+      }
+    }
+  },
+  "cancelledStream": {
+    "method": "POST",
+    "path": "/v1/ask/r-20261227T100505-5892f2/events",
+    "body": {"since":0},
+    "status": 200,
+    "events": [
+      {
+        "id": 1,
+        "event": "meta",
+        "data": {
+          "conversationId": "c-20261227T100505-95711a",
+          "turnIndex": 2,
+          "contextTurns": 1,
+          "trimmed": false,
+          "memoryIdsUsed": [],
+          "attachmentIds": ["att-20261227T100505-1578df"],
+          "truncatedAttachmentIds": [],
+          "imageCount": 1,
+          "model": "vision",
+          "v": 2,
+          "runId": "r-20261227T100505-5892f2",
+          "maxOutputTokens": 4096,
+          "seq": 1
+        }
+      },
+      {
+        "id": 2,
+        "event": "error",
+        "data": {"code":"CANCELLED","message":"run was cancelled","retryable":false,"seq":2}
+      }
+    ]
+  },
+  "cancelled": {
+    "method": "GET",
+    "path": "/v1/ask/r-20261227T100505-5892f2",
+    "status": 200,
+    "response": {
+      "ok": true,
+      "data": {
+        "runId": "r-20261227T100505-5892f2",
+        "status": "cancelled",
+        "answer": "",
+        "finishReason": "cancelled",
+        "usage": null,
+        "model": "vision",
+        "createdAt": "2026-12-27T10:05:05.269Z",
+        "startedAt": "2026-12-27T10:05:05.270Z",
+        "endedAt": "2026-12-27T10:05:05.273Z",
+        "lastEventSeq": 2,
+        "cancelledBy": "client"
+      }
+    }
+  },
+  "createSecond": {
+    "method": "POST",
+    "path": "/v1/conversations",
+    "body": {"title":"另一条会话"},
+    "status": 201,
+    "response": {
+      "ok": true,
+      "data": {
+        "conversationId": "c-20261227T101146-7a0255",
+        "title": "另一条会话",
+        "createdAt": "2026-12-27T10:11:46.232Z",
+        "updatedAt": "2026-12-27T10:11:46.232Z",
+        "turnCount": 0,
+        "lastRunId": null,
+        "modelId": "vision"
+      }
+    }
+  },
+  "secondHistory": {
+    "method": "GET",
+    "path": "/v1/conversations/c-20261227T101146-7a0255/messages?limit=100",
+    "status": 200,
+    "response": {"ok":true,"data":{"messages":[],"nextCursor":null}}
+  }
+}
