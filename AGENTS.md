@@ -24,7 +24,7 @@ Cloud Pi owns **Agent runtime, scheduling integration, conversation/session hand
 
 ## Delivery and validation
 
-- Standard flow: **feat/* → dev → test → prod**. Bootstrap dev from the new main-only repository. Do not use main as an implicit prod branch or create test/prod until those environments are authorized.
+- Huawei site exception (maintainer, 2026-12-27) — reviewed PR → dev → automatic release of the tested dev revision. See [the live runbook](deploy/huawei-dev.md) for the omitted stages, replacement gates and recovery procedure. The separate manual Docker path must never target this host. Main has no deployment role.
 - Keep P0 separate from subsequent product features. P0 is a real Pi SDK session against the existing isolated Guanlan workerd/D1 MCP fixture, read-only.
 - Use cheap behavior-focused tests; sensitive boundaries (identity, tool permission, persistence, cancellation, external side effects) need substantive negative cases.
 - Once runtime exists, declare reproducible typecheck/unit/integration/build commands in package scripts and CI; do not invent commands or mark them passing beforehand.

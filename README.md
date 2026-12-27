@@ -1,3 +1,5 @@
+> 当前华为站点随 dev 发布。请先看[烤派发布与恢复手册](deploy/huawei-dev.md)。旧版 Docker 说明仅用于独立环境。
+
 # Mira Cloud Agent · cloud-pi
 
 > **状态：产品设计基线 + 本地已验证的基础 Agent 运行时与飞书 Channel（2026-11-03）。** P0（fixture 只读 MCP）、AGT-027（真实模型 + 受限工具）、AGT-028（研究执行）与 AGT-029（飞书私聊 + 授权群 @ 真实往返）已在本地验证。不是已部署、已排期或生产可用声明。
