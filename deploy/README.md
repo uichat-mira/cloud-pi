@@ -1,3 +1,5 @@
+> 当前华为站点随 dev 发布。请先看[烤派发布与恢复手册](huawei-dev.md)。旧版 Docker 说明仅用于独立环境。
+
 # Cloud Pi V1 — container release and safe cutover
 
 **Target:** existing Mira organization Ubuntu host; a *separate* Compose project

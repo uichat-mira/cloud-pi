@@ -1,9 +1,3 @@
-# Deterministic regression for Cloud Pi.
-#
-# No model credentials are configured here: the T1/T2/T3 suites use Pi's
-# scripted test provider, and the live T4 suite is opt-in via `npm run test:live`
-# on a developer machine. `npm test` also prepares the pinned, isolated Guanlan
-# fixture used by the existing P0 acceptance suite.
 name: Validate
 
 on:
@@ -11,25 +5,116 @@ on:
     branches: [dev]
   push:
     branches: [dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Allow an active cutover to finish. Only PR runs may be cancelled in progress.
 concurrency:
-  group: validate-${{ github.ref }}
-  cancel-in-progress: true
+  group: cloud-pi-dev-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: "22.19.0"
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.22.1"
           cache: npm
-      - name: Install
-        run: npm ci --no-audit --no-fund
-      - name: Test (P0 + AGT-027, no live provider)
-        run: npm test
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Test release and rollback in a disposable directory
+        run: bash tests/dev-release.sh
+
+  build:
+    name: Build application
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.22.1"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Build the site and check the Linux runtime
+        run: |
+          npm --prefix web ci --ignore-scripts --no-audit --no-fund
+          npm --prefix web run build
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node src/entry/main.mjs --channels none --check
+          shellcheck deploy/activate-dev.sh deploy/transfer-dev.sh
+      - name: Package tracked code, runtime dependencies and web assets
+        id: package
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+        run: |
+          mkdir release
+          git archive "$GITHUB_SHA" | tar -xf - -C release
+          mv node_modules release/
+          mv web/dist release/web/
+          tar -C release -cf - . | gzip -1 > cloud-pi.tar.gz
+          echo "sha256=$(sha256sum cloud-pi.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.package.outcome == 'success'
+        with:
+          name: cloud-pi-${{ github.sha }}
+          path: cloud-pi.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  gate:
+    name: Mira Gate
+    needs: [test, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.build.result }}" = success
+
+  deploy:
+    name: Deploy dev to Huawei
+    needs: [gate, build]
+    if: github.repository == 'uichat-mira/cloud-pi' && github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: production
+      url: https://pi.6260381.xyz
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cloud-pi-${{ github.sha }}
+      - name: Verify and unpack the tested revision
+        env:
+          EXPECTED: ${{ needs.build.outputs.sha256 }}
+        run: |
+          printf '%s  cloud-pi.tar.gz\n' "$EXPECTED" | sha256sum -c -
+          mkdir app
+          tar -C app -xzf cloud-pi.tar.gz
+          if ! command -v sshpass >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+          fi
+      - name: Transfer, activate and verify the public site
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HW_DEPLOY_HOST: ${{ secrets.HW_DEPLOY_HOST }}
+          HW_DEPLOY_USER: ${{ secrets.HW_DEPLOY_USER }}
+          HW_DEPLOY_PASSWORD: ${{ secrets.HW_DEPLOY_PASSWORD }}
+        run: bash deploy/transfer-dev.sh
