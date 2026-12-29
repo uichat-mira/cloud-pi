@@ -604,7 +604,7 @@ export function createAskService({
     prune(nowMs);
 
     if (input.clientRequestId) {
-      const key = `${ownerAccountId}\u0000${input.clientRequestId}`;
+      const key = JSON.stringify([ownerAccountId, meta?.conversationId ?? null, input.clientRequestId]);
       const cached = idempotency.get(key);
       if (cached && nowMs - cached.at <= idempotencyWindowMs) {
         const run = await readRun(ownerAccountId, cached.runId);
@@ -612,7 +612,7 @@ export function createAskService({
         idempotency.delete(key);
       }
       const pending = pendingCreates.get(key);
-      if (pending) return await pending;
+      if (pending) return { ...(await pending), reused: true };
       const promise = createNew(ownerAccountId, input, nowDate, nowMs, key, extras);
       pendingCreates.set(key, promise);
       try {
