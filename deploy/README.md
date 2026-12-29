@@ -246,17 +246,15 @@ grep -i content-encoding /tmp/ask-headers.txt && echo "FAIL: compressed" || echo
 `docker ps`/container health or a single 200 is **not** evidence for the SSE,
 first-paint or rollback criteria.
 
-## QQ / WeChat (iLink) octop-gateway sidecar (AGT-133)
+## QQ and WeChat (iLink)
 
-QQ and WeChat binding run in a **separate Python 3.12 process**, not inside the
-Cloud Pi container. It listens only on `127.0.0.1:8795`; Cloud Pi talks to it
-with a shared local secret and receives inbound messages on a separate
-authenticated loopback bridge (`127.0.0.1:8794`). Leaving
-`CLOUD_AGENT_OCTOP_URL` unset keeps the sidecar disabled and leaves Feishu
-behavior unchanged.
+`CLOUD_AGENT_IM_TRANSPORT=native` is the default. The
+[Node transport](../docs/engineering/agt-138-native-im.md) runs QQ and iLink
+inside the Cloud Pi process. No Python service or Octop secret is needed.
+See [IM binding](../docs/engineering/im-binding.md) for QR setup and verification.
 
-Install, loopback evidence, restart recovery, rollback and the currently
-**unverified live** QQ/WeChat items are documented in
-[`docs/engineering/agt-133-octop-gateway.md`](../docs/engineering/agt-133-octop-gateway.md).
-Never proxy ports `8794`/`8795` from Caddy and never put bot secrets in this
-repository or in an Issue.
+For a deliberate fallback, set `CLOUD_AGENT_IM_TRANSPORT=octop` and follow
+[the sidecar guide](../docs/engineering/agt-133-octop-gateway.md). That mode
+requires the Python service, its URL and a shared secret. Keep the service
+(`127.0.0.1:8795`) and authenticated inbound bridge (`127.0.0.1:8794`) on
+loopback. Never proxy those ports or commit bot credentials.

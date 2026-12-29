@@ -2,7 +2,7 @@
 
 状态：已实现（本地真实进程验证；群 `@` 与企业微信主动推送的真实链路验证见 AGT-036 后续修正）
 Issue：[#24](https://github.com/uichat-mira/cloud-pi/issues/24)
-上游：AGT-027 运行时长、AGT-028 研究执行与 run store、AGT-030/033 调度与投递、AGT-034 管理 API、AGT-029 Feishu 通道、AGT-036 企业微信通道
+上游：AGT-027 运行时、AGT-028 研究执行与 run store、AGT-030/033 调度与投递、AGT-034 管理 API、AGT-029 Feishu 通道、AGT-036 企业微信通道
 
 ## 1. 为什么需要它
 
@@ -14,7 +14,7 @@ Issue：[#24](https://github.com/uichat-mira/cloud-pi/issues/24)
 npm run start              # 凭据齐备的通道全部启用（auto）
 npm run start:feishu-only  # 只启用飞书
 npm run start:wecom-only   # 只启用企业微信
-npm run start:api-only     # 调度 + 投递 + 管理 API，不接通道
+npm run start:api-only     # 启动时跳过预配置的飞书与企微通道
 npm run start:check        # 只校验配置，不启动任何东西
 ```
 
@@ -23,12 +23,12 @@ npm run start:check        # 只校验配置，不启动任何东西
 ## 3. 装配顺序（可观测）
 
 ```
-config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+delivery) → 管理 API → 通道 → tick 循环
+config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+delivery) → Ask 恢复与会话 → 管理 API → IM 通道 → 调度启动与投递恢复
 ```
 
 每一步都写一行 JSON 事件（`cloud_agent_phase`），因此「卡在哪一步」是可查的，不是猜的。两个顺序决定是有意的：
 
-1. **调度器先创建、tick 后启动**：`createDeliveringScheduler()` 在构造时会 `reconcile()` 重放未完成投递；此时通道还没起来，所以真正的投递发送函数在调用时才解析 `feishuSender`。tick 循环最后启动，保证恢复的投递有活的发送方。
+1. [统一进程](../../src/app.mjs)用 `reconcileOnCreate: false` 创建调度器。会话存储、投递发送器和已启用通道装配完成后才调用 `scheduler.start()`，由它执行 `reconcile()`。这样，启动顺序不会把尚未就绪的发送器误判成一次投递失败。[单独构造调度器](../../src/delivery/scheduler.mjs)仍默认在创建时恢复，以兼容只手动调用 `tick()` 的程序。
 2. **关闭反序**：通道 → 调度器（`stop({abortActive:false})` + `settle()`）→ 管理 API → 释放锁。API 最后关，所以 `Ctrl+C` 之后短时间内仍可查询状态。
 
 失败即回滚：`start()` 中途抛错会调用 `stop()` 把已启动的部分关掉并释放锁，不会留下半持有的进程（测试 `assembly: a failure mid-start unwinds everything already started`）。
@@ -38,10 +38,12 @@ config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+del
 | `CLOUD_AGENT_CHANNELS` | 行为 |
 | --- | --- |
 | 未设置 / `auto` | 启用**凭据存在**的通道，缺凭据的记一行 `cloud_agent_channel_skipped`（`reason: credentials_missing`） |
-| `none` | 只跑调度 + 投递 + API（用于纯服务形态或排障） |
+| `none` | 跳过启动时预配置的飞书和企微，保留调度、投递和管理 API |
 | `feishu` / `wecom` / `feishu,wecom` | 契约式：缺凭据直接 **exit 2**，不静默降级 |
 
-「auto 降级」与「显式要求」被刻意区分开：运维说「我要飞书」时静默跑成无通道是最坏的失败模式，所以显式列表 fail closed。
+此选择只作用于启动时的飞书和企微。QQ 和微信由 `CLOUD_AGENT_IM_TRANSPORT` 选择实现。飞书扫码注册成功也能在运行时激活通道。只校验配置请使用 `--check`，避免在现有数据目录上启动第二个服务。
+
+企业微信的 `/research` 可被识别，但 `startChannels()` 没有传入 `runResearch`，当前会返回研究入口未开启。定时投递另有独立路径，见[企微通道](agt-036-wecom-channel.md)。
 
 ## 5. 生命周期
 

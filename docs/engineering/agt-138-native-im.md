@@ -1,8 +1,8 @@
 # AGT-138 — Native Node QQ / WeChat (iLink) transport
 
-Status: implementation landed on the delivery branch; **a real QR scan and a
-real private-chat round trip are not verified** in CI. See
-[Verification status](#verification-status).
+The [application](../../src/app.mjs) selects the native transport by default.
+CI covers synthetic interactions. A live QR scan and private-chat round trip
+require separate [verification](#verification-status).
 
 ## What this adds
 
