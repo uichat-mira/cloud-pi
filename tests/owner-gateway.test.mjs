@@ -315,3 +315,25 @@ test("client disconnect releases the upstream stream promptly", async (t) => {
   assert.ok(closedAt - disconnectedAt < 5000);
   assert.ok(upstreamResponse);
 });
+
+test("owner gateway gives conversation messages the Ask byte budget only on the message route", async (t) => {
+  const bodies = [];
+  const gateway = createOwnerGateway({
+    config,
+    async requestAgent({ body }) {
+      bodies.push(body.toString());
+      return { status: 202, data: Buffer.from("{}"), headers: {} };
+    },
+  });
+  const base = await gateway.start(0);
+  t.after(() => gateway.stop());
+  const body = JSON.stringify({ content: "界".repeat(10000) });
+  const post = async (path, payload = body) => (await fetch(base + path, {
+    method: "POST", headers: { authorization: "Bearer test.ticket.sig", "content-type": "application/json" }, body: payload,
+  })).status;
+  const path = "/v1/conversations/c-20261210T124501-a1b2c3/messages";
+  assert.equal(await post(path), 202);
+  assert.equal(await post(path, "x".repeat(140000)), 413);
+  assert.equal(await post("/v1/conversations"), 413);
+  assert.deepEqual(bodies, [body]);
+});

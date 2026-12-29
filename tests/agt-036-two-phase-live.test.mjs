@@ -5,6 +5,7 @@
  * ack→push contract end to end *in process*. It is labelled `real: false` on
  * purpose: only a maintainer-run command against the real bot is live evidence.
  */
+import { useTempDir } from "./helpers/temp-app.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -80,8 +81,8 @@ function serviceOptions(client) {
   };
 }
 
-test("two-phase live: --self-test verifies ack then push over the fake client", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "tp-live-"));
+test("two-phase live: --self-test verifies ack then push over the fake client", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "tp-live-")));
   const secretsFile = join(dir, "wecom.env");
   writeFileSync(secretsFile, "WECOM_BOT_ID=bot-x\nWECOM_BOT_SECRET=secret-x\nWECOM_BOT_NAME=Mira\n", "utf8");
   const evidence = join(dir, "evidence.jsonl");
@@ -115,8 +116,8 @@ test("two-phase live: --self-test verifies ack then push over the fake client", 
   assert.equal(client.sent[0].payload.markdown.content, "两段式最终回答");
 });
 
-test("two-phase live: a group self-test reports chat_type group", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "tp-live-group-"));
+test("two-phase live: a group self-test reports chat_type group", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "tp-live-group-")));
   const secretsFile = join(dir, "wecom.env");
   writeFileSync(secretsFile, "WECOM_BOT_ID=bot-x\nWECOM_BOT_SECRET=secret-x\nWECOM_BOT_NAME=Mira\n", "utf8");
   const client = fakeClient({ chattype: "group" });

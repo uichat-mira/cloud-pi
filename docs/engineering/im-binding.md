@@ -1,8 +1,6 @@
 # IM 绑定（飞书 / QQ / 微信 iLink）
 
-Status: 实现已落在 `feat/*` 分支。**真实飞书扫码、真实 QQ / 微信扫码与私聊往返在当前
-Worker 环境未验证**；离线 fixture 只证明状态机、持久化、错误码与 UI 分支，不证明真实
-平台授权或生产部署。
+[统一入口](../../src/app.mjs)装配绑定服务。离线测试覆盖状态机、持久化、错误码和页面交互。真实扫码、私聊往返及线上部署需要各自的运行证据。
 
 本文覆盖 AGT-136 之后的绑定交互。历史背景见
 [AGT-133 octop-gateway](agt-133-octop-gateway.md)。AGT-138 起 QQ / 微信默认走
@@ -129,7 +127,7 @@ CLOUD_AGENT_OCTOP_WAKE_FILE=/var/lib/cloud-pi/state/im/octop-sidecar.wake
 飞书可选预配置（扫码会覆盖/创建并持久化）：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`。
 已配置时卡片显示脱敏后的应用 ID，并允许重新扫码更新。
 
-Sidecar：见 [AGT-133 文档的配置段](agt-133-octop-gateway.md#配置)。
+仅在回退到旧版桥接时按 [AGT-133 配置](agt-133-octop-gateway.md#configuration)设置。
 
 ## 持久化布局
 
@@ -150,6 +148,5 @@ Sidecar：见 [AGT-133 文档的配置段](agt-133-octop-gateway.md#配置)。
 - 离线测试：`tests/agt-138-native-im.test.mjs` 覆盖 transport 选择、QQ connector 回调
   映射、iLink 扫码状态与 host 白名单、`not_configured` / `unreachable` /
   `upstream_rejected`，以及原生私聊文本完成一轮账号会话与回复。
-- 真实飞书扫码：**未验证**（当前环境没有真实飞书应用所有者账号）。
-- 真实 QQ / 微信扫码与私聊往返：**未验证**（当前 Worker 环境没有真实平台凭证，也未连接
-  生产 host）；fixture 结果不证明真实平台授权或生产部署。
+- [私聊发送方回归](../../tests/agt-140-native-sender-authz.test.mjs)覆盖 QQ 与微信的身份缺失、不匹配和合法回复。原生私聊只接受绑定的发送方，身份无法确定时直接丢弃。
+- 本节的离线用例没有执行真实飞书、QQ、微信扫码与私聊往返。

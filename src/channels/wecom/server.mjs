@@ -12,12 +12,8 @@ import { createWecomService } from "./service.mjs";
 export function createJsonLogger(stream = process.stdout) {
   return (entry) => {
     const line = { ts: new Date().toISOString(), ...entry };
-    stream.write(`${JSON.stringify(line, redactUndefined)}\n`);
+    stream.write(`${JSON.stringify(line)}\n`);
   };
-}
-
-function redactUndefined(key, value) {
-  return value === undefined ? undefined : value;
 }
 
 const CONFIG_CODES = new Set(["wecom_config_error", "config_error"]);

@@ -14,8 +14,9 @@
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { RUNTIME_PORT_VERSION } from "./runtime/version.mjs";
 
-export const RUNTIME_PORT_VERSION = 1;
+export { RUNTIME_PORT_VERSION };
 
 export class RuntimeUnavailableError extends Error {
   constructor(message) {
@@ -32,13 +33,15 @@ export class RuntimeUnavailableError extends Error {
  * @property {import("@earendil-works/pi-ai").ToolDefinition[]} customTools
  *   Pi tool definitions (createAgentSession `customTools`). The runtime decides
  *   exposure/permissions; research tools are read-only and must stay read-only.
- * @property {{ maxTurns: number, timeoutMs: number, maxTotalTokens?: number,
+ * @property {{ maxTurns?: number, timeoutMs?: number, maxOutputTokens?: number, maxTotalTokens?: number,
  *   maxToolCalls?: number }} limits
  *   `timeoutMs`/`maxToolCalls` are the research budget; a runtime default must
  *   not silently cap a research run below them.
  * @property {AbortSignal} [signal]
  * @property {(event: AgentRunEvent) => void} [onEvent]  Observation only.
- * @property {{ runId: string, purpose: "research", accountId?: string }} metadata
+ * @property {object} [model] Resolved server model descriptor
+ * @property {object[]} [images] Validated Pi image blocks
+ * @property {{ runId?: string, purpose: "research"|"ask", accountId?: string }} [metadata]
  */
 
 /**
@@ -54,6 +57,7 @@ export class RuntimeUnavailableError extends Error {
 /**
  * @typedef {Object} AgentRunResult
  * @property {"completed"|"failed"|"cancelled"|"timeout"} status
+ * @property {string} [stopReason]
  * @property {string} text  Final assistant text (may be empty on failure).
  * @property {{ inputTokens: number|null, outputTokens: number|null,
  *   totalTokens: number|null, modelId: string|null, providerId: string|null,

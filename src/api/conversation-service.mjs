@@ -9,7 +9,9 @@
  * Identity (`accountId`) is supplied by the caller only after the instance
  * ticket was verified; no body or header field is consulted here.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { generateAskRunId, isValidAskRunId } from "../ask/store.mjs";
+import { buildAskSystemPrompt } from "../ask/prompt.mjs";
 import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
 import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
 import { createScheduleCreateTool } from "../conversation/schedule-tool.mjs";
@@ -43,7 +45,6 @@ import {
   CONVERSATION_STATUS,
   ConversationStoreError,
   isValidConversationId,
-  isValidMessageId,
 } from "../conversation/store.mjs";
 import { MemoryStoreError, isValidMemoryId } from "../memory/store.mjs";
 import { MODEL_REGISTRY_ERROR, ModelRegistryError } from "../models/registry.mjs";
@@ -372,6 +373,9 @@ export function createConversationService({
   const clock = typeof now === "function" ? now : () => new Date(now);
   const contextConfig = { ...CONTEXT_DEFAULTS, ...contextOptions };
   const idempotency = new Map();
+  // Serialize admission and settlement, never the model call itself.
+  const turns = createKeyedQueue();
+  const turnKey = (accountId, conversationId) => JSON.stringify([accountId, conversationId]);
   const models = modelRegistry;
 
   function defaultModelId() {
@@ -532,7 +536,11 @@ export function createConversationService({
     const before = parseBefore(query.before);
     let page;
     try {
-      page = await conversationStore.readMessages(accountId, conversationId, { limit, before });
+      page = await turns.run(turnKey(accountId, conversationId), async () => {
+        const current = await conversationStore.getConversation(accountId, conversationId);
+        if (current?.activeRunId) await activeRunState(accountId, conversationId, current);
+        return conversationStore.readMessages(accountId, conversationId, { limit, before });
+      });
     } catch (error) {
       throw mapStoreError(error);
     }
@@ -615,39 +623,39 @@ export function createConversationService({
     };
   }
 
+  function assistantStatus(status) {
+    if (status === "done") return CONVERSATION_STATUS.DONE;
+    if (status === "cancelled") return CONVERSATION_STATUS.CANCELLED;
+    return CONVERSATION_STATUS.ERROR;
+  }
+
   async function activeRunState(accountId, conversationId, record) {
     if (!record.activeRunId) return null;
-    if (record.activeRunId === "pending") return "pending";
+    // Under the admission lock, a legacy "pending" marker has no live
+    // creator. New reservations identify the run before Ask starts.
+    const runId = record.activeRunId === "pending" ? null : record.activeRunId;
     let run = null;
-    try {
-      run = await ask.get(record.activeRunId, { accountId });
-      if (run && !askTerminal(run.status)) return "running";
-    } catch {
-      // A deleted/expired run no longer blocks the conversation.
-    }
-    if (run) {
-      // Close the tiny window where the ask run is terminal but the settle hook
-      // has not persisted the assistant message yet, so the next turn sees it.
-      const related = await conversationStore.findMessagesByRunId(accountId, conversationId, run.runId);
-      const assistant = related.find((message) => message.role === "assistant" && message.status === "running");
-      if (assistant) {
-        const status = run.status === "done"
-          ? CONVERSATION_STATUS.DONE
-          : run.status === "cancelled"
-            ? CONVERSATION_STATUS.CANCELLED
-            : CONVERSATION_STATUS.ERROR;
-        await conversationStore.updateMessage(accountId, conversationId, assistant.messageId, {
-          content: typeof run.answer === "string" ? run.answer : "",
-          status,
-          runId: run.runId,
-        });
+    if (runId) {
+      try {
+        run = await ask.get(runId, { accountId });
+      } catch (error) {
+        if (error?.code !== API_ERROR.NOT_FOUND) throw error;
       }
+      if (run && !askTerminal(run.status)) return "running";
+    }
+    const related = await conversationStore.findMessagesByRunId(accountId, conversationId, runId);
+    for (const message of related) {
+      if (message.role !== "assistant" || message.status !== "running") continue;
+      await conversationStore.updateMessage(accountId, conversationId, message.messageId, {
+        content: run?.answer ?? message.content,
+        status: assistantStatus(run?.status),
+      });
     }
     const { terminalAssistantCount } = await historyAndCounts(accountId, conversationId);
     await conversationStore.updateConversation(accountId, conversationId, {
       activeRunId: null,
       turnCount: terminalAssistantCount,
-      lastRunId: run?.runId ?? record.activeRunId,
+      lastRunId: run?.runId ?? record.lastRunId,
       updatedAt: clock().toISOString(),
     });
     return null;
@@ -927,6 +935,10 @@ export function createConversationService({
   async function appendMessage(conversationId, body, { accountId } = {}) {
     if (!isValidConversationId(conversationId)) throw notFound();
     if (!isObject(body)) throw invalid("request body must be a JSON object");
+    return turns.run(turnKey(accountId, conversationId), () => admitTurn(accountId, conversationId, body));
+  }
+
+  async function admitTurn(accountId, conversationId, body) {
     const record = await conversationStore.getConversation(accountId, conversationId);
     if (!record) throw notFound();
 
@@ -945,9 +957,9 @@ export function createConversationService({
 
     const nowMs = clock().getTime();
     pruneIdempotency(nowMs);
-    if (input.clientRequestId) {
-      const key = `${accountId}\u0000${input.clientRequestId}`;
-      const cached = idempotency.get(key);
+    const requestKey = input.clientRequestId && JSON.stringify([accountId, conversationId, input.clientRequestId]);
+    if (requestKey) {
+      const cached = idempotency.get(requestKey);
       if (cached) return { ...cached.view, reused: true };
     }
 
@@ -964,50 +976,7 @@ export function createConversationService({
     const inFlight = await activeRunState(accountId, conversationId, record);
     if (inFlight) throw conflict("the conversation already has an in-flight run");
 
-    const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
-    const memories = await memoryStore.recall(accountId, input.content, {
-      limit: runContextOptions.memoryLimit,
-    });
-    const assembled = assembleConversationPrompt({
-      history,
-      memories: memories.map((entry) => ({ memoryId: entry.memoryId, content: entry.content })),
-      userContent: input.content,
-      options: runContextOptions,
-    });
-    const prompt = attachments.textBlock
-      ? `${assembled.prompt}\n${attachments.textBlock}`
-      : assembled.prompt;
-
     const createdAt = clock().toISOString();
-    const userMessage = await conversationStore.appendMessage({
-      accountId,
-      conversationId,
-      role: "user",
-      content: input.content,
-      status: CONVERSATION_STATUS.DONE,
-    });
-    const assistantMessage = await conversationStore.appendMessage({
-      accountId,
-      conversationId,
-      role: "assistant",
-      content: "",
-      status: CONVERSATION_STATUS.RUNNING,
-    });
-
-    await conversationStore.updateConversation(accountId, conversationId, {
-      activeRunId: "pending",
-      updatedAt: createdAt,
-      ...(record.title === "新会话" && userCount === 0
-        ? { title: deriveConversationTitle(input.content) }
-        : {}),
-    });
-
-    const memoryTool = createMemoryWriteTool({
-      memoryStore,
-      accountId,
-      sourceConversationId: conversationId,
-      sourceMessageId: userMessage.messageId,
-    });
     const researchPolicy = resolveResearchPolicy(research, accountId);
     const researchTools = researchPolicy
       ? createConversationResearchTools({
@@ -1042,11 +1011,52 @@ export function createConversationService({
         })
       : [];
 
-    let created;
+    // The tool manifest is independent of the message id. Bind the actual
+    // memory writer only after the store allocates the accepted message.
+    const toolsForMessage = (sourceMessageId) => [
+      ...researchTools, ...workspaceTools, ...officeTools,
+      createMemoryWriteTool({ memoryStore, accountId, sourceConversationId: conversationId, sourceMessageId }),
+      ...scheduleTools,
+    ];
+    const promptInput = {
+      userContent: input.content,
+      attachmentText: attachments.textBlock,
+      systemPrompt: buildAskSystemPrompt({ tools: toolsForMessage(null) }),
+      options: runContextOptions,
+    };
+    // History and memory are optional. Check the non-trimmable input before
+    // touching recall timestamps, reserving a turn, or deriving a title.
+    if (selectedModel) {
+      const required = assembleConversationPrompt({ ...promptInput, history: [] });
+      if (required.estimatedInputTokens + input.maxOutputTokens > selectedModel.contextWindow) {
+        throw new ApiError(API_ERROR.UNPROCESSABLE_ENTITY, "当前消息和附件超出模型可用上下文，请缩短输入或切换模型");
+      }
+    }
+    const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
+    const memories = await memoryStore.recall(accountId, input.content, {
+      limit: runContextOptions.memoryLimit,
+    });
+    const assembled = assembleConversationPrompt({ ...promptInput, history, memories });
+
+    let userMessage, assistantMessage, created;
     try {
+      await conversationStore.updateConversation(accountId, conversationId, {
+        activeRunId: askRunId,
+        updatedAt: createdAt,
+        ...(record.title === "新会话" && userCount === 0
+          ? { title: deriveConversationTitle(input.content) }
+          : {}),
+      });
+      userMessage = await conversationStore.appendMessage({
+        accountId, conversationId, role: "user", content: input.content, runId: askRunId, status: CONVERSATION_STATUS.DONE,
+      });
+      assistantMessage = await conversationStore.appendMessage({
+        accountId, conversationId, role: "assistant", content: "", runId: askRunId, status: CONVERSATION_STATUS.RUNNING,
+      });
+      const customTools = toolsForMessage(userMessage.messageId);
       created = await ask.create(
         {
-          prompt,
+          prompt: assembled.prompt,
           maxOutputTokens: input.maxOutputTokens,
           ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
         },
@@ -1054,7 +1064,7 @@ export function createConversationService({
           accountId,
           assembled: true,
           runId: askRunId,
-          customTools: [...researchTools, ...workspaceTools, ...officeTools, memoryTool, ...scheduleTools],
+          customTools,
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {
@@ -1078,23 +1088,18 @@ export function createConversationService({
               : {}),
             ...(selectedModel ? { model: selectedModel.id } : {}),
           },
-          onTerminal: async (view) => {
+          onTerminal: (view) => turns.run(turnKey(accountId, conversationId), async () => {
             try {
-              const status = view.status === "done"
-                ? CONVERSATION_STATUS.DONE
-                : view.status === "cancelled"
-                  ? CONVERSATION_STATUS.CANCELLED
-                  : CONVERSATION_STATUS.ERROR;
               await conversationStore.updateMessage(accountId, conversationId, assistantMessage.messageId, {
                 content: typeof view.answer === "string" ? view.answer : "",
-                status,
+                status: assistantStatus(view.status),
                 runId: view.runId,
                 ...(generatedAttachmentIds.length > 0
                   ? { attachmentIds: [...generatedAttachmentIds] }
                   : {}),
               });
               const current = await conversationStore.getConversation(accountId, conversationId);
-              if (current) {
+              if (current?.activeRunId === view.runId) {
                 const { terminalAssistantCount } = await historyAndCounts(accountId, conversationId);
                 await conversationStore.updateConversation(accountId, conversationId, {
                   activeRunId: null,
@@ -1106,12 +1111,12 @@ export function createConversationService({
             } catch (error) {
               logger.warn?.(`conversation: settle persistence failed (${error?.name ?? "Error"})`);
             }
-          },
+          }),
         },
       );
     } catch (error) {
-      await conversationStore.deleteMessage(accountId, conversationId, userMessage.messageId).catch(() => {});
-      await conversationStore.deleteMessage(accountId, conversationId, assistantMessage.messageId).catch(() => {});
+      if (userMessage) await conversationStore.deleteMessage(accountId, conversationId, userMessage.messageId).catch(() => {});
+      if (assistantMessage) await conversationStore.deleteMessage(accountId, conversationId, assistantMessage.messageId).catch(() => {});
       await conversationStore
         .updateConversation(accountId, conversationId, { activeRunId: null, updatedAt: clock().toISOString() })
         .catch(() => {});
@@ -1121,6 +1126,7 @@ export function createConversationService({
     if (created.reused) {
       await conversationStore.deleteMessage(accountId, conversationId, userMessage.messageId).catch(() => {});
       await conversationStore.deleteMessage(accountId, conversationId, assistantMessage.messageId).catch(() => {});
+      await conversationStore.updateConversation(accountId, conversationId, { activeRunId: null });
       const existing = await conversationStore.findMessagesByRunId(accountId, conversationId, created.runId);
       const priorUser = existing.find((message) => message.role === "user");
       const priorAssistant = existing.find((message) => message.role === "assistant");
@@ -1141,20 +1147,20 @@ export function createConversationService({
             : {}),
         };
         if (input.clientRequestId) {
-          idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
+          idempotency.set(requestKey, { at: nowMs, view });
         }
         return { ...view, reused: true };
       }
+      throw conflict("the original request is no longer available in this conversation");
     }
 
-    await conversationStore.updateMessage(accountId, conversationId, userMessage.messageId, {
-      runId: created.runId,
-    });
-    await conversationStore.updateMessage(accountId, conversationId, assistantMessage.messageId, {
-      runId: created.runId,
-    });
+    if (created.runId !== askRunId) {
+      for (const message of [userMessage, assistantMessage]) {
+        await conversationStore.updateMessage(accountId, conversationId, message.messageId, { runId: created.runId });
+      }
+    }
     await conversationStore.updateConversation(accountId, conversationId, {
-      activeRunId: created.status && askTerminal(created.status) ? null : created.runId,
+      activeRunId: created.runId,
       lastRunId: created.runId,
       updatedAt: clock().toISOString(),
     });
@@ -1175,7 +1181,7 @@ export function createConversationService({
         : {}),
     };
     if (input.clientRequestId) {
-      idempotency.set(`${accountId}\u0000${input.clientRequestId}`, { at: nowMs, view });
+      idempotency.set(requestKey, { at: nowMs, view });
     }
     return { ...view, reused: false };
   }

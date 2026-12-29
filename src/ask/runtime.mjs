@@ -33,7 +33,7 @@ export function mapAskRuntimeResult(record) {
   return {
     status,
     text: typeof raw.text === "string" ? raw.text : "",
-    stopReason: status === "succeeded" ? "stop" : "error",
+    stopReason: status !== "succeeded" ? "error" : raw.stopReason === "length" ? "length" : "stop",
     usage: { input, output, total, usageSource: usage.source === "unknown" ? "estimated" : "provider" },
     ...(error ? { error } : {}),
   };
@@ -62,7 +62,12 @@ export function createAskRuntimeAdapter({
 } = {}) {
   return {
     model: runtimePort?.model ?? null,
-    async run(prompt, { signal, onEvent, customTools, model, images } = {}) {
+    /**
+     * @param {string} prompt
+     * @param {{signal?: AbortSignal, onEvent?: Function, customTools?: object[], model?: object,
+     *   images?: object[], maxOutputTokens?: number}} [options]
+     */
+    async run(prompt, { signal, onEvent, customTools, model, images, maxOutputTokens } = {}) {
       if (!runtimePort || typeof runtimePort.runAgent !== "function") {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });
       }
@@ -81,7 +86,11 @@ export function createAskRuntimeAdapter({
         // The runtime has no native turn counter; each tool call consumes a
         // turn, so the same number bounds tool-bearing round-trips. This keeps
         // a failed/retried tool sequence from looping indefinitely.
-        limits: { maxTurns, ...(hasTools ? { maxToolCalls: maxTurns } : {}) },
+        limits: {
+          maxTurns,
+          ...(hasTools ? { maxToolCalls: maxTurns } : {}),
+          ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        },
         signal,
         onEvent,
         metadata: { purpose: "ask" },

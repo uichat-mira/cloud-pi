@@ -37,7 +37,7 @@ import { createWecomDeliverySender } from "./delivery/wecom-sender.mjs";
 import { DELIVERY_ERROR, DeliveryError } from "./delivery/contracts.mjs";
 import { resolveRunsRoot } from "./research/run-store.mjs";
 import { createChatRunRecorder } from "./runs/chat-runs.mjs";
-import { loadEnvFile, resolveUserPath } from "./env-file.mjs";
+import { resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
 import { createImBindingService } from "./im/bindings.mjs";
 import { createNativeImChannelManager } from "./im/native/channel.mjs";
@@ -428,7 +428,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       );
     }
     if (!conversationDelivery) {
-      conversationDelivery = createConversationDeliverySender({ conversationStore, now });
+      conversationDelivery = createConversationDeliverySender({ conversationStore });
     }
     return conversationDelivery;
   }
@@ -544,6 +544,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       const generateRunId = collaborators.generateRunId ?? researchDeps.generateRunId;
       collaborators.generateRunId = generateRunId;
       delivering = await collaborators.createDeliveringScheduler({
+        // start() reconciles after both the conversation store and channels
+        // are ready. A premature attempt could persist a terminal failure.
+        reconcileOnCreate: false,
         schedulerOptions: {
           stateDir: join(appConfig.stateDir, "scheduler"),
           env,
@@ -778,7 +781,6 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
           bindings: imBindings,
           conversation,
           ask: askService,
-          publicOrigin: present(env.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
           env,
           generateRunId: collaborators.generateRunId,
           logger: { warn: (detail) => log({ level: "warn", event: "cloud_agent_native_im", detail }) },

@@ -735,7 +735,7 @@ export function createApiController({
       return await requireConversation().getAttachmentContent(conversationId, attachmentId, { accountId });
     },
 
-    async listImBindings(query, { headers = {} } = {}) {
+    async listImBindings(_query, { headers = {} } = {}) {
       const accountId = await conversationAccountFor(headers, false);
       try {
         return await requireImBindings().listBindings({ accountId });

@@ -526,3 +526,47 @@ test("AGT-117 long history is trimmed while the event stream keeps strict seq", 
   assert.ok(frames.some((frame) => frame.event === "meta"));
   assert.ok(frames.some((frame) => frame.event === "delta"));
 });
+
+test("concurrent HTTP submissions share a retry, reject a competing turn and isolate other threads", async (t) => {
+  const h = await startHarness(t);
+  const first = await createConversation(h);
+  const second = await createConversation(h);
+  const gate = Promise.withResolvers();
+  const echo = h.runtime.run;
+  h.runtime.run = async (...args) => {
+    await gate.promise;
+    return echo(...args);
+  };
+  const post = (id, key) => h.append(h.tokenA, id, key, { clientRequestId: key });
+  try {
+    const pair = await Promise.all([post(first.conversationId, "retry"), post(first.conversationId, "retry")]);
+    assert.deepEqual(pair.map((r) => r.status).sort(), [200, 202]);
+    assert.equal(pair[0].body.data.runId, pair[1].body.data.runId);
+    assert.equal(pair[0].body.data.assistantMessageId, pair[1].body.data.assistantMessageId);
+    const other = await Promise.all([post(second.conversationId, "retry"), post(second.conversationId, "new")]);
+    assert.deepEqual(other.map((r) => r.status).sort(), [202, 409]);
+    assert.notEqual(other.find((r) => r.status === 202).body.data.runId, pair[0].body.data.runId);
+  } finally {
+    gate.resolve();
+  }
+  for (const { conversationId } of [first, second]) {
+    assert.equal((await h.waitForAssistant(h.tokenA, conversationId)).status, "done");
+    const page = await h.conversationStore.readMessages(ACCOUNT_A, conversationId);
+    assert.deepEqual(page.messages.map((m) => m.role), ["user", "assistant"]);
+  }
+  assert.equal(h.runtime.calls.length, 2);
+});
+
+test("an interrupted legacy reservation becomes an error and releases its conversation", async (t) => {
+  const h = await startHarness(t);
+  const { conversationId } = await createConversation(h);
+  await h.conversationStore.appendMessage({
+    accountId: ACCOUNT_A, conversationId, role: "assistant", content: "", status: "running",
+  });
+  await h.conversationStore.updateConversation(ACCOUNT_A, conversationId, { activeRunId: "pending" });
+  const next = await h.append(h.tokenA, conversationId, "继续");
+  assert.equal(next.status, 202);
+  await h.waitForAssistant(h.tokenA, conversationId);
+  const page = await h.conversationStore.readMessages(ACCOUNT_A, conversationId);
+  assert.deepEqual(page.messages.map((m) => m.status), ["error", "done", "done"]);
+});

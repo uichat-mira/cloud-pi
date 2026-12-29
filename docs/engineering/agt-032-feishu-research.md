@@ -13,7 +13,7 @@
 本卡在既有 AGT-029 飞书通道上增加一条**显式命令**入口：
 
 ```text
-真实飞书消息（私聊 / 授权群 @）
+真实飞书消息（私聊 / 群内明确 @ 机器人）
   → AGT-029 Channel Adapter（路由 / 去重 / 同 chat 串行 / /stop）
   → 命令判定：只有 /research <topic> 或 /研究 <topic> 进入研究
   → AGT-032 Research Runner（独立装配，跨 chat 并发上限）
@@ -49,7 +49,7 @@ Cloud Account、私有观澜、模型密钥或任何 MCP/工具权限。
 - 纯文本、`/stop`、`/cancel`、`停止`、`取消` 语义保持不变。
 
 命令判定发生在路由、sender、消息类型、去重之后，因此以下情况不会产生 research run：
-未授权群、授权群未 @bot、非 `user` sender、非文本消息、重复投递。
+群 ID 或机器人身份缺失、群内未明确 @bot、非 `user` sender、非文本消息、重复投递。
 
 ## 3. 终态 → 回复映射
 
@@ -99,7 +99,7 @@ createFeishuResearchRunner()  研究：惰性 loadAgentRuntimePort()，每次 st
 | `RESEARCH_RUNS_DIR` | `.work/research-runs` | run 产物根（沿用 AGT-028，不在本卡写死） |
 | `RESEARCH_AGENT_RUNTIME_MODULE` | 自动发现 AGT-027 | 研究 runtime 模块（沿用 AGT-028） |
 
-`FEISHU_*` 应用凭证、群 allowlist 语义未改动；研究不可用不影响聊天启动。
+命令沿用[飞书入站路由](agt-029-feishu-channel.md)，不使用出站群列表。研究不可用时仍可启动聊天。
 
 ## 7. 自动化证据（本机真实执行）
 
@@ -123,7 +123,7 @@ $ cd .work/agt-032 && npm test
 
 | 文件 | 覆盖 |
 | --- | --- |
-| `tests/agt-032-channel.test.mjs` | 命令解析边界（空 topic / 非命令 / 中文命令 / 全角空格）、普通聊天不被误判、私聊与群 @ 路由、未授权群/未 @/非 user/重复投递、五态映射互不混淆、失败回复不泄漏栈/凭证、长度降级与 run id 保留、`/stop` 取消与不再发成功结果、跨 chat 隔离、同 chat 串行、不同 chat 并发、reply 失败不改状态、未装配 runner 时 fail closed |
+| `tests/agt-032-channel.test.mjs` | 命令解析边界（空 topic / 非命令 / 中文命令 / 全角空格）、普通聊天不被误判、私聊与群 @ 路由、未 @ 机器人/非 user/重复投递、五态映射互不混淆、失败回复不泄漏栈/凭证、长度降级与 run id 保留、`/stop` 取消与不再发成功结果、跨 chat 隔离、同 chat 串行、不同 chat 并发、reply 失败不改状态、未装配 runner 时 fail closed |
 | `tests/agt-032-runner.test.mjs` | `startResearch` 仅调用一次且 `request={topic}`、deps 无 allowedTools/MCP/account、`AbortSignal` 传播与预先取消、报告读取失败不改状态、runtime 未就绪 fail closed（`runtime_unavailable`）、跨 chat 并发上限与排队取消、上限钳制、dispose 后 fail closed |
 | `tests/agt-032-service.test.mjs` | service 把 `/research` 接到独立 research runner，聊天仍走 agent；stop 依次 dispose |
 | `tests/agt-032-live-path.test.mjs` | **T3**：真实 `startResearch()` + 真实 run store + 假 Feishu reply 的 completed / completed_with_errors / cancelled / reply-failure / 跨 chat 排队 + `/stop` 集成 |

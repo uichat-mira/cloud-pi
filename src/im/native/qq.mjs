@@ -80,7 +80,6 @@ export async function loadQqBotClass() {
  * @param {number} [options.qrTtlMs]
  * @param {number} [options.qrTimeoutMs]
  * @param {string} [options.source]
- * @param {object} [options.logger]
  */
 export function createQqQrTransport({
   startQrConnect = null,
@@ -88,7 +87,6 @@ export function createQqQrTransport({
   qrTtlMs = DEFAULT_QR_TTL_MS,
   qrTimeoutMs = DEFAULT_QR_TIMEOUT_MS,
   source = SOURCE,
-  logger = {},
 } = {}) {
   const sessions = new Map();
   let sequence = 0;

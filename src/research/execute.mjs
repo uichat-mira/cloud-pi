@@ -601,7 +601,7 @@ async function prepareExecution(request, deps) {
 
 async function runPreparedExecution(context) {
   const { normalized, runtimePort, toolLayer, store, deps, record, provenance, calls, counters } = context;
-  const { runId, limits, createdAt } = normalized;
+  const { runId, limits } = normalized;
   const startedAtMs = Date.now();
 
   deps.logger?.info?.(`research run ${runId} started`);
@@ -722,9 +722,18 @@ async function runPreparedExecution(context) {
     calls,
     sources,
   });
-  if (citationFault && status === RUN_STATUS.COMPLETED) status = RUN_STATUS.COMPLETED_WITH_ERRORS;
+  const usage = normalizeUsage(runtimeResult?.usage);
+  const overBudget = usage.totalTokens !== null && usage.totalTokens > limits.maxTotalTokens;
+  if ((citationFault || overBudget) && status === RUN_STATUS.COMPLETED) status = RUN_STATUS.COMPLETED_WITH_ERRORS;
 
   const errors = [];
+  if (overBudget) {
+    errors.push(toErrorRecord({
+      code: ERROR_CODE.BUDGET_EXCEEDED,
+      message: "reported token usage " + usage.totalTokens + " exceeded maxTotalTokens " + limits.maxTotalTokens,
+      phase: "runtime",
+    }));
+  }
   if (citationFault) {
     errors.push(toErrorRecord({
       code: ERROR_CODE.MODEL_ERROR,
@@ -798,7 +807,6 @@ async function runPreparedExecution(context) {
     transcript: null,
   };
   const generatedAt = finishedAt;
-  const usage = normalizeUsage(runtimeResult?.usage);
   const runtimeRecord = {
     status: typeof runtimeResult?.status === "string" ? runtimeResult.status : null,
     durationMs: runtimeDurationMs,

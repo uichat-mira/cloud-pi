@@ -1,5 +1,7 @@
 # AGT-029 · 飞书双向通道 POC（Pi SDK / Cloud Pi Runtime）
 
+> 当前群消息由[路由策略](../../src/channels/feishu/policy.mjs)判定。`FEISHU_ALLOWED_CHAT_IDS` 供[投递与协作脚本](agt-035-feishu-collaboration.md)选取出站群目标。将它留空仍可能收到群内对机器人的明确提及。早期 Live 记录中的“授权群”指当次测试群。
+
 > 状态（2026-11-03）：本地实现、T1/T2/T3 离线回归已通过；真实飞书**私聊**与**授权群 @**
 > Live 往返也已通过，证据见 [agt-029-live-evidence.md](agt-029-live-evidence.md)。
 
@@ -50,9 +52,9 @@ Agent 执行唯一入口仍是 `src/runtime.mjs:createAgentRuntime().run()`。
 
 ```text
 src/channels/feishu/
-  config.mjs    环境配置校验（app id/secret/allowlist）；只输出安全摘要
+  config.mjs    环境配置校验（app id/secret/投递群列表）；只输出安全摘要
   events.mjs    raw webhook / SDK flattened event → 可信字段；@ key 剥离
-  policy.mjs    p2p / 授权群 @ / 未授权群 / 未 @ 的路由判定（fail closed）
+  policy.mjs    私聊与群聊的路由判定，校验群 ID 和机器人提及
   dedupe.mjs    进程内 TTL + 上限的事件去重
   channel.mjs   路由 → 去重 → 单轮运行 → 回复；/stop → AbortSignal
   runtime.mjs   唯一的 createAgentRuntime() 装配；无工具；临时 cwd
@@ -72,17 +74,14 @@ src/channels/feishu/
 
 | 场景 | 行为 |
 | --- | --- |
-| 私聊 | 允许进入 POC |
-| `FEISHU_ALLOWED_CHAT_IDS` 内群 + 明确 @bot | 允许 |
-| 授权群未 @ | 忽略，不调用 Runtime |
-| 未授权群（即使 @） | 忽略，不调用 Runtime |
-| bot open_id 未验证 | 群消息忽略（无法证明 @ 的是 bot） |
+| 私聊 | 通过聊天路由。统一进程还要按[账号绑定](im-binding.md)处理私人会话 |
+| 群 ID 有效，结构化提及与已确认的机器人 open_id 一致 | 允许进入群聊处理 |
+| 缺少群 ID、无法确认机器人身份、未提及或只提及他人 | 忽略，不调用 Runtime |
 | 非 user sender / 非文本 / 空文本 | 忽略 |
 | 群成员身份 | **不**映射为 Cloud Account / Guanlan / 管理权限；本卡不实现成员核验 |
 
-- 群授权是本地可信 POC 配置，不是 Cloud Auth 授权。
-- 模型文本不能改变上述判定；判定发生在模型调用之前，且模型没有工具。
-- 固定 channel system prompt 说明“无工具、无授权”，但安全不依赖模型自觉。
+- 路由在调用模型前判定。可向机器人发言不授予账号数据或特权工具访问权。
+- 本卡的独立聊天 POC 不装配工具。统一进程中的私聊按绑定账号和对应工具策略执行。
 - 日志与证据只记录脱敏消息 id、run id、状态、模型、耗时；不记录正文、secret、token。
 
 ## 5. 去重与取消
@@ -111,7 +110,7 @@ src/channels/feishu/
 | --- | --- | --- |
 | `FEISHU_APP_ID` | 是 | `cli_...`；允许的现有飞书应用，不新建机器人 |
 | `FEISHU_APP_SECRET` | 是 | 仅进程环境；不打印 |
-| `FEISHU_ALLOWED_CHAT_IDS` | 否 | 逗号/空格分隔的 `oc_...`；空 = 只允许私聊 |
+| `FEISHU_ALLOWED_CHAT_IDS` | 否 | 以逗号或空格分隔投递测试群 ID，不筛选入站群消息 |
 | `FEISHU_BOT_OPEN_ID` | 否 | `ou_...`；缺省时启动调用 `/open-apis/bot/v3/info` 获取 |
 | `FEISHU_DOMAIN` | 否 | `feishu`（默认）或 `lark` |
 
@@ -135,8 +134,7 @@ npm run test:feishu        # AGT-029 T1/T2/T3 离线回归（无网络、无 Key
 npm test                   # 全仓回归
 
 # 常驻通道（凭证按进程注入，不要写进仓库）
-FEISHU_APP_ID=cli_... FEISHU_APP_SECRET=... \
-FEISHU_ALLOWED_CHAT_IDS=oc_... npm run channel:feishu
+FEISHU_APP_ID=cli_... FEISHU_APP_SECRET=... npm run channel:feishu
 
 # 一次性 Live POC，等待一条匹配事件后写脱敏证据
 FEISHU_APP_ID=cli_... FEISHU_APP_SECRET=... npm run feishu:live
@@ -167,7 +165,7 @@ T3 的 faux 模型只替代模型边界，Session 组装、extension、工具权
 4. 仅文本消息；图片/富文本/卡片、文件与 reaction 未实现。
 5. 回复没有应用级重试；依赖 SDK 连接重连，投递失败只记录 outcome。
 6. 卡片按钮回调（webhook/card action）未实现。
-7. `FEISHU_ALLOWED_CHAT_IDS` 是 POC 本地允许列表，不是 Cloud Auth 正式群授权管理。
+7. 配置投递目标不授予账号或资源权限。
 8. 群聊非 @ 消息仍不主动参与对话；仅在群 @ 时通过 `im.v1.message.list` 拉取最近群文本
    消息作为上下文（不缓存、不持久化，读取失败降级为无历史）。
 9. Live 未稳定复现 `/stop` 的人工窗口；Adapter abort 与真实 Pi Session AbortSignal 由 T2/T3 覆盖。

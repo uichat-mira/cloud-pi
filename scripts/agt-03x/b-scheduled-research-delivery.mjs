@@ -14,7 +14,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   EXIT,
-  ROOT,
   UsageError,
   check,
   createEvidence,
@@ -290,8 +289,7 @@ async function main() {
   }
   if (options.offline && options.dryRun) throw new UsageError("--offline and --dry-run are mutually exclusive");
 
-  const evidenceOut = options.evidence ?? join(ROOT, "poc", "evidence", "agt-03x-scenario-b.jsonl");
-  const evidence = createEvidence(evidenceOut, { scenario: SCENARIO });
+  const evidence = createEvidence(options.evidence, { scenario: SCENARIO });
   evidence.emit({ event: "start", mode: options.offline ? "offline" : options.dryRun ? "dry-run" : "real", detail: `head=${gitHead() ?? "unknown"}` });
 
   if (options.offline) {

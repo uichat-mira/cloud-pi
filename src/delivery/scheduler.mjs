@@ -41,10 +41,11 @@ function scheduleIdFromDedupeKey(dedupeKey) {
  * @param {object} [options.schedulerOptions] forwarded to `createScheduler()`
  * @param {object} [options.delivery] coordinator options (`sendMessage` required
  *   unless `delivery.coordinator` is supplied)
+ * @param {boolean} [options.reconcileOnCreate] Set false when senders only become ready before start().
  * @param {Function} [options.log]
  * @returns {Promise<{scheduler:object, coordinator:object, reconcile:Function, deliverTrigger:Function}>}
  */
-export async function createDeliveringScheduler({ schedulerOptions = {}, delivery = {}, log = () => {} } = {}) {
+export async function createDeliveringScheduler({ schedulerOptions = {}, delivery = {}, reconcileOnCreate = true, log = () => {} } = {}) {
   const scheduler = await createScheduler(schedulerOptions);
   const logger = delivery.logger ?? schedulerOptions.logger ?? {};
   const coordinator =
@@ -129,7 +130,7 @@ export async function createDeliveringScheduler({ schedulerOptions = {}, deliver
 
   // Startup reconciliation even before `start()`: a caller that only inspects
   // or runs `tick()` manually still recovers an undelivered terminal run.
-  await reconcile();
+  if (reconcileOnCreate) await reconcile();
 
   return {
     scheduler,

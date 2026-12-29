@@ -412,7 +412,7 @@ export function createGuanlanMcpBinding({
   const mcpExtension = createMcpExtension({
     // An ambient `mcp.json` must not add or replace a server for a run.
     loadConfig: () => ({ servers: [], errors: [], autoEnableCodemode: false }),
-    createTransport: (serverEntry, cwd, authProvider) =>
+    createTransport: (serverEntry, _cwd, authProvider) =>
       new StreamableHttpTransport({
         url: serverEntry.config.url,
         fetch: authorizedFetch,

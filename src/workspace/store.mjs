@@ -14,6 +14,7 @@
  * This store guarantees the path/quota/audit invariants even if a caller
  * bypasses the governed tools in `src/conversation/workspace-tools.mjs`.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -301,30 +302,7 @@ export function createWorkspaceStore({
 } = {}) {
   const { workspacesRoot, auditRoot } = resolveWorkspaceRoots({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
-  const mutexes = new Map();
-
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
-  function withAccountLock(accountId, task) {
-    return lockFor(accountId).run(task);
-  }
+  const { run: withAccountLock } = createKeyedQueue();
 
   function accountDir(accountId) {
     if (!isValidAccountId(accountId)) {

@@ -48,7 +48,7 @@ export function sanitizeSource(source) {
  * `<untrusted_web_content>` or `</untrusted_web_content>` literally.
  */
 export function escapeFence(text) {
-  return String(text ?? "").replace(FENCE_RE, (match, slash, name) => `&lt;${slash}${name}`);
+  return String(text ?? "").replace(FENCE_RE, "&lt;$1$2");
 }
 
 /**

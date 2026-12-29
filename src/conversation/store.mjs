@@ -12,6 +12,7 @@
  * whole directory: metadata, message bodies and any message cursor disappear in
  * one recursive delete.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -224,34 +225,7 @@ function messageFileName(record) {
 export function createConversationStore({ stateDir, env = process.env, now = () => new Date() } = {}) {
   const rootDir = resolveConversationRoot({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
-  const mutexes = new Map();
-
-  function nowMs() {
-    return clock().getTime();
-  }
-
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
-  function withLock(key, task) {
-    return lockFor(key).run(task);
-  }
+  const { run: withLock } = createKeyedQueue();
 
   function conversationDir(accountId, conversationId) {
     assertAccountId(accountId);
@@ -455,6 +429,7 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
     runId = null,
     status = "done",
     attachmentIds,
+    deliverySegmentIndex,
   }) {
     return withLock(`${accountId}\u0000${conversationId}`, async () => {
       const conversation = await readConversation(accountId, conversationId);
@@ -462,6 +437,16 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         throw new ConversationStoreError(CONVERSATION_ERROR.NOT_FOUND, `conversation not found: ${conversationId}`);
       }
       const existing = await readMessageRecords(accountId, conversationId);
+      // Compare and append under the same conversation lock. Pre-segmentation
+      // receipts have no index and represent only the first segment.
+      if (deliverySegmentIndex !== undefined) {
+        if (role !== "assistant" || !runId || !Number.isSafeInteger(deliverySegmentIndex) || deliverySegmentIndex < 0) {
+          throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "invalid scheduled delivery segment");
+        }
+        const prior = existing.find((message) => message.runId === runId && message.role === "assistant"
+          && (message.deliverySegmentIndex ?? 0) === deliverySegmentIndex);
+        if (prior) return clone(prior);
+      }
       const seq = (existing.at(-1)?.seq ?? 0) + 1;
       const record = {
         messageId: generateMessageId({ now: clock() }),
@@ -473,11 +458,18 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         runId,
         status,
         seq,
+        ...(deliverySegmentIndex !== undefined ? { deliverySegmentIndex } : {}),
         ...(attachmentIds !== undefined ? { attachmentIds: validateMessageAttachmentIds(attachmentIds) } : {}),
       };
       assertMessageShape(record, { expectAccountId: accountId, expectConversationId: conversationId });
       await mkdir(messagesDir(accountId, conversationId), { recursive: true });
       await atomicWriteFile(safeJoin(messagesDir(accountId, conversationId), messageFileName(record)), `${JSON.stringify(record)}\n`);
+      if (deliverySegmentIndex !== undefined) {
+        conversation.turnCount += 1;
+        conversation.lastRunId = runId;
+        conversation.updatedAt = record.createdAt;
+        await writeConversation(conversation);
+      }
       return clone(record);
     });
   }

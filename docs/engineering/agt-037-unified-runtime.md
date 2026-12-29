@@ -2,7 +2,7 @@
 
 状态：已实现（本地真实进程验证；群 `@` 与企业微信主动推送的真实链路验证见 AGT-036 后续修正）
 Issue：[#24](https://github.com/uichat-mira/cloud-pi/issues/24)
-上游：AGT-027 运行时长、AGT-028 研究执行与 run store、AGT-030/033 调度与投递、AGT-034 管理 API、AGT-029 Feishu 通道、AGT-036 企业微信通道
+上游：AGT-027 运行时、AGT-028 研究执行与 run store、AGT-030/033 调度与投递、AGT-034 管理 API、AGT-029 Feishu 通道、AGT-036 企业微信通道
 
 ## 1. 为什么需要它
 
@@ -14,7 +14,7 @@ Issue：[#24](https://github.com/uichat-mira/cloud-pi/issues/24)
 npm run start              # 凭据齐备的通道全部启用（auto）
 npm run start:feishu-only  # 只启用飞书
 npm run start:wecom-only   # 只启用企业微信
-npm run start:api-only     # 调度 + 投递 + 管理 API，不接通道
+npm run start:api-only     # 启动时跳过预配置的飞书与企微通道
 npm run start:check        # 只校验配置，不启动任何东西
 ```
 
@@ -23,12 +23,12 @@ npm run start:check        # 只校验配置，不启动任何东西
 ## 3. 装配顺序（可观测）
 
 ```
-config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+delivery) → 管理 API → 通道 → tick 循环
+config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+delivery) → Ask 恢复与会话 → 管理 API → IM 通道 → 调度启动与投递恢复
 ```
 
 每一步都写一行 JSON 事件（`cloud_agent_phase`），因此「卡在哪一步」是可查的，不是猜的。两个顺序决定是有意的：
 
-1. **调度器先创建、tick 后启动**：`createDeliveringScheduler()` 在构造时会 `reconcile()` 重放未完成投递；此时通道还没起来，所以真正的投递发送函数在调用时才解析 `feishuSender`。tick 循环最后启动，保证恢复的投递有活的发送方。
+1. [统一进程](../../src/app.mjs)用 `reconcileOnCreate: false` 创建调度器。会话存储、投递发送器和已启用通道装配完成后才调用 `scheduler.start()`，由它执行 `reconcile()`。这样，启动顺序不会把尚未就绪的发送器误判成一次投递失败。[单独构造调度器](../../src/delivery/scheduler.mjs)仍默认在创建时恢复，以兼容只手动调用 `tick()` 的程序。
 2. **关闭反序**：通道 → 调度器（`stop({abortActive:false})` + `settle()`）→ 管理 API → 释放锁。API 最后关，所以 `Ctrl+C` 之后短时间内仍可查询状态。
 
 失败即回滚：`start()` 中途抛错会调用 `stop()` 把已启动的部分关掉并释放锁，不会留下半持有的进程（测试 `assembly: a failure mid-start unwinds everything already started`）。
@@ -38,10 +38,12 @@ config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+del
 | `CLOUD_AGENT_CHANNELS` | 行为 |
 | --- | --- |
 | 未设置 / `auto` | 启用**凭据存在**的通道，缺凭据的记一行 `cloud_agent_channel_skipped`（`reason: credentials_missing`） |
-| `none` | 只跑调度 + 投递 + API（用于纯服务形态或排障） |
+| `none` | 跳过启动时预配置的飞书和企微，保留调度、投递和管理 API |
 | `feishu` / `wecom` / `feishu,wecom` | 契约式：缺凭据直接 **exit 2**，不静默降级 |
 
-「auto 降级」与「显式要求」被刻意区分开：运维说「我要飞书」时静默跑成无通道是最坏的失败模式，所以显式列表 fail closed。
+此选择只作用于启动时的飞书和企微。QQ 和微信由 `CLOUD_AGENT_IM_TRANSPORT` 选择实现。飞书扫码注册成功也能在运行时激活通道。只校验配置请使用 `--check`，避免在现有数据目录上启动第二个服务。
+
+企业微信的 `/research` 可被识别，但 `startChannels()` 没有传入 `runResearch`，当前会返回研究入口未开启。定时投递另有独立路径，见[企微通道](agt-036-wecom-channel.md)。
 
 ## 5. 生命周期
 
@@ -91,17 +93,17 @@ GET /v1/runs/r-20261103T182348-e476ad → 200
 
 管理 API 仍是 loopback-only（`127.0.0.1` / `::1`），`/v1/health`、`/v1/status` 只暴露既有非敏感字段。
 
-## 9. 已知边界（不夸大）
+## 9. 运行边界
 
-1. **群 `@` 与企业微信主动推送**：真实观测表明群消息没有结构化 mention，只有正文前缀 `@<bot 显示名>`；且 `req_id` 限时，长任务必须「ack + 最终推送」两段式。这是 AGT-036 的修正范围，已派为独立工作项（t27）：ack 由通道层立即发（不等 runtime），最终结果用 `aibot_send_msg` 主动推送，目标只能来自已有入站会话。本卡入口无需改动即可承载该形态。
-2. **调度投递到企业微信目标**：当前投递协调器只支持飞书目标（AGT-036 W1 已让 WeCom 目标被明确拒绝而不是误投）。WeCom 目标的投递接线是后续卡（t25）。
-3. **真实机器人凭据**：已由维护者提供并用于第 6 节的真实单聊验证；群 `@` 仍需测试群与 `WECOM_BOT_NAME`（已配置 `Mira`）。
-4. **Windows 信号投递**：见第 5 节。真实运行时的 drain 用 `scripts/agt-037/live-drain.mjs`（同一 `app.stop()`，真 WeCom 连接 + 真 API）验证：`drained:true, channels:{wecom:true}, exitCode:0`。
+1. 企微群内提及依赖显示名和正文，飞书使用结构化提及。企微仍执行本地准入配置。应答确认、最终回复和定时投递分别核对，见[企微接入](agt-036-wecom-channel.md)。
+2. [统一进程](../../src/app.mjs)分别装配飞书、企微个人和群、烤派会话发送器。要按具体目标查看投递状态，不能用研究完成或另一目标成功代替。
+3. 第 6 节记录的是当时的真实单聊验证。现网群聊、绑定关系与机器人配置需要在相应环境核对。
+4. Windows 信号处理见第 5 节。历史上用 `scripts/agt-037/live-drain.mjs` 验证过带企微连接的退出流程，结果为 `drained:true, channels:{wecom:true}, exitCode:0`。
 
 ## 10. 验证
 
 ```bash
-npm test                  # 642 tests / 642 pass（含新增 16 条 AGT-037 用例）
+npm test                  # 全仓测试，核对当次 TAP 统计和退出码
 npm run test:app          # 仅 AGT-037 用例
 node scripts/agt-037/entry-smoke.mjs   # 真实进程装配 + 真实 HTTP + 优雅停止
 ```

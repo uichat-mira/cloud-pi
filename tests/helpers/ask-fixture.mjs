@@ -124,7 +124,12 @@ export function createFakeAskStore({ now = () => new Date() } = {}) {
       return run.events.filter((event) => event.seq >= from).map(clone);
     },
 
-    async markDetached(accountId, runId, at) {
+    async clearDetached(accountId, runId) {
+      const run = owned(accountId, runId);
+      if (run) run.detachedAt = null;
+    },
+
+    async markDetached(accountId, runId, { at }) {
       const run = owned(accountId, runId);
       if (run) run.detachedAt = at;
     },

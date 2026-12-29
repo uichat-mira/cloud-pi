@@ -808,3 +808,19 @@ test("CLI usage errors exit 2 and missing runtime exits 3", async (t) => {
     },
   );
 });
+
+test("reported token overrun is persisted as a partial result, not a clean success", async (t) => {
+  const rootDir = await tempRoot(t);
+  const record = await executeResearch(
+    { topic: "usage", limits: { maxTotalTokens: 5 } },
+    {
+      runtimePort: scriptedPort(async () => ({
+        status: "completed", text: LONG_REPORT, usage: { inputTokens: 10, outputTokens: 20, source: "provider" },
+      })),
+      toolLayer: fixtureToolLayer(),
+      rootDir,
+    },
+  );
+  assert.equal(record.status, RUN_STATUS.COMPLETED_WITH_ERRORS);
+  assert.ok(record.errors.some((e) => e.code === ERROR_CODE.BUDGET_EXCEEDED));
+});

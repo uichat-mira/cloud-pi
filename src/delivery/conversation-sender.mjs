@@ -16,16 +16,18 @@ import { DELIVERY_ERROR, DeliveryError } from "./contracts.mjs";
 
 /**
  * @param {object} options
- * @param {object} options.conversationStore a `createConversationStore()` instance
- * @param {() => Date} [options.now]
+ * @param {object} [options.conversationStore] a `createConversationStore()` instance
  */
-export function createConversationDeliverySender({ conversationStore, now = () => new Date() } = {}) {
+export function createConversationDeliverySender({ conversationStore } = {}) {
   if (!conversationStore || typeof conversationStore.appendMessage !== "function") {
     throw new TypeError("createConversationDeliverySender requires a conversation store");
   }
-  const clock = typeof now === "function" ? now : () => new Date(now);
 
-  return async function send({ receiveIdType, receiveId, text, accountId, runId } = {}) {
+  /**
+   * @param {{receiveIdType?: string, receiveId?: string, text?: string, accountId?: string,
+   *   runId?: string, segmentIndex?: number}} [request]
+   */
+  return async function send({ receiveIdType, receiveId, text, accountId, runId, segmentIndex = 0 } = {}) {
     if (receiveIdType !== "conversation") {
       throw new DeliveryError(
         DELIVERY_ERROR.INVALID_DESTINATION,
@@ -52,28 +54,16 @@ export function createConversationDeliverySender({ conversationStore, now = () =
       );
     }
 
-    // A crash between the append and the delivery record write would otherwise
-    // append the same scheduled result twice on retry. The run id is the stable
-    // correlation key already stored on every message.
-    if (typeof runId === "string" && runId && typeof conversationStore.findMessagesByRunId === "function") {
-      const existing = await conversationStore.findMessagesByRunId(accountId, receiveId, runId);
-      const alreadyDelivered = existing.find((message) => message.role === "assistant");
-      if (alreadyDelivered) return { messageId: alreadyDelivered.messageId };
-    }
-
-    const at = clock().toISOString();
+    // The store claims a single segment and updates its metadata under
+    // the conversation lock. A retry must never acknowledge a different part.
     const message = await conversationStore.appendMessage({
       accountId,
       conversationId: receiveId,
       role: "assistant",
       content: typeof text === "string" ? text : "",
-      runId: typeof runId === "string" ? runId : null,
+      runId,
       status: "done",
-    });
-    await conversationStore.updateConversation(accountId, receiveId, {
-      turnCount: conversation.turnCount + 1,
-      lastRunId: typeof runId === "string" ? runId : conversation.lastRunId,
-      updatedAt: at,
+      deliverySegmentIndex: segmentIndex,
     });
     return { messageId: message.messageId };
   };

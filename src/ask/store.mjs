@@ -24,6 +24,7 @@
  * another account's run therefore resolves to a different path, which is a
  * plain `not_found` (the HTTP layer maps that to 404, never 403).
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -417,7 +418,7 @@ export function createAskStore({
   const rootDir = resolveAskRoot({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
   const states = new Map();
-  const mutexes = new Map();
+  const { run: withKey } = createKeyedQueue();
 
   function nowMs() {
     return clock().getTime();
@@ -445,27 +446,8 @@ export function createAskStore({
     return `${accountId}\u0000${runId}`;
   }
 
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
   async function withRunLock(accountId, runId, task) {
-    return lockFor(stateKey(accountId, runId)).run(task);
+    return withKey(stateKey(accountId, runId), task);
   }
 
   async function writeRunSnapshot(state) {
@@ -735,7 +717,7 @@ export function createAskStore({
     assertRunId(runId);
     const key = stateKey(accountId, runId);
 
-    return lockFor(key).run(async () => {
+    return withKey(key, async () => {
       const dir = runDir(accountId, runId);
       let exists = false;
       try {
@@ -801,11 +783,21 @@ export function createAskStore({
     });
   }
 
-  async function appendEvent(accountId, runId, event) {
+  async function appendEvent(accountId, runId, event, terminal) {
     assertAccountId(accountId);
     assertRunId(runId);
     return withRunLock(accountId, runId, async () => {
       const state = await loadState(accountId, runId);
+      // The public end frame deliberately omits the full answer. Checkpoint
+      // it privately first so recovery does not depend on pruned deltas.
+      if (terminal && !isTerminalStatus(state.record.status) &&
+          (event.type === ASK_EVENT.DONE || event.type === ASK_EVENT.ERROR)) {
+        if (typeof terminal.answer === "string") state.record.answer = terminal.answer;
+        if (isPlainObject(terminal.usage)) state.record.usage = clone(terminal.usage);
+        if (terminal.cancelledBy) state.record.cancelledBy = terminal.cancelledBy;
+        clearMetaTimer(state);
+        await writeRunSnapshot(state);
+      }
       return appendEventToState(state, event);
     });
   }
@@ -1062,35 +1054,35 @@ export function createAskStore({
             const state = await loadState(accountId, runId);
             if (isTerminalStatus(state.record.status)) return null;
 
-            const at = nowIso();
-            const seq = state.lastSeq + 1;
-            const event = {
-              seq,
-              type: ASK_EVENT.ERROR,
-              at,
-              data: {
-                seq,
-                code: "UPSTREAM_FAILED",
-                message: "run interrupted by process restart",
-                retryable: true,
-              },
-            };
-            await appendFile(
-              eventsFile(accountId, runId),
-              serializeEvent(event),
-              "utf8",
-            );
-            state.lastSeq = seq;
-            state.lastFileSeq = seq;
-            state.eventBytes += byteLength(serializeEvent(event));
-            if (state.firstEventSeq === null) {
-              state.firstEventSeq = seq;
-              state.firstEventAtMs = Date.parse(at);
+            const { events } = await readEventsFile(state.dir);
+            let last = events.at(-1);
+            if (last?.type !== ASK_EVENT.DONE && last?.type !== ASK_EVENT.ERROR) {
+              last = await appendEventToState(state, {
+                type: ASK_EVENT.ERROR,
+                data: {
+                  code: "UPSTREAM_FAILED",
+                  message: "run interrupted by process restart",
+                  retryable: true,
+                },
+              });
+            } else if (state.record.answer === null && events[0]?.seq === 1) {
+              // Old writers stored no checkpoint. Only replay unpruned text.
+              state.record.answer = events.filter((event) => event.type === ASK_EVENT.DELTA)
+                .map((event) => typeof event.data.text === "string" ? event.data.text : "").join("");
             }
-            state.record.lastEventSeq = seq;
-            state.record.status = ASK_STATUS.ERROR;
-            state.record.finishReason = ASK_FINISH_REASON.ERROR;
-            state.record.endedAt = at;
+            if (last.type === ASK_EVENT.DONE) {
+              state.record.status = ASK_STATUS.DONE;
+              state.record.finishReason = last.data.finishReason === ASK_FINISH_REASON.LENGTH
+                ? ASK_FINISH_REASON.LENGTH : ASK_FINISH_REASON.STOP;
+              if (isPlainObject(last.data.usage)) state.record.usage = last.data.usage;
+            } else if (last.data.code === "CANCELLED") {
+              state.record.status = ASK_STATUS.CANCELLED;
+              state.record.finishReason = ASK_FINISH_REASON.CANCELLED;
+            } else {
+              state.record.status = ASK_STATUS.ERROR;
+              state.record.finishReason = ASK_FINISH_REASON.ERROR;
+            }
+            state.record.endedAt = last.at;
             state.dirty = true;
             clearMetaTimer(state);
             await writeRunSnapshot(state);

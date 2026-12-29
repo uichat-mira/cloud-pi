@@ -664,7 +664,7 @@ async function runToutiaoProvider({ query, timeRange, limits, now, signal, deps 
   };
 }
 
-async function runSearxngProvider({ query, timeRange, maxResults, limits, now, signal, deps }) {
+async function runSearxngProvider({ query, timeRange, limits, now, signal, deps }) {
   const env = deps.env ?? process.env;
   const configured = deps.endpoints?.searxng ?? env[ENV.SEARXNG_URL];
   if (!configured) {

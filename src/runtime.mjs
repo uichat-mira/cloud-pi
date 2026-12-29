@@ -195,6 +195,7 @@ function normalizePatterns(value, name) {
  * @param {object[]} [options.customTools] Pi `ToolDefinition`s registered for this runtime
  * @param {Function[]} [options.extensionFactories] Pi extension factories (e.g. native MCP in AGT-028)
  * @param {string} [options.cwd] session working directory; default: `process.cwd()`
+ * @param {string} [options.agentDir] isolated Pi state directory
  * @param {object} [options.modelRuntime] injected Pi ModelRuntime (tests)
  * @param {object} [options.model] injected Pi model (tests)
  * @param {() => string} [options.generateRunId] run id generator; pass one that
@@ -387,9 +388,14 @@ export async function createAgentRuntime(options = {}) {
             session = setupResult.session;
             let promptError;
             let idleTimedOut = false;
-            unsubscribeSessionEvents = session.subscribe((event) =>
-              forwardTextDelta(event, runOptions.onEvent),
-            );
+            unsubscribeSessionEvents = session.subscribe((event) => {
+              // Pi can compact the transcript after a length stop. Preserve
+              // the final assistant frame (including its actual finish reason).
+              if (event.type === "message_end" && event.message?.role === "assistant") {
+                capture.lastAssistant = event.message;
+              }
+              forwardTextDelta(event, runOptions.onEvent);
+            });
 
             if (stopRequested) {
               record = buildRunRecord({
@@ -559,7 +565,7 @@ function buildFailureRecord({ runId, config, startedAt, timeoutMs, error, secret
 
 function buildRunRecord({ runId, config, capture, session, promptError, timedOut, cancelled, idleTimedOut, startedAt, timeoutMs, secrets }) {
   const messages = session.messages;
-  const lastAssistant = messages.findLast((message) => message.role === "assistant");
+  const lastAssistant = capture.lastAssistant ?? messages.findLast((message) => message.role === "assistant");
   const stats = session.getSessionStats();
 
   let status = "succeeded";

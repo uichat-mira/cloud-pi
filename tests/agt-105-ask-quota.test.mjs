@@ -234,3 +234,19 @@ test("AGT-105 admission is before run creation, a detached run keeps its slot, a
   handles[1].finish({ text: "second" });
   handles[2].finish({ text: "third" });
 });
+
+test("provider-reported usage is counted exactly once for every returned outcome", async () => {
+  for (const status of ["succeeded", "failed", "timeout", "cancelled"]) {
+    const quota = createAskQuota({ persist: false });
+    const service = createAskService({
+      store: createFakeAskStore(),
+      runtime: { async run() { return { status, text: "ok", usage: { input: 12, output: 8 } }; } },
+      quota,
+    });
+    const run = await service.create({ prompt: "synthetic" });
+    const snapshot = () => quota.snapshot({ accountId: service.accountId });
+    await waitFor(async () => (await snapshot()).inFlight === 0);
+    assert.equal((await snapshot()).accountTokens, 20, status);
+    assert.equal((await service.get(run.runId)).usage.inputTokens, 12);
+  }
+});

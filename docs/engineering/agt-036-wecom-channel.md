@@ -171,8 +171,7 @@ transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接
 5. **流式回复未实现**：每段是一次完整回复（`finish=true`），与飞书一致；`msg_item`（图文混排）
    未使用（SDK 与文档在此不一致，见 `docs/research/wecom-channel/sdk.md` §5）。
 6. **媒体未实现**：图片/语音/文件不进入模型，直接忽略（`unsupported_message_type`）。
-7. **`/research` 需要注入 runner**：本卡只提供接缝（`runResearch`），进程入口尚未装配研究执行；
-   研究装配属于 AGT-037 统一入口，避免在本卡复制研究策略。
+7. [企微通道](../../src/channels/wecom/channel.mjs)能识别 `/research`。当前[统一入口](../../src/app.mjs)的 `startChannels()` 未传入 `runResearch`，请求会得到入口未开启的回复。定时研究投递成功或收到即时确认都不能证明企微临时研究可用。相关接入与权限边界跟踪 [#50](https://github.com/uichat-mira/cloud-pi/issues/50)。
 
 ## 7. 证据
 

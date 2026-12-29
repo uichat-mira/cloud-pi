@@ -1,8 +1,8 @@
 # AGT-138 — Native Node QQ / WeChat (iLink) transport
 
-Status: implementation landed on the delivery branch; **a real QR scan and a
-real private-chat round trip are not verified** in CI. See
-[Verification status](#verification-status).
+The [application](../../src/app.mjs) selects the native transport by default.
+CI covers synthetic interactions. A live QR scan and private-chat round trip
+require separate [verification](#verification-status).
 
 ## What this adds
 
@@ -74,9 +74,11 @@ The legacy `sidecar_*` codes are unchanged for the `octop` path.
   upstream response cannot redirect the client to an arbitrary origin (SSRF).
 - QR sessions are account-scoped. `bindings.mjs` still owns binding and
   `0600` credential writes; the native transport never writes files.
-- Inbound text resolves its account only from the persisted binding index; an
-  IM sender cannot supply an account id. Unbound users receive binding
-  guidance and never reach the model.
+- Private chat uses the account from the persisted binding. The
+  [native receiver](../../src/im/native/channel.mjs) checks that a QQ C2C or
+  WeChat sender matches the bound external user. A missing or mismatched
+  identity is dropped before any conversation access, model call or reply.
+  See the [sender tests](../../tests/agt-140-native-sender-authz.test.mjs).
 - QQ handles C2C text and group messages that explicitly @ the bot. Group
   replies use a stateless, tool-free runner: they never read or write the bound
   account conversation, memory, tools or credentials, and `@` gate failures,

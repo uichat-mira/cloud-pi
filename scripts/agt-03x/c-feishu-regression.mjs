@@ -10,7 +10,8 @@
  * 不是 fixture 结论；C4 需要 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 与真人发消息，
  * 缺凭证时返回 `blocker`，绝不返回 pass。
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
   EXIT,
@@ -87,6 +88,8 @@ function suiteCheck(suite, evidence) {
     verdict = check(suite.id, "fail", `${suite.label}: no TAP summary for ${missing.length} file(s); suite did not run`);
   } else if (totals.fail > 0) {
     verdict = check(suite.id, "fail", `${suite.label}: fail=${totals.fail} (${failing.slice(0, 2).join(" | ")})`);
+  } else if (results.some(({ result, summary }) => result.exitCode !== 0 || !summary.pass || summary.pass !== summary.tests)) {
+    verdict = check(suite.id, "fail", suite.label + ": incomplete TAP run");
   } else if (totals.tests < suite.min) {
     verdict = check(suite.id, "fail", `${suite.label}: tests=${totals.tests} < baseline ${suite.min}`);
   } else {
@@ -131,9 +134,9 @@ function fullSuiteCheck(evidence, timeoutMs) {
   const failing = failingTests(text);
   // Both the failure count and the failure names are asserted: a name-only
   // check would accept a new failure whose title contains a known substring.
-  const verdict = summary
+  const verdict = summary && result.exitCode === 0 && summary.pass === summary.tests
     ? fullSuiteVerdict({ tests: summary.tests, fail: summary.fail, failing })
-    : check("C3", "fail", "full suite produced no TAP summary");
+    : check("C3", "fail", "full suite failed or produced an incomplete TAP summary");
   // The suite record carries the judged status (not the raw non-zero failure
   // count), so an audited JSONL never shows "fail" next to a passing gate.
   evidence.emit({
@@ -151,12 +154,21 @@ async function liveCheck(evidence, timeoutMs) {
   if (missing.length > 0) {
     return check("C4", "blocker", `missing env: ${missing.join(", ")}; live Feishu roundtrip not executed`);
   }
+  // Never accept an earlier run's receipts as this roundtrip.
+  const dir = mkdtempSync(join(tmpdir(), "cloud-pi-feishu-check-"));
+  try {
+    return runLiveCheck(evidence, timeoutMs, join(dir, "events.jsonl"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runLiveCheck(evidence, timeoutMs, output) {
   const result = runCommand({
     label: "feishu-live",
-    argv: ["node", "scripts/feishu-live-poc.mjs", "--expect", "reply", "--timeout-ms", String(timeoutMs)],
+    argv: ["node", "scripts/feishu-live-poc.mjs", "--evidence", output, "--expect", "reply", "--timeout-ms", String(timeoutMs)],
     timeoutMs: timeoutMs + 30_000,
   });
-  const output = join(ROOT, "poc", "evidence", "agt-029-live.jsonl");
   const events = existsSync(output)
     ? readFileSync(output, "utf8")
         .split(/\r?\n/)
@@ -197,7 +209,7 @@ async function main() {
     throw new UsageError("--offline cannot be combined with --full or --live");
   }
   const timeoutMs = Number(options.timeoutMs ?? 180_000);
-  const evidence = createEvidence(options.evidence ?? join(ROOT, "poc", "evidence", "agt-03x-scenario-c.jsonl"), {
+  const evidence = createEvidence(options.evidence, {
     scenario: SCENARIO,
   });
   evidence.emit({

@@ -12,7 +12,6 @@ import { OFFICE_ERROR, OfficeError, mapOfficeError } from "./errors.mjs";
 import { OFFICE_LIMITS } from "./formats.mjs";
 import {
   attr,
-  attrLocal,
   descendants,
   elementChildren,
   elementText,

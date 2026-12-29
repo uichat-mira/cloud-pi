@@ -1,7 +1,6 @@
-# Contract: cloud-pi Ask + SSE v1（B0 冻结稿）
+# 烤派 Ask 与 SSE 协议（v1 和兼容扩展）
 
-> 状态：**已评审冻结（B0）**。AGT-103（B3）已在 loopback API 实现路由与 SSE 传输，但事件存储/状态机
-> 仍由可注入的 AGT-102（B2）接口提供；B2 接线前 ask 路由返回 503，不代表已完成真实 ask 执行。
+> [统一入口](../../src/app.mjs)已装配 [Ask 服务](../../src/api/ask-service.mjs)、[事件存储](../../src/ask/store.mjs)、[配额](../../src/ask/quota.mjs)和 [Pi 运行时](../../src/ask/runtime.mjs)。执行仍需可用的模型配置。
 > AGT-124 在 **v2** 中新增 `tool` 过程事件（见 §2），既有事件类型与字段语义保持不变。
 > 本文只冻结协议语义；改契约须在同一 PR 同步修改本文。
 > 归属：cloud-pi（云 Agent 运行时）。本文不定义 mira-cloud 产品面，也不改 Cloud Auth 契约。
@@ -36,9 +35,9 @@
 { "prompt": "……", "maxOutputTokens": 4096, "clientRequestId": "uuid-optional" }
 ```
 
-- `prompt`：必填，1–32768 字符（UTF-8 字节数 ≤ 128KB）。
-- `maxOutputTokens`：可选，1–4096，默认 4096；**不得超过账号剩余额度推算值**。
-- `clientRequestId`：可选，幂等键。同账号同 id 在 10 分钟内重复提交 → 返回**同一个** `runId`（`200` 而非 `202`）。用于手机重试时避免二次计费。
+- `prompt`：必填，1–32768 字符（UTF-8 字节数 ≤ 128 KiB）。
+- `maxOutputTokens` 可选，范围 1–4096，默认 4096。运行时将上限传给 Pi。上游因输出长度停止时，终态为 `done`，`finishReason` 为 `length`。日预算的检查时点见 §6。
+- `clientRequestId` 可选。单轮 Ask 在同一服务进程中按账号缓存请求，默认窗口 10 分钟。首次创建返回 202，窗口内同键重试返回 200 和同一 `runId`。多轮消息另按[会话隔离](conversation-and-memory-v1.md)。进程重启后优先查询已知的 `runId`。
 
 响应 `202`：
 
@@ -148,7 +147,7 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 - 客户端必须按 `seq` 去重：边界可能重复投递（重放与实时流衔接处）。
 - 事件日志保留 **24h 或 2MB（先到者为准，按 run 计）**；超期 → `410` + `error{code:"EVENTS_EXPIRED"}`，客户端应改用 `GET /v1/ask/:runId` 取终态。
 - `since` 大于 `lastEventSeq`：返回空重放并挂实时流（不报错）。
-- 终态已产生后再订阅：重放全部事件，末尾补 `done`/`error`，随即关闭。
+- 终态产生后再订阅时，只重放游标以后的留存事件，读完关闭。客户端按序号处理已有的 `done` 或 `error`。
 
 ---
 
@@ -157,11 +156,11 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 | 触发 | 行为 |
 | --- | --- |
 | 客户端 `POST /cancel` | 立即 abort，`status=cancelled`，发 `error{code:"CANCELLED",retryable:false}` 后关闭 |
-| 客户端断开（网络/切后台） | run 标记 `detached`，**继续执行，宽限 30s**；宽限内重连则续上 |
+| 最后一名订阅者断开 | 记录 `detachedAt`，保留 30 秒继续执行。宽限内重新订阅时取消计时并清除断开标记 |
 | 宽限到期仍无订阅者 | abort，`status=cancelled`，`cancelledBy="disconnect"` |
-| 服务端重启 | 从 `events.jsonl` 恢复终态；运行中断的 run 标记 `error{code:"UPSTREAM_FAILED"}`，不自动重跑 |
+| 服务端重启 | 启动时检查未收尾的运行记录，复用已写入的终态。缺少终态时记录 `UPSTREAM_FAILED`，不自动重跑 |
 
-不"一断就杀"的理由：手机切后台 5–15s 很常见，立刻杀会让用户丢掉刚问的问题；也不无限跑，防费用泄漏。
+回答和已知用量先写入快照，再记录终态事件。如果进程在事件已写入、状态尚未更新时退出，`recoverInterruptedRuns()` 按末帧还原完成、取消或失败，保留 `length`，不追加第二个错误。旧记录缺少回答时，只有事件从第 1 帧完整保留才尝试拼接 `delta`。对于已裁剪的事件，不用尾部片段冒充完整回答。
 
 ---
 
@@ -185,8 +184,8 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 | 每账号请求速率 | 10 次/分钟（可配） | `429 RATE_LIMITED` |
 | 每账号日 token 预算 | **500,000,000**（已定） | `402 BUDGET_EXCEEDED`（不静默降级） |
 | 单次最大输出 token | 4096（可配） | `400 INVALID_REQUEST` |
-| 组织级日兜底 | **建议 2,000,000,000**（待你确认） | `503` + 明确错误码，需人工放量 |
-| 告警阈值 | 账号 80% / 组织 80% | 打点 + 日报，不自动封禁 |
+| 组织级日预算 | 代码默认 2,000,000,000 | 当前同账号预算一样返回 `402 BUDGET_EXCEEDED` |
+| 告警阈值（设计目标） | 账号 80% / 组织 80% | 需另行验证打点与日报 |
 
 > **并发 3 的连带含义**（写进实现要求）：
 > - 单账号最多 **3 条并发 SSE 连接**；网关与该账号的连接数上限要按 3 配，不能按 1 配。
@@ -194,9 +193,9 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 > - 并发 3 × 输出 4096 token × 每账号 500M/日：成本上限仍由日预算兜底，但**峰值内存与上游并发**要按 3 倍估。
 > - 并发计数必须在**创建 run 时原子占用**、在 run 终态（或宽限期结束）释放；不能用"连接数"代替，否则重连会误判。
 
-> **提醒**：单账号 5 亿 token/天在实践中等于"不设限"。按常见模型价位，5 亿 token 量级的日成本是数千美元级别。所以真正防滥用的不是这个日预算，而是**并发 3 + 速率 10/分钟 + 单次输出上限**这三道闸；日预算只作最后兜底。若你的本意是"不设限"，请确认，我会把该值写成 `unlimited` 语义并把组织级兜底设为唯一硬闸。
+[配额模块](../../src/ask/quota.mjs)在创建运行前检查已累计的当日用量。它没有按本次最大输出量预扣额度，因此仍在执行的请求可能令当天总量超过预算。配置默认值也不能代表具体站点的账单上限。
 
-计量口径：优先用 provider 返回的 usage；缺失时按字符估算并标 `usageSource: "estimated"`，**不得**把估算当精确值写进账单。
+执行结果带有供应商用量时，正常完成、失败、超时或取消都保留已报告的数据。没有收到用量时，估算或缺失值不能用作精确账单。对已经取消且上游没有回传结果的请求，也不能据此断定没有产生费用。
 
 ---
 
@@ -243,7 +242,7 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 **传输（手工，必须做）**
 
 11. `curl -N` 观察：首帧 1–3s 内到达，后续持续；不是最后一次吐出。
-12. 经 owner-gateway + Caddy 后仍然逐帧（验证 `flush_interval -1` 生效）。
+12. 逐帧核对网关和站点反代的转发。华为站点走[宝塔 Nginx](../../deploy/huawei-dev.md)，独立 Caddy 环境另验 `flush_interval -1`。
 13. 全程无 `Content-Encoding`。
 
 **手机（真机）**
@@ -266,9 +265,7 @@ data: {"seq":5,"finishReason":"stop","usage":{"inputTokens":11,"outputTokens":42
 
 ---
 
-## 11. 未决项（施工前必须清零）
+## 11. 相关实现与确认范围
 
-1. 组织级日兜底 20 亿 token 是否采纳？（不采纳则单账号日预算就是唯一硬闸，风险自负）
-2. 使用哪个 model id / 是否允许按账号切换模型？
-3. 是否允许 `prompt` 携带多轮历史（本版明确**不支持**，只做单轮）？
-4. 保留期清理任务的执行方式（进程内定时 vs 外部 cron）。
+- 单轮请求只传本次问题。历史由[会话服务](../../src/api/conversation-service.mjs)管理，模型选择见[模型注册表](model-registry-v1.md)。
+- [事件存储](../../src/ask/store.mjs)负责按运行裁剪事件。上文的参数为代码或协议边界，站点告警、实际部署参数与真实计费需单独核实。

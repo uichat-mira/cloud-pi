@@ -14,6 +14,7 @@
  * One destination's result is written to its own record. A failure is caught
  * per destination, so another destination's `sent` record is never rolled back.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { isValidRunId } from "../research/run-store.mjs";
 import { readResearchRun } from "../research/index.mjs";
 import { redactSecrets } from "../research/execute.mjs";
@@ -128,21 +129,7 @@ export function createDeliveryCoordinator({
   const clock = typeof now === "function" ? now : () => new Date(now);
   const store = injectedStore ?? createDeliveryStore({ stateDir, env });
   const limits = resolveLimits(limitOverrides);
-  const runLocks = new Map();
-
-  function withRunLock(runId, fn) {
-    const previous = runLocks.get(runId) ?? Promise.resolve();
-    const run = previous.then(fn, fn);
-    const guard = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    runLocks.set(runId, guard);
-    guard.then(() => {
-      if (runLocks.get(runId) === guard) runLocks.delete(runId);
-    });
-    return run;
-  }
+  const { run: withRunLock } = createKeyedQueue();
 
   async function loadRun(runId) {
     try {

@@ -1,5 +1,6 @@
+import { useTempDir } from "./helpers/temp-app.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -22,10 +23,10 @@ function fakeRuntime(overrides = {}) {
   };
 }
 
-test("runner: builds the one runtime with no tools and the channel prompt", async () => {
+test("runner: builds the one runtime with no tools and the channel prompt", async (t) => {
   let received;
   const { runtime } = fakeRuntime();
-  const dir = mkdtempSync(join(tmpdir(), "wecom-runner-"));
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-runner-")));
   const runner = createWecomAgentRunner({
     config: { fake: true },
     cwd: dir,
@@ -83,7 +84,7 @@ test("runner: a turn aborted before its slot starts never reaches the model", as
   await runner.dispose();
 });
 
-test("runner: a failed turn does not poison the queue and dispose is idempotent", async () => {
+test("runner: a failed turn does not poison the queue and dispose is idempotent", async (t) => {
   let attempts = 0;
   const { runtime } = fakeRuntime({
     run: async (text) => {
@@ -103,9 +104,9 @@ test("runner: a failed turn does not poison the queue and dispose is idempotent"
   await runner.dispose();
   await assert.rejects(() => runner.runTurn({ text: "late" }), /disposed/);
 
-  // A private workdir is owned by the runner and removed on dispose.
-  const dir = mkdtempSync(join(tmpdir(), "wecom-runner-own-"));
+  // A caller-supplied workdir belongs to the caller, even after disposal.
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-runner-own-")));
   const owned = createWecomAgentRunner({ config: { fake: true }, cwd: dir, createRuntime: () => fakeRuntime().runtime });
   await owned.dispose();
-  assert.doesNotThrow(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(existsSync(dir), true);
 });
