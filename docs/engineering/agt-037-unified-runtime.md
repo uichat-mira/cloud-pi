@@ -41,9 +41,11 @@ config → run store 目录 → 单实例锁 → 研究依赖 → scheduler(+del
 | `none` | 跳过启动时预配置的飞书和企微，保留调度、投递和管理 API |
 | `feishu` / `wecom` / `feishu,wecom` | 契约式：缺凭据直接 **exit 2**，不静默降级 |
 
-此选择只作用于启动时的飞书和企微。QQ 和微信由 `CLOUD_AGENT_IM_TRANSPORT` 选择实现。飞书扫码注册成功也能在运行时激活通道。只校验配置请使用 `--check`，避免在现有数据目录上启动第二个服务。
+此选择控制预配置的飞书、企微通道。QQ 和微信由 `CLOUD_AGENT_IM_TRANSPORT` 选择实现。飞书扫码应用可在 `none` 模式下恢复，详见 [IM 绑定](im-binding.md)。只校验配置请使用 `--check`，避免在现有数据目录上启动第二个服务。
 
-企业微信的 `/research` 可被识别，但 `startChannels()` 没有传入 `runResearch`，当前会返回研究入口未开启。定时投递另有独立路径，见[企微通道](agt-036-wecom-channel.md)。
+企业微信使用 `--channels wecom`，或在已有机器人凭据时使用 `auto`。统一入口向通道注入 [公开研究执行函数](../../src/channels/wecom/research.mjs)。普通聊天不提供工具，`/research <主题>` 仅能搜索公开资料和读取网页，每个企微实例并发一项。该路径没有维护者私有账户权限，定时研究仍按原有授权执行。
+
+华为站点保留 `--channels none`。发布后可核对站点版本和服务健康，企微真实收发需另约已启用机器人的环境。配置与回执核对步骤见[企微通道](agt-036-wecom-channel.md)。
 
 ## 5. 生命周期
 
@@ -62,7 +64,7 @@ AGT-037 的「全链路 Trace」只有一个要求：**同一个 `runId` 能从�
 - 为了让聊天 `runId` 能被 run store 寻址，`createAgentRuntime()` 接受可注入的 `generateRunId`（默认仍是 `randomUUID()`），通道运行器把它透传下去。**这没有新增存储平台，也没有第二个 id 空间**：`GET /v1/runs/<id>` 对研究与聊天 run 是同一个路由。
 - 研究与聊天共用 `/v1/runs/:id` 的既有视图；研究响应字段不变（`toRunView` 对缺失字段容错），因此既有调用方无需改动。
 
-真实链路证据的配对方式（t12 场景 A）：`npm run wecom:live` 打印的结果行里带 `runId`，紧接着 `curl /v1/runs/<同一个 runId>` 能取到记录。
+统一入口运行时，用企微结果日志的 `runId` 查询同一实例的 `GET /v1/runs/<runId>`。临时研究还要核对报告和来源，定时投递则另查相同运行标识下的各目标回执。
 
 **已验证（2026-11-04，真实企业微信单聊）**：统一入口以真实凭证启动（`--channels wecom`），维护者发一条单聊消息 →
 
@@ -85,17 +87,17 @@ GET /v1/runs/r-20261103T182348-e476ad → 200
 
 - 调度：同一 occurrence 的 `dedupeKey`（`<scheduleId>@<scheduledFor>`）只会触发一次；重复 tick 不再触发（测试 `a second tick at the same instant fires nothing`）。
 - 投递：`deliverTrigger()` 对同一个终态触发重复调用不会二次发送（`duplicate terminal callbacks stay idempotent`）。
-- 通道回合：进程内按会话串行（AGT-027/036 的既有契约）；跨进程去重不在本卡范围（单实例锁已排除并发进程）。
+- 飞书和企微复用会话队列、取消和去重逻辑，分别持有运行状态。入站去重在进程内有界，重启后失效。定时投递依据持久化记录恢复，平台回执丢失时仍需核对实际收件情况。
 
 ## 8. 健康与状态
 
-启动完成后打印一行 `cloud_agent_started`，含非敏感投影：`stateDir`、`runsDir`、`pid`、`phase`、`channels{enabled,skipped,running}`、`api{url,host,port}`、`scheduler{schedules,tickIntervalMs}`、`delivery{enabled,feishuSender}`。没有任何 token、chat id、用户 id 或消息内容。
+启动完成后打印一行 `cloud_agent_started`，含非敏感投影：`stateDir`、`runsDir`、`pid`、`phase`、`channels{enabled,skipped,running}`、`api{url,host,port}`、`scheduler{schedules,tickIntervalMs}`、`delivery{enabled,feishuSender,wecomSender}`。没有任何 token、chat id、用户 id 或消息内容。
 
 管理 API 仍是 loopback-only（`127.0.0.1` / `::1`），`/v1/health`、`/v1/status` 只暴露既有非敏感字段。
 
 ## 9. 运行边界
 
-1. 企微群内提及依赖显示名和正文，飞书使用结构化提及。企微仍执行本地准入配置。应答确认、最终回复和定时投递分别核对，见[企微接入](agt-036-wecom-channel.md)。
+1. 企微私聊由平台控制可见范围，群聊必须在正文开头准确提及配置的机器人显示名。旧用户和群名单已停用。飞书继续使用结构化提及。应答确认、最终回复和定时投递分别核对，见[企微接入](agt-036-wecom-channel.md)。
 2. [统一进程](../../src/app.mjs)分别装配飞书、企微个人和群、烤派会话发送器。要按具体目标查看投递状态，不能用研究完成或另一目标成功代替。
 3. 第 6 节记录的是当时的真实单聊验证。现网群聊、绑定关系与机器人配置需要在相应环境核对。
 4. Windows 信号处理见第 5 节。历史上用 `scripts/agt-037/live-drain.mjs` 验证过带企微连接的退出流程，结果为 `drained:true, channels:{wecom:true}, exitCode:0`。

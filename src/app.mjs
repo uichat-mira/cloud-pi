@@ -33,6 +33,7 @@ import { createConversationStore } from "./conversation/store.mjs";
 import { createMemoryStore } from "./memory/store.mjs";
 import { createDeliveringScheduler } from "./delivery/scheduler.mjs";
 import { createConversationDeliverySender } from "./delivery/conversation-sender.mjs";
+import { createWecomResearch } from "./channels/wecom/research.mjs";
 import { createWecomDeliverySender } from "./delivery/wecom-sender.mjs";
 import { DELIVERY_ERROR, DeliveryError } from "./delivery/contracts.mjs";
 import { resolveRunsRoot } from "./research/run-store.mjs";
@@ -531,7 +532,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     });
   }
 
-  async function startChannels() {
+  async function startChannels(researchDeps) {
     const enabled = appConfig.channels.enabled;
     if (enabled.includes(CHANNEL.FEISHU)) {
       await feishuChanges.run(CHANNEL.FEISHU, () => startFeishuChannel(env));
@@ -548,6 +549,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         chatRuns,
         generateRunId: collaborators.generateRunId,
         stateDir: join(appConfig.stateDir, "wecom"),
+        runResearch: createWecomResearch({ researchDeps, rootDir: appConfig.runsDir, log }),
       });
       log({ level: "info", event: "cloud_agent_channel_started", channel: CHANNEL.WECOM, config: channels.wecom.describe?.().config });
     }
@@ -855,7 +857,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
 
       // 6. channels, then the tick loop so recovered deliveries have a sender.
       setPhase("channels");
-      await startChannels();
+      await startChannels(researchDeps);
 
       setPhase("scheduler_tick");
       await delivering.scheduler.start({ tickIntervalMs: appConfig.tickIntervalMs });

@@ -169,7 +169,7 @@ export function createWecomAgentRunner({
 } = {}) {
   // Fail at startup, not on the first message, if the model configuration is
   // incomplete.
-  if (!config) loadConfig(env);
+  const modelConfig = config ?? loadConfig(env);
 
   const ownsWorkdir = cwd === undefined;
   const workdir = cwd ?? mkdtempSync(join(tmpdir(), "cloud-pi-wecom-"));
@@ -192,9 +192,8 @@ export function createWecomAgentRunner({
   }
 
   async function startRuntime() {
-    const model = config ? { config } : { env };
     return await createRuntime({
-      ...model,
+      config: modelConfig,
       cwd: workdir,
       ...(generateRunId ? { generateRunId } : {}),
       ...NO_TOOLS,

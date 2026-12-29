@@ -62,6 +62,10 @@ test("normalizeWecomMessageEvent: refuses frames that cannot be answered", () =>
   assert.equal(normalizeWecomMessageEvent({ cmd: "aibot_msg_callback" }), null);
   // A group message without chatid has nowhere to reply.
   assert.equal(normalizeWecomMessageEvent(groupFrame({ chatid: "" })), null);
+  assert.equal(normalizeWecomMessageEvent(groupFrame({ from: {} })), null);
+  assert.equal(normalizeWecomMessageEvent(groupFrame({ from: { userid: " " } })), null);
+  assert.equal(normalizeWecomMessageEvent({ ...singleFrame(), headers: {} }), null);
+  assert.equal(normalizeWecomMessageEvent({ ...singleFrame(), cmd: "aibot_event_callback" }), null);
   // Unknown chattype is refused rather than guessed.
   assert.equal(normalizeWecomMessageEvent(singleFrame({ chattype: "channel" })), null);
   // A single chat without a sender has no conversation key.
@@ -69,8 +73,10 @@ test("normalizeWecomMessageEvent: refuses frames that cannot be answered", () =>
 });
 
 test("normalizeWecomMessageEvent: application-sourced messages are marked, not trusted", () => {
-  const event = normalizeWecomMessageEvent(singleFrame({ compat_info: { source: "ai_assistant" } }));
-  assert.equal(event.senderType, "application");
+  for (const compat_info of [{ source: "ai_assistant" }, { source: "channel" }, {}]) {
+    const event = normalizeWecomMessageEvent(singleFrame({ compat_info }));
+    assert.equal(event.senderType, "application");
+  }
 });
 
 test("normalizeWecomMessageEvent: a missing msgid yields no dedupe key", () => {
@@ -108,9 +114,9 @@ test("decideWecomRoute: single chat is accepted, non-text and app sources are re
   assert.equal(decideWecomRoute(empty, {}).reason, WECOM_IGNORE_REASON.EMPTY_TEXT);
 });
 
-test("decideWecomRoute: single-chat allowlist fails closed", () => {
+test("decideWecomRoute: direct messages are independent of legacy user lists", () => {
   const single = normalizeWecomMessageEvent(singleFrame());
-  assert.equal(decideWecomRoute(single, { allowedUserIds: ["user-z"] }).reason, WECOM_IGNORE_REASON.USER_NOT_ALLOWED);
+  assert.equal(decideWecomRoute(single, { allowedUserIds: ["user-z"] }).allowed, true);
   assert.equal(decideWecomRoute(single, { allowedUserIds: ["user-a"] }).allowed, true);
 });
 
@@ -135,13 +141,28 @@ test("decideWecomRoute: group messages need a provable mention and strip it", ()
   assert.equal(decideWecomRoute(bare, { botName: "MiraBot" }).reason, WECOM_IGNORE_REASON.EMPTY_TEXT);
 });
 
-test("decideWecomRoute: group allowlist fails closed", () => {
+test("decideWecomRoute: legacy group lists neither deny mentions nor admit unrelated text", () => {
   const group = normalizeWecomMessageEvent(groupFrame());
-  assert.equal(
-    decideWecomRoute(group, { botName: "MiraBot", allowedChatIds: ["chat-other"] }).reason,
-    WECOM_IGNORE_REASON.CHAT_NOT_ALLOWED,
-  );
+  assert.equal(decideWecomRoute(group, { botName: "MiraBot", allowedChatIds: ["chat-other"] }).allowed, true);
+  const plain = normalizeWecomMessageEvent(groupFrame({ text: { content: "/research ignored" } }));
+  assert.equal(decideWecomRoute(plain, { botName: "MiraBot", allowedChatIds: ["chat-x"] }).allowed, false);
   assert.equal(decideWecomRoute(group, { botName: "MiraBot", allowedChatIds: ["chat-x"] }).allowed, true);
+});
+
+test("decideWecomRoute: the bot cannot trigger itself by callback id or configured identity", () => {
+  const from = { userid: "bot-test" };
+  for (const build of [singleFrame, groupFrame]) {
+    const fromBot = normalizeWecomMessageEvent(build({ from, aibotid: from.userid }));
+    assert.equal(decideWecomRoute(fromBot, { botName: "MiraBot" }).reason, WECOM_IGNORE_REASON.NON_USER_SOURCE);
+    const unknown = normalizeWecomMessageEvent(build({ from }));
+    assert.equal(decideWecomRoute(unknown, { botName: "MiraBot", botId: from.userid }).reason, WECOM_IGNORE_REASON.NON_USER_SOURCE);
+  }
+});
+
+test("decideWecomRoute: a zero-width space can separate a mention from a command", () => {
+  const route = (content) => decideWecomRoute(normalizeWecomMessageEvent(groupFrame({ text: { content } })), { botName: "MiraBot" });
+  assert.equal(route("@MiraBot\u200b/research 主题").text, "/research 主题");
+  assert.equal(route("@MiraBot\u200b").allowed, false);
 });
 
 test("dedupe store: reserves once, expires by ttl, and stays bounded", () => {

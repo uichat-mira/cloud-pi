@@ -37,6 +37,31 @@ export class WecomTransportError extends Error {
   }
 }
 
+// SDK 1.0.7 rejects platform errors with the full frame. Keep only the
+// numeric code, never its body or the SDK's original diagnostic.
+function platformFailure(error, fallback) {
+  if (error instanceof WecomTransportError) return error;
+  const platformCode = error?.errcode;
+  if (platformCode === WECOM_PLATFORM_ERROR.SESSION_UNKNOWN) {
+    return new WecomTransportError("session_unknown", "unknown conversation", { platformCode });
+  }
+  if (platformCode === WECOM_PLATFORM_ERROR.PAYLOAD_TOO_LARGE) {
+    return new WecomTransportError("content_too_large", "platform rejected payload", { platformCode });
+  }
+  return new WecomTransportError(fallback, "platform request failed", {
+    platformCode, retryable: fallback === "send_failed" && platformCode === undefined,
+  });
+}
+
+function requireReceipt(frame, fallback) {
+  if (!Number.isInteger(frame?.errcode)) {
+    // No verifiable receipt. Retrying an indeterminate send could duplicate it.
+    throw new WecomTransportError(fallback, "missing platform acknowledgement");
+  }
+  if (frame.errcode !== 0) throw platformFailure(frame, fallback);
+  return frame.errcode;
+}
+
 function withTimeout(promise, timeoutMs, code) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -148,6 +173,13 @@ export function createWecomTransport({ config, onEvent, log = () => {}, createCl
             return new Client(options);
           };
       const clientOptions = {
+        // SDK default logging includes raw callback handles and error frames.
+        logger: {
+          debug() {},
+          info() {},
+          warn: () => log({ level: "warn", event: "wecom_sdk_warning" }),
+          error: () => log({ level: "error", event: "wecom_sdk_error" }),
+        },
         botId: config.botId,
         secret: config.botSecret,
         heartbeatInterval: config.heartbeatIntervalMs,
@@ -177,27 +209,27 @@ export function createWecomTransport({ config, onEvent, log = () => {}, createCl
         // (observed in the real smoke, not inferred).
         try {
           onEvent?.({ frame, type: frame?.body?.msgtype ?? "unknown" });
-        } catch (error) {
-          log({ level: "error", event: "wecom_event_dispatch_failed", message: String(error?.message ?? error) });
+        } catch {
+          log({ level: "error", event: "wecom_event_dispatch_failed" });
         }
       });
       attach(client, "error", (error) => {
-        lastError = String(error?.message ?? error ?? "unknown");
+        lastError = looksLikeAuthFailure(error?.message ?? error) ? "auth_failed" : "connection_error";
         log({ level: "warn", event: "wecom_transport_error", message: lastError });
         // A rejected subscribe must fail startup immediately instead of waiting
         // for the connect timeout.
-        if (!authenticated && rejectAuthentication && looksLikeAuthFailure(lastError)) {
+        if (!authenticated && rejectAuthentication && lastError === "auth_failed") {
           rejectAuthentication(
             new WecomTransportError("auth_failed", "the platform rejected bot_id/secret", { retryable: false }),
           );
           rejectAuthentication = undefined;
         }
       });
-      attach(client, "disconnected", (detail) => {
+      attach(client, "disconnected", () => {
         authenticated = false;
         // The platform allows one connection per bot: a new subscriber kicks the
         // old one, and the SDK does not reconnect after `disconnected_event`.
-        note("wecom_transport_disconnected", { reason: typeof detail === "string" ? detail : undefined });
+        note("wecom_transport_disconnected");
       });
       attach(client, "reconnecting", (attempt) => {
         note("wecom_transport_reconnecting", { attempt: typeof attempt === "number" ? attempt : undefined });
@@ -216,7 +248,7 @@ export function createWecomTransport({ config, onEvent, log = () => {}, createCl
         await client.connect?.();
       } catch (error) {
         if (error instanceof WecomTransportError) throw error;
-        throw new WecomTransportError("connect_failed", String(error?.message ?? error), { retryable: true });
+        throw new WecomTransportError("connect_failed", "SDK connection failed", { retryable: true });
       }
 
       try {
@@ -275,13 +307,11 @@ export function createWecomTransport({ config, onEvent, log = () => {}, createCl
         config.replyTimeoutMs,
         "reply_timeout",
       );
+      const errcode = requireReceipt(ack, "reply_failed");
       recordSend(reqId);
-      // The SDK resolves only on a platform acknowledgement, so a resolved call is
-      // an accepted delivery; the code is reported for the evidence projection.
-      return { messageId: streamId, replyId: streamId, errcode: typeof ack?.errcode === "number" ? ack.errcode : 0 };
+      return { messageId: streamId, replyId: streamId, errcode };
     } catch (error) {
-      if (error instanceof WecomTransportError) throw error;
-      throw new WecomTransportError("reply_failed", String(error?.message ?? error), { retryable: false });
+      throw platformFailure(error, "reply_failed");
     }
   }
 
@@ -337,13 +367,11 @@ export function createWecomTransport({ config, onEvent, log = () => {}, createCl
         "send_timeout",
       );
     } catch (error) {
-      if (error instanceof WecomTransportError) throw error;
-      throw new WecomTransportError("send_failed", String(error?.message ?? error), { retryable: true });
+      throw platformFailure(error, "send_failed");
     }
+    const errcode = requireReceipt(ack, "send_failed");
     recordSend(chatId);
-    // The SDK resolves only on a platform acknowledgement; report its code so the
-    // delivery record keeps the real receipt and not just "we called send()".
-    return { delivered: true, errcode: typeof ack?.errcode === "number" ? ack.errcode : 0 };
+    return { delivered: true, errcode };
   }
 
   async function stop() {

@@ -39,9 +39,11 @@ class FakeClient extends EventEmitter {
       // Record the argument as-is: the SDK needs the WHOLE frame, so a test that
       // narrowed it to frame.headers would hide the 846605 trap.
       this.replies.push({ frame, reqId: frame?.headers?.req_id, streamId, content, finish });
+      return { errcode: 0 };
     };
     this.sendMessage = async (chatId, body) => {
       this.messages.push({ chatId, body });
+      return { errcode: 0 };
     };
   }
 }
@@ -348,4 +350,34 @@ test("exit codes: configuration errors are 2 and everything else is 1", () => {
   assert.equal(exitCodeFor(Object.assign(new Error("dup"), { code: "already_running" })), 1);
   assert.equal(exitCodeFor(Object.assign(new Error("auth"), { code: "auth_failed" })), 1);
   assert.equal(exitCodeFor(undefined), 1);
+});
+
+test("transport: preserve negative receipt codes, reject missing acks and redact SDK errors", async (t) => {
+  const events = [];
+  const client = new FakeClient();
+  const transport = createWecomTransport({
+    config: CONFIG,
+    createClient({ logger }) {
+      logger.warn("private-sdk-detail");
+      return client;
+    },
+    log: event => events.push(event),
+  });
+  t.after(() => transport.stop());
+  await transport.start();
+  client.emit("error", new Error("private-sdk-detail"));
+  const target = { chatId: "target", chatType: "single", text: "test" };
+  client.sendMessage = async () => { throw { errcode: 93006, errmsg: "private-sdk-detail" }; };
+  await assert.rejects(transport.send(target), error => {
+    assert.equal(error.code, "session_unknown");
+    assert.equal(error.platformCode, 93006);
+    assert.equal(error.retryable, false);
+    assert.doesNotMatch(error.message, /private-sdk-detail/);
+    return true;
+  });
+  client.sendMessage = async () => undefined;
+  await assert.rejects(transport.send(target), { code: "send_failed", retryable: false });
+  client.replyStream = async () => ({ errcode: 40058 });
+  await assert.rejects(transport.reply(frame(), "reply"), { code: "content_too_large", platformCode: 40058 });
+  assert.doesNotMatch(JSON.stringify(events), /private-sdk-detail/);
 });

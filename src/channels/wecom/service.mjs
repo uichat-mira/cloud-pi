@@ -8,7 +8,6 @@
  */
 import { join } from "node:path";
 import { createWecomChannel } from "./channel.mjs";
-import { assertWecomSessionAuthorization } from "./authorization.mjs";
 import { describeWecomConfig, loadWecomConfig } from "./config.mjs";
 import { createWecomDedupeStore } from "./dedupe.mjs";
 import { createInstanceLock } from "./instance.mjs";
@@ -50,19 +49,6 @@ export function createWecomService({
   onOutcome,
 } = {}) {
   const config = wecomConfig ?? loadWecomConfig(env);
-  // Fail-closed gate (V1 authorization boundary): with an external tool service
-  // enabled, an implicit "anyone may talk to the bot" policy would let any third
-  // party trigger a read under the maintainer-delegated identity. Refuse to build
-  // the channel instead; the entry maps `wecom_config_error` to exit 2.
-  const authorization = assertWecomSessionAuthorization({ env, config });
-  log({
-    level: "info",
-    event: "wecom_session_authorization",
-    enforced: authorization.enforced,
-    sources: authorization.sources,
-    allowedUserCount: authorization.allowedUserCount,
-    allowedChatCount: authorization.allowedChatCount,
-  });
   const runner = createWecomAgentRunner({ env, cwd, config: modelConfig, createRuntime, generateRunId });
   const sessions = createKnownSessionStore({ now });
   const dedupe = createWecomDedupeStore({ now });
@@ -82,13 +68,7 @@ export function createWecomService({
     push: (input) => transport.send(input),
     sessions,
     ack: { enabled: config.ackEnabled, text: config.ackText, mergeMs: config.ackMergeMs },
-    policy: {
-      botName: config.botName,
-      allowedUserIds: config.allowedUserIds,
-      allowedChatIds: config.allowedChatIds,
-    },
-    // Empty by default: a rejection is silent, so nobody can probe the allowlist.
-    deniedReply: config.deniedReply,
+    policy: { botName: config.botName, botId: config.botId },
     segment: {
       maxBytes: config.replyMaxBytes,
       singleMaxSegments: config.singleMaxSegments,
@@ -102,7 +82,7 @@ export function createWecomService({
       }
       // Persist the finished turn as a run record (AGT-037 trace). Best effort:
       // a storage failure must not undo a reply that already reached the user.
-      if (chatRuns && outcome?.runId && (outcome.action === "replied" || outcome.action === "failed")) {
+      if (chatRuns && outcome?.kind === "chat" && outcome.runId && (outcome.action === "replied" || outcome.action === "failed")) {
         void chatRuns.record(outcome, { channel: "wecom" });
       }
       onOutcome?.(outcome);
@@ -155,10 +135,7 @@ export function createWecomService({
     async stop({ timeoutMs = 5_000 } = {}) {
       if (stopped) return { stopped: true };
       stopped = true;
-      const drained = await channel.dispose({ timeoutMs }).then(
-        () => true,
-        () => false,
-      );
+      const drained = await channel.dispose({ timeoutMs }).catch(() => false);
       await runner.dispose().catch((error) => {
         log({ level: "warn", event: "wecom_runner_dispose_failed", message: String(error?.message ?? error) });
       });

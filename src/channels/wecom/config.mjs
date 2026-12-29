@@ -15,14 +15,6 @@ export const WECOM_CONFIG_KEYS = Object.freeze({
   BOT_SECRET: "WECOM_BOT_SECRET",
   /** Display name used to recognise `@<bot>` in group text (no structured mentions). */
   BOT_NAME: "WECOM_BOT_NAME",
-  ALLOWED_USER_IDS: "WECOM_ALLOWED_USER_IDS",
-  ALLOWED_CHAT_IDS: "WECOM_ALLOWED_CHAT_IDS",
-  /**
-   * Optional fixed sentence sent to a rejected sender. Empty by default so a
-   * rejection gives no signal at all; set it only when a deployment wants to tell
-   * a colleague why the bot stayed silent.
-   */
-  DENIED_REPLY: "WECOM_DENIED_REPLY",
   WS_URL: "WECOM_WS_URL",
   HEARTBEAT_INTERVAL_MS: "WECOM_HEARTBEAT_INTERVAL_MS",
   CONNECT_TIMEOUT_MS: "WECOM_CONNECT_TIMEOUT_MS",
@@ -124,19 +116,6 @@ function readInteger(env, key, { min, max, fallback }) {
   return value;
 }
 
-function readIdList(env, key) {  const raw = readString(env, key);
-  if (raw === undefined) return Object.freeze([]);
-  const parts = raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  const invalid = parts.filter((part) => part.length > 128 || /\s/.test(part));
-  if (invalid.length > 0) {
-    throw new WecomConfigError([key], `${key} contains an invalid id`);
-  }
-  return Object.freeze([...new Set(parts)]);
-}
-
 function readBool(env, key, fallback) {
   const raw = readString(env, key);
   if (raw === undefined) return fallback;
@@ -179,9 +158,6 @@ export function loadWecomConfig(env = process.env) {
     botId,
     botSecret,
     botName,
-    allowedUserIds: readIdList(env, WECOM_CONFIG_KEYS.ALLOWED_USER_IDS),
-    allowedChatIds: readIdList(env, WECOM_CONFIG_KEYS.ALLOWED_CHAT_IDS),
-    deniedReply: readString(env, WECOM_CONFIG_KEYS.DENIED_REPLY),
     wsUrl,
     heartbeatIntervalMs: readInteger(env, WECOM_CONFIG_KEYS.HEARTBEAT_INTERVAL_MS, {
       min: 5_000,
@@ -220,12 +196,12 @@ export function loadWecomConfig(env = process.env) {
 }
 
 /**
- * Stable, non-reversible short label for a WeCom id.
+ * Stable short diagnostic label for a WeCom id.
  *
  * Enterprise `userid` values are stable employee identifiers (often an
  * initialism of a real name), so the Feishu "first 6 + last 4" mask is not
- * anonymisation here. A truncated SHA-256 lets two log lines be correlated
- * without exposing the identifier.
+ * anonymisation here. Use this label for log correlation only, never as
+ * an identity or a routing key.
  */
 export function hashId(value) {
   if (typeof value !== "string" || value.length === 0) return "";
@@ -244,9 +220,6 @@ export function describeWecomConfig(config) {
     botSecretConfigured: typeof config?.botSecret === "string" && config.botSecret.length > 0,
     botNameConfigured: typeof config?.botName === "string" && config.botName.length > 0,
     wsUrl: config?.wsUrl,
-    allowedUserCount: config?.allowedUserIds?.length ?? 0,
-    allowedChatCount: config?.allowedChatIds?.length ?? 0,
-    deniedReplyConfigured: typeof config?.deniedReply === "string" && config.deniedReply.length > 0,
     replyMaxBytes: config?.replyMaxBytes,
     replyTimeoutMs: config?.replyTimeoutMs,
     ackEnabled: config?.ackEnabled ?? true,

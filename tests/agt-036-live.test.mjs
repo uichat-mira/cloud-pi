@@ -47,10 +47,12 @@ function fakeClient({ message = true } = {}) {
       this.disconnect = async () => {};
       this.replyStream = async (frame, streamId, content, finish) => {
         this.replies.push({ streamId, content, finish });
+        return { errcode: 0 };
       };
       this.sent = [];
       this.sendMessage = async (chatid, body) => {
         this.sent.push({ chatid, body });
+        return { errcode: 0 };
       };
     }
   })();
