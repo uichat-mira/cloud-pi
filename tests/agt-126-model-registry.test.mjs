@@ -488,3 +488,26 @@ test("AGT-126 GET /v1/models requires conversation identity and returns the publ
   assert.equal(dispatched.status, 200);
   assert.equal(dispatched.body.data.defaultModelId, "chat-small");
 });
+
+test("rejecting an oversized first turn leaves the conversation untouched for a valid retry", async (t) => {
+  const h = await harness(t);
+  const who = { accountId: ACCOUNT };
+  const { conversationId } = await h.conversation.createConversation({ modelId: "chat-long" }, who);
+  const read = () => h.conversationStore.getConversation(ACCOUNT, conversationId);
+  const before = await read();
+  const clientRequestId = "retry-after-rejection";
+
+  await assert.rejects(
+    h.conversation.appendMessage(conversationId, { content: "拒绝".repeat(4200), clientRequestId }, who),
+    (error) => error.status === 422,
+  );
+  assert.deepEqual(await read(), before);
+  assert.deepEqual((await h.conversationStore.readMessages(ACCOUNT, conversationId)).messages, []);
+  assert.equal(h.runtime.calls.length, 0);
+
+  const accepted = await h.conversation.appendMessage(conversationId, { content: "缩短后的问题", clientRequestId }, who);
+  await waitForRun(h.ask, accepted.runId);
+  await waitForSettled(h, conversationId);
+  assert.equal((await read()).title, "缩短后的问题");
+  assert.equal(h.runtime.calls.length, 1);
+});

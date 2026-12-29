@@ -976,10 +976,6 @@ export function createConversationService({
     const inFlight = await activeRunState(accountId, conversationId, record);
     if (inFlight) throw conflict("the conversation already has an in-flight run");
 
-    const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
-    const memories = await memoryStore.recall(accountId, input.content, {
-      limit: runContextOptions.memoryLimit,
-    });
     const createdAt = clock().toISOString();
     const researchPolicy = resolveResearchPolicy(research, accountId);
     const researchTools = researchPolicy
@@ -1015,6 +1011,33 @@ export function createConversationService({
         })
       : [];
 
+    // The tool manifest is independent of the message id. Bind the actual
+    // memory writer only after the store allocates the accepted message.
+    const toolsForMessage = (sourceMessageId) => [
+      ...researchTools, ...workspaceTools, ...officeTools,
+      createMemoryWriteTool({ memoryStore, accountId, sourceConversationId: conversationId, sourceMessageId }),
+      ...scheduleTools,
+    ];
+    const promptInput = {
+      userContent: input.content,
+      attachmentText: attachments.textBlock,
+      systemPrompt: buildAskSystemPrompt({ tools: toolsForMessage(null) }),
+      options: runContextOptions,
+    };
+    // History and memory are optional. Check the non-trimmable input before
+    // touching recall timestamps, reserving a turn, or deriving a title.
+    if (selectedModel) {
+      const required = assembleConversationPrompt({ ...promptInput, history: [] });
+      if (required.estimatedInputTokens + input.maxOutputTokens > selectedModel.contextWindow) {
+        throw new ApiError(API_ERROR.UNPROCESSABLE_ENTITY, "当前消息和附件超出模型可用上下文，请缩短输入或切换模型");
+      }
+    }
+    const { history, terminalAssistantCount, userCount } = await historyAndCounts(accountId, conversationId);
+    const memories = await memoryStore.recall(accountId, input.content, {
+      limit: runContextOptions.memoryLimit,
+    });
+    const assembled = assembleConversationPrompt({ ...promptInput, history, memories });
+
     let userMessage, assistantMessage, created;
     try {
       await conversationStore.updateConversation(accountId, conversationId, {
@@ -1030,24 +1053,7 @@ export function createConversationService({
       assistantMessage = await conversationStore.appendMessage({
         accountId, conversationId, role: "assistant", content: "", runId: askRunId, status: CONVERSATION_STATUS.RUNNING,
       });
-      const memoryTool = createMemoryWriteTool({
-        memoryStore,
-        accountId,
-        sourceConversationId: conversationId,
-        sourceMessageId: userMessage.messageId,
-      });
-      const customTools = [...researchTools, ...workspaceTools, ...officeTools, memoryTool, ...scheduleTools];
-      const assembled = assembleConversationPrompt({
-        history,
-        memories,
-        userContent: input.content,
-        attachmentText: attachments.textBlock,
-        systemPrompt: buildAskSystemPrompt({ tools: customTools }),
-        options: runContextOptions,
-      });
-      if (selectedModel && assembled.estimatedInputTokens + input.maxOutputTokens > selectedModel.contextWindow) {
-        throw new ApiError(API_ERROR.UNPROCESSABLE_ENTITY, "当前消息和附件超出模型可用上下文，请缩短输入或切换模型");
-      }
+      const customTools = toolsForMessage(userMessage.messageId);
       created = await ask.create(
         {
           prompt: assembled.prompt,
