@@ -25,7 +25,7 @@
  */
 import { createKeyedQueue } from "../keyed-queue.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { isValidAccountId } from "../ask/store.mjs";
 import { atomicWriteFile } from "../fs/atomic.mjs";
@@ -288,6 +288,7 @@ export function createImBindingService({
   feishuRegistration = null,
   feishuRegisterApp = null,
   onFeishuActivated = null,
+  onFeishuUnbound = null,
   onQrBindingChanged = null,
   logger = {},
 } = {}) {
@@ -306,6 +307,7 @@ export function createImBindingService({
   const lifecycle = transportMode === "octop" ? octopLifecycle : null;
   const { run: withLock } = createKeyedQueue();
   const configuredAppId = isValidFeishuAppId(envAppId) ? envAppId : null;
+  const selectedFeishu = safeJoin(root, "feishu-active.json");
 
   function nowMs() {
     const value = clock();
@@ -652,15 +654,15 @@ export function createImBindingService({
       const accountBinding = await readBindingRecord(accountId, "feishu");
       const boundAt = clock().toISOString();
       await writeCredentials(accountId, "feishu", { kind: "feishu", appId, secret });
+      const binding = bindingRecord({
+        accountId,
+        platform: "feishu",
+        externalUserId,
+        boundAt: accountBinding?.boundAt ?? boundAt,
+        lastActiveAt: boundAt,
+        conversationId: accountBinding?.conversationId,
+      });
       try {
-        const binding = bindingRecord({
-          accountId,
-          platform: "feishu",
-          externalUserId,
-          boundAt: accountBinding?.boundAt ?? boundAt,
-          lastActiveAt: boundAt,
-          conversationId: accountBinding?.conversationId,
-        });
         await writeActiveBinding({
           accountId,
           platform: "feishu",
@@ -668,12 +670,70 @@ export function createImBindingService({
           binding,
           previousExternalUserId: accountBinding?.externalUserId,
         });
-        logger.info?.("im: Feishu QR binding created");
-        return { ok: true, binding: viewOf(binding) };
       } catch (error) {
         await removeCredentials(accountId, "feishu").catch(() => {});
         throw error;
       }
+      // Only one QR app owns the socket. A chat's lastActiveAt is not an
+      // election timestamp, and a re-scan preserves the original boundAt.
+      await selectFeishu({ accountId, appId, bindingId: binding.bindingId });
+      logger.info?.("im: Feishu QR binding created");
+      return { ok: true, binding: viewOf(binding) };
+    });
+  }
+
+  async function selectFeishu(selection) {
+    await atomicWriteFile(selectedFeishu, JSON.stringify(selection) + "\n", { mode: CREDENTIAL_FILE_MODE });
+  }
+
+  async function feishuConnection(binding) {
+    const { accountId, externalUserId, bindingId } = binding;
+    const path = credentialsPath(accountId, "feishu");
+    const file = await lstat(path).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!file) return null; // A /bind token does not provision an app.
+    if (!file.isFile() || (process.platform !== "win32" && (file.mode & 0o077))) {
+      throw new ImBindingError("invalid_credentials", "unsafe Feishu credential file");
+    }
+    const value = await readJson(path);
+    const index = await readIndex("feishu", externalUserId);
+    if (index?.accountId !== accountId || !bindingId || index.bindingId !== bindingId ||
+        value?.accountId !== accountId || value.platform !== "feishu" || value.kind !== "feishu" ||
+        !isValidFeishuAppId(value.appId) || !text(value.secret) || /\s/.test(value.secret)) {
+      throw new ImBindingError("invalid_credentials", "inconsistent Feishu registration");
+    }
+    return { accountId, appId: value.appId, appSecret: value.secret };
+  }
+
+  // Read the selector strictly. Only an absent file means a pre-upgrade store.
+  async function getFeishuConnection() {
+    return withLock("platform:feishu", async () => {
+      let selected;
+      try {
+        selected = JSON.parse(await readFile(selectedFeishu, "utf8"));
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (selected === null) return null; // unbound, never fall back to an older app
+      if (selected !== undefined) {
+        const binding = isValidAccountId(selected.accountId) && await readBinding(selected.accountId, "feishu");
+        const connection = binding && binding.bindingId === selected.bindingId && await feishuConnection(binding);
+        if (!connection || connection.appId !== selected.appId) {
+          throw new ImBindingError("invalid_credentials", "stale Feishu selection");
+        }
+        return connection;
+      }
+
+      let candidate = null;
+      for (const binding of await listActiveBindings(["feishu"])) {
+        const connection = await feishuConnection(binding);
+        if (!connection) continue;
+        if (candidate) throw new ImBindingError("ambiguous_registration", "multiple Feishu apps require re-selection");
+        candidate = connection;
+      }
+      return candidate;
     });
   }
 
@@ -752,8 +812,7 @@ export function createImBindingService({
     }
   }
 
-  /** Active QR bindings, used by the native channel manager on reconcile. */
-  async function listActiveQrBindings() {
+  async function listActiveBindings(platforms) {
     let accounts;
     try {
       accounts = await readdir(safeJoin(root, "bindings"), { withFileTypes: true });
@@ -763,8 +822,8 @@ export function createImBindingService({
     }
     const records = [];
     for (const account of accounts) {
-      if (!account.isDirectory()) continue;
-      for (const platform of QR_IM_PLATFORMS) {
+      if (!account.isDirectory() || !isValidAccountId(account.name)) continue;
+      for (const platform of platforms) {
         const binding = await readBinding(account.name, platform);
         if (binding) records.push(binding);
       }
@@ -1134,7 +1193,7 @@ export function createImBindingService({
   async function unbind({ accountId, platform = "feishu" } = {}) {
     assertAccountId(accountId);
     assertPlatform(platform);
-    return await withLock(`platform:${platform}`, async () => {
+    const result = await withLock(`platform:${platform}`, async () => {
       const binding = await readBindingRecord(accountId, platform);
       if (platform === "feishu" && typeof registrar?.cancelAccount === "function") {
         registrar.cancelAccount(accountId);
@@ -1142,6 +1201,9 @@ export function createImBindingService({
       await revokeActiveToken(accountId, platform);
       await rm(qrSessionPath(accountId, platform), { force: true });
       await rm(credentialsPath(accountId, platform), { force: true });
+      if (platform === "feishu" && (await readJson(selectedFeishu))?.accountId === accountId) {
+        await selectFeishu(null).catch(() => logger.warn?.("im: Feishu selection cleanup failed"));
+      }
       if (!binding) return { platform, unbound: false };
       if (qrTransport && isQrImPlatform(platform) && typeof qrTransport.disconnect === "function") {
         // Local removal is authoritative: a transport failure must not keep a
@@ -1164,6 +1226,9 @@ export function createImBindingService({
       await notifyQrChanged();
       return { platform, unbound: true };
     });
+    // A draining turn may still need the platform lock to finish touchInbound.
+    if (platform === "feishu" && onFeishuUnbound) await onFeishuUnbound(accountId);
+    return result;
   }
 
   async function listBindings({ accountId } = {}) {
@@ -1200,13 +1265,14 @@ export function createImBindingService({
     startFeishuQr,
     getFeishuQr,
     completeFeishuRegistration,
+    getFeishuConnection,
     resolveInbound,
     touchInbound,
     markBindingInvalid,
     unbind,
     listBindings,
     // Exposed for the native channel runner/tests; never a Web surface.
-    listActiveQrBindings,
+    listActiveQrBindings: () => listActiveBindings(QR_IM_PLATFORMS),
     readCredentials,
     // Exposed for the channel runner/tests; never a Web surface.
     getBinding: ({ accountId, platform = "feishu" } = {}) => {

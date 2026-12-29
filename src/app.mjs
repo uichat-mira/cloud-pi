@@ -40,6 +40,7 @@ import { createChatRunRecorder } from "./runs/chat-runs.mjs";
 import { resolveUserPath } from "./env-file.mjs";
 import { createInstanceLock } from "./channels/wecom/instance.mjs";
 import { createImBindingService } from "./im/bindings.mjs";
+import { createKeyedQueue } from "./keyed-queue.mjs";
 import { createNativeImChannelManager } from "./im/native/channel.mjs";
 import { createNativeImTransport, normalizeImTransport } from "./im/native/index.mjs";
 import { createOctopBindingRunner } from "./im/octop-binding.mjs";
@@ -273,18 +274,9 @@ export const defaultAppDeps = {
     log({ level: "info", event: "cloud_agent_research_ready", runsDir });
     return { runtimePort, toolLayer, rootDir: runsDir, env, logger: { info: () => {}, warn: () => {} }, generateRunId };
   },
-  async startFeishu({ env, log, chatRuns, generateRunId, imBindings, conversation, ask, publicOrigin }) {
+  async startFeishu(options) {
     const { startFeishuService } = await import("./channels/feishu/service.mjs");
-    return await startFeishuService({
-      env,
-      log,
-      chatRuns,
-      generateRunId,
-      imBindings,
-      conversation,
-      ask,
-      publicOrigin,
-    });
+    return await startFeishuService(options);
   },
   async startWecom({ env, log, chatRuns, generateRunId, stateDir, runResearch }) {
     const { createWecomService } = await import("./channels/wecom/service.mjs");
@@ -347,6 +339,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   let chatRuns = null;
   const channels = {};
   let feishuSender = null;
+  const feishuChanges = createKeyedQueue();
+  let feishuQrOwner = null;
+  let pendingFeishu = null;
   /** Account-bound Feishu private chat (AGT-129); always present in production. */
   let imBindings = null;
   /** Optional octop-gateway QR sidecar client + inbound bridge (AGT-133). */
@@ -373,7 +368,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     channels: {
       mode: appConfig.channels.mode,
       enabled: appConfig.channels.enabled,
-      skipped: appConfig.channels.skipped,
+      skipped: appConfig.channels.skipped.filter(({ channel }) => !channels[channel]),
       running: Object.keys(channels),
     },
     api: api?.address ? { url: api.address.url, host: api.address.host, port: api.address.port } : null,
@@ -438,20 +433,51 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     log({ level: "info", event: "cloud_agent_phase", phase: next });
   }
 
-  async function startFeishuChannel(channelEnv, { reason = "configured" } = {}) {
-    // A re-scan can replace the previous app credentials, so stop the old
-    // WebSocket before opening the new one. The binding itself is already
-    // durable; a channel failure is reported to the caller.
-    if (channels[CHANNEL.FEISHU]) {
-      try {
-        await channels[CHANNEL.FEISHU].stop();
-      } catch {
-        // Best effort; the new channel still uses the new credentials.
-      }
-      delete channels[CHANNEL.FEISHU];
-      feishuSender = null;
+  async function stopFeishu(service) {
+    try {
+      await service.stop();
+    } catch {
+      log({ level: "warn", event: "feishu_stop_failed" });
     }
-    const service = await collaborators.startFeishu({
+  }
+
+  async function disconnectFeishu() {
+    const service = channels[CHANNEL.FEISHU];
+    delete channels[CHANNEL.FEISHU];
+    feishuSender = null;
+    feishuQrOwner = null;
+    if (service) await stopFeishu(service);
+  }
+
+  // The SDK can finish opening a socket after an unbind, replacement or
+  // shutdown. Release the queue immediately and dispose of any late result.
+  async function connectFeishuQr(options, accountId) {
+    const cancelled = Promise.withResolvers();
+    const controller = new AbortController();
+    pendingFeishu = {
+      accountId,
+      cancel() {
+        controller.abort();
+        cancelled.resolve(null);
+      },
+    };
+    const opening = Promise.resolve().then(() => collaborators.startFeishu({ ...options, signal: controller.signal }));
+    let service;
+    try {
+      service = await withTimeout(Promise.race([opening, cancelled.promise]), 30_000, "feishu_connect_timeout");
+      return controller.signal.aborted ? null : service;
+    } finally {
+      pendingFeishu = null;
+      if (!service || controller.signal.aborted) {
+        controller.abort();
+        void opening.then(stopFeishu, () => {});
+      }
+    }
+  }
+
+  async function startFeishuChannel(channelEnv, reason = "configured", owner = null) {
+    if (stopped) return;
+    const options = {
       env: channelEnv,
       log,
       chatRuns,
@@ -460,8 +486,12 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       conversation,
       ask: askService,
       publicOrigin: present(channelEnv.CLOUD_AGENT_PUBLIC_ORIGIN) || undefined,
-    });
+    };
+    const service = owner ? await connectFeishuQr(options, owner) : await collaborators.startFeishu(options);
+    if (!service) return;
+    if (stopped) return stopFeishu(service);
     channels[CHANNEL.FEISHU] = service;
+    feishuQrOwner = owner;
     // Delivery sends through the channel's own client: no second WebSocket and
     // no second credential source.
     feishuSender = (request) => service.transport.send(request);
@@ -469,10 +499,47 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
     return service;
   }
 
+  // Registration and cold start share a single socket. Resolve the current
+  // selection inside the queue so stale callbacks cannot replace a newer app.
+  function startRegisteredFeishu(reason) {
+    if (reason === "qr_registration") pendingFeishu?.cancel();
+    return feishuChanges.run(CHANNEL.FEISHU, async () => {
+      if (stopped || (reason === "qr_restore" && channels[CHANNEL.FEISHU])) return;
+      try {
+        let selected = await imBindings.getFeishuConnection();
+        if (selected && channels[CHANNEL.FEISHU]) {
+          await disconnectFeishu();
+          // An unbind or a newer scan can commit while the old channel drains.
+          selected = await imBindings.getFeishuConnection();
+        }
+        if (!selected) {
+          log({ level: "info", event: "feishu_restore_skipped", reason: "no_selected_registration" });
+          return;
+        }
+        await startFeishuChannel({
+          ...env,
+          FEISHU_APP_ID: selected.appId,
+          FEISHU_APP_SECRET: selected.appSecret,
+          FEISHU_BOT_OPEN_ID: undefined,
+        }, reason, selected.accountId);
+      } catch (error) {
+        // SDK errors can contain credentials. Keep the binding for the next
+        // attempt without taking the API or the other channels down.
+        log({ level: "warn", event: "feishu_restore_failed", reason,
+          cause: error?.code === "ambiguous_registration" ? "ambiguous_registration" : "connection_unavailable" });
+      }
+    });
+  }
+
   async function startChannels() {
     const enabled = appConfig.channels.enabled;
     if (enabled.includes(CHANNEL.FEISHU)) {
-      await startFeishuChannel(env);
+      await feishuChanges.run(CHANNEL.FEISHU, () => startFeishuChannel(env));
+    } else if ([CHANNEL_MODE.AUTO, CHANNEL_MODE.NONE].includes(appConfig.channels.mode)) {
+      // "none" skips process-level credentials. Account QR apps, like native
+      // QQ/WeChat, are enabled by the user's binding instead.
+      await withTimeout(startRegisteredFeishu("qr_restore"), 5_000, "feishu_restore_pending")
+        .catch(() => log({ level: "warn", event: "feishu_restore_pending" }));
     }
     if (enabled.includes(CHANNEL.WECOM)) {
       channels.wecom = await collaborators.startWecom({
@@ -485,6 +552,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       log({ level: "info", event: "cloud_agent_channel_started", channel: CHANNEL.WECOM, config: channels.wecom.describe?.().config });
     }
     for (const skipped of appConfig.channels.skipped) {
+      if (channels[skipped.channel]) continue;
       log({ level: "info", event: "cloud_agent_channel_skipped", channel: skipped.channel, reason: skipped.reason });
     }
   }
@@ -697,15 +765,12 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
         // A QR binding appearing or disappearing must not wait for the next
         // reconcile interval before the native private-chat channel reacts.
         onQrBindingChanged: () => nativeChannels?.reconcile(),
-        // A successful Feishu QR registration produces real app credentials.
-        // Persist them (in the binding store) and open the WebSocket channel for
-        // this process without requiring a restart or a public callback URL.
-        onFeishuActivated: async ({ appId, appSecret }) => {
-          await startFeishuChannel({
-            ...env,
-            FEISHU_APP_ID: appId,
-            FEISHU_APP_SECRET: appSecret,
-          }, { reason: "qr_registration" });
+        onFeishuActivated: () => startRegisteredFeishu("qr_registration"),
+        onFeishuUnbound: (accountId) => {
+          if (pendingFeishu?.accountId === accountId) pendingFeishu.cancel();
+          return feishuChanges.run(CHANNEL.FEISHU, async () => {
+            if (!stopped && feishuQrOwner === accountId) await disconnectFeishu();
+          });
         },
         logger: { info: () => {}, warn: () => {} },
       });
@@ -813,6 +878,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
   async function stop({ reason = "signal", timeoutMs = appConfig.shutdownTimeoutMs } = {}) {
     if (stopped || !started) return { drained: true, reason, alreadyStopped: true };
     stopped = true;
+    pendingFeishu?.cancel();
     setPhase("stopping");
     log({ level: "info", event: "cloud_agent_stopping", reason, timeoutMs });
 

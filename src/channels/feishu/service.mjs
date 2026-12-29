@@ -46,6 +46,7 @@ export async function startFeishuService({
   conversation,
   ask,
   publicOrigin,
+  signal,
   createTransport = createFeishuTransport,
   createAgentRunner = createFeishuAgentRunner,
   createResearchRunner = createFeishuResearchRunner,
@@ -77,7 +78,7 @@ export async function startFeishuService({
       onEvent: (raw) => {
         // Never block the SDK dispatcher on a model run; the channel serializes
         // per-chat work and reports outcomes asynchronously.
-        channel.handleEvent(raw);
+        if (!signal?.aborted) channel.handleEvent(raw);
       },
     });
 
@@ -101,7 +102,7 @@ export async function startFeishuService({
       },
     });
 
-    const started = await transport.start();
+    const started = await transport.start({ signal });
 
     return {
       config,
