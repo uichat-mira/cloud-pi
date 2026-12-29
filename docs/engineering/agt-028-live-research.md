@@ -1,11 +1,10 @@
 # AGT-028 · Live web research
 
-Status: implementation in progress (branch `feat/agt-028-live-research`, target `dev`).
+The [executor](../../src/research/execute.mjs) implements the research workflow. See the [original verification report](agt-028-verification.md) for that revision’s test coverage.
 Owning Issue: [#6](https://github.com/uichat-mira/cloud-pi/issues/6).
 Dependency: [#5 / AGT-027](https://github.com/uichat-mira/cloud-pi/issues/5) supplies the real model runtime.
 
-This document is the working design and evidence index. It must not claim live
-acceptance before the AGT-027 runtime is on `dev` and real runs have happened.
+This guide covers research runs. Ask has its own [tool budget](agt-166-ask-tool-budget.md).
 
 ## 1. Scope and ownership
 
@@ -169,6 +168,12 @@ objects passed as `customTools`; per-tool execution must honour the tool's own
 `signal`; token usage must be reported or explicitly `unknown`; runtime errors
 must map to `model_error`/`timeout`/`cancelled`. The executor does not read
 provider env, keys or model names.
+
+The runtime receives `maxOutputTokens` for generation. After the run returns,
+the executor compares reported `usage.totalTokens` with `maxTotalTokens`. If
+usage exceeds the limit, it records `budget_exceeded` and changes an otherwise
+`completed` run to `completed_with_errors`. This check cannot stop an ongoing
+request or infer a total the provider did not report.
 
 ## 7. Execution interface (for scheduler / Feishu)
 
