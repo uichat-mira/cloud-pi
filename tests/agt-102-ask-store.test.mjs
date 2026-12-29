@@ -177,6 +177,8 @@ test("AGT-102: five appends produce JSONL seq 1..5 with no holes", async (t) => 
   assert.equal(run.startedAt, events[0].at);
   assert.equal(run.lastEventSeq, 5);
 
+  // Inspect the final directory after the throttled snapshot has been renamed.
+  await store.flush();
   const files = (await readdir(askDir(stateDir))).sort();
   assert.deepEqual(files, ["events.jsonl", "run.json"]);
 });
