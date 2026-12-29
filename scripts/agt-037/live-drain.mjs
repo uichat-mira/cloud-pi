@@ -33,7 +33,6 @@ const env = {
   ...baseEnv,
   CLOUD_AGENT_CHANNELS: "wecom",
   CLOUD_AGENT_API_PORT: "0",
-  WECOM_ALLOWED_USER_IDS: "",
 };
 
 const app = createCloudAgentApp({ env, log, config: loadAppConfig(env) });

@@ -51,20 +51,18 @@ test("loadWecomConfig: defaults keep the SDK endpoint and stay under the platfor
   assert.equal(config.wsUrl, undefined);
   assert.equal(config.heartbeatIntervalMs, 30_000);
   assert.ok(config.replyMaxBytes < WECOM_MAX_CONTENT_BYTES);
-  assert.deepEqual(config.allowedUserIds, []);
-  assert.deepEqual(config.allowedChatIds, []);
   assert.ok(Object.isFrozen(config));
 });
 
-test("loadWecomConfig: parses allowlists and rejects malformed numbers", () => {
+test("loadWecomConfig: ignores legacy session lists and rejects malformed numbers", () => {
   const config = loadWecomConfig({
     ...BOT_ENV,
-    WECOM_ALLOWED_USER_IDS: " u1, u2 ,, u1 ",
+    WECOM_ALLOWED_USER_IDS: "invalid legacy id",
     WECOM_ALLOWED_CHAT_IDS: "chat-a",
+    WECOM_DENIED_REPLY: "unused",
     WECOM_REPLY_MAX_BYTES: "4096",
   });
-  assert.deepEqual(config.allowedUserIds, ["u1", "u2"]);
-  assert.deepEqual(config.allowedChatIds, ["chat-a"]);
+  assert.deepEqual(config, loadWecomConfig({ ...BOT_ENV, WECOM_REPLY_MAX_BYTES: "4096" }));
   assert.equal(config.replyMaxBytes, 4096);
 
   assert.throws(
@@ -87,7 +85,8 @@ test("describeWecomConfig: reports presence, never the credential value", () => 
   assert.equal(summary.botIdConfigured, true);
   assert.equal(summary.botSecretConfigured, true);
   assert.equal(summary.botNameConfigured, true);
-  assert.equal(summary.allowedUserCount, 1);
+  assert.equal("allowedUserCount" in summary, false);
+  assert.equal("allowedChatCount" in summary, false);
   const serialized = JSON.stringify(summary);
   assert.ok(!serialized.includes("bot-test-secret"));
   assert.ok(!serialized.includes("bot-test-id"));

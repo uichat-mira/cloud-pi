@@ -1,33 +1,27 @@
 # AGT-036 WeCom 智能机器人 Channel
 
-状态（2026-11-04）：**离线验收完成，Live 未执行**（维护者尚未提供 `BotID`/`Secret`）。
-本文件说明配置、启动方式、真实/离线边界、已知限制与证据位置。研究结论见
-`docs/research/wecom-channel/`（PR #23），集成面梳理见
-`docs/engineering/agt-036-wecom-integration-notes.md`（本分支上一个 commit）。
+[统一入口](agt-037-unified-runtime.md)负责企微聊天、公开临时研究和定时投递。[#50](https://github.com/uichat-mira/cloud-pi/issues/50) 的公开研究与 [#22](https://github.com/uichat-mira/cloud-pi/issues/22) 的定时投递需分别取得真实回执。下文保留 2026-11-04 的单聊和协议测试记录。
 
 ## 1. 做了什么
 
-新增 `src/channels/wecom/`：一个**通道**，不是 runtime。
+`src/channels/wecom/` 适配企业微信官方长连接协议。
 
 | 模块 | 职责 |
 | --- | --- |
 | `config.mjs` | 从环境变量读取并校验通道配置；`describeWecomConfig()` 只回答"是否配置"；`hashId()` 为日志提供不可逆短标识 |
 | `events.mjs` | 回调帧 → 可信字段（`chatId`/`chatType`/`senderType`/`text`/`dedupeKey`）；`stripBotMention()` 处理无结构化 mention 的现实 |
-| `policy.mjs` | 模型调用之前的路由判定（fail-closed）：非用户来源、非文本、单聊白名单、群聊必须先 `@<botName>` |
-| `dedupe.mjs` | 有界进程内去重（`msgid`，TTL 24h，上限 2048），在异步工作之前同步预留 |
+| `policy.mjs` | 过滤非用户、机器人自身、非文本和空消息。群聊只接受明确提及机器人的消息 |
+| `dedupe.mjs` | 调用[共享去重实现](../../src/channels/dedupe.mjs)，在异步工作前同步预留消息 ID |
 | `text.mjs` | 按 **UTF-8 字节** 分段（平台上限 20480 B），不切断多字节字符 |
-| `channel.mjs` | 每会话串行队列、`/stop` 取消、`/research` 注入、**两段式回复**（立即 ack + 完成后 `aibot_send_msg` 推送）、分段回复、结构化 outcome |
-| `runtime.mjs` | 唯一的 Agent 执行面：`createAgentRuntime()` + 私有临时工作目录 + 空工具集 |
+| `channel.mjs` | 通过[共享队列](../../src/channels/turn-queue.mjs)串行处理同一会话，处理 `/stop`、即时确认和最终回复 |
+| `runtime.mjs` | 普通聊天使用临时工作目录和空工具集 |
+| `research.mjs` | 通过[共享研究执行入口](../../src/channels/research.mjs)运行公开研究，读回持久化报告 |
 | `transport.mjs` | 官方 SDK 薄封装：订阅/心跳/重连交给 SDK；本层负责回复帧、字节上限、频率限制、`chat_type` 显式透传、超时 |
 | `sessions.mjs` | 已知会话登记（命名空间键 `wecom:user:` / `wecom:group:`）：主动推送只允许已有入站会话 |
 | `instance.mjs` | 单实例锁：每机器人只允许一条长连接，第二个进程必须启动失败而不是把第一个踢掉 |
 | `service.mjs` / `server.mjs` / `index.mjs` | 装配、进程入口（JSON 行日志、退出码 0/1/2）、公开导出 |
 
-明确**没有**做的事：
-
-- 没有第二个 runtime、没有自造 WebSocket/JSON-RPC 客户端（协议与心跳由官方 SDK 负责）。
-- 没有修改 `src/channels/feishu/*`、`src/delivery/*`、`src/scheduler/*`、`src/api/*` 的任何一行。
-- 没有抽通用 Channel Port（与 AGENTS"Pi first / thin glue"及 ADR 一致）。
+企微和飞书复用去重、会话排队、取消和回复映射。两个通道各自保留独立的队列、去重记录、消息准入和平台发送方式。一个通道的 `/stop` 不会取消另一个通道的工作。
 
 ## 2. 配置
 
@@ -39,14 +33,11 @@
 | `WECOM_BOT_ID` | 是 | — | 智能机器人 BotID |
 | `WECOM_BOT_SECRET` | 是 | — | 智能机器人 Secret |
 | `WECOM_BOT_NAME` | 群聊必填 | — | 机器人显示名；群聊只接受"文本以 `@<该名>` 开头"的消息 |
-| `WECOM_ALLOWED_USER_IDS` | 启用外部工具时必填 | 空（不限制） | 单聊 sender `userid` 白名单，逗号分隔；**不是** Cloud Auth 授权（见 §2.1） |
-| `WECOM_ALLOWED_CHAT_IDS` | 启用外部工具时必填（与上一条二选一） | 空（不限制） | 群聊 `chatid` 白名单，逗号分隔 |
-| `WECOM_DENIED_REPLY` | 否 | 不回复 | 被白名单拒绝时的固定文案；默认不回复，避免白名单被探测 |
 | `WECOM_WS_URL` | 否 | 不设置 | **不设置时使用 SDK 自己的默认端点**；仅用于排查或私有网关 |
 | `WECOM_HEARTBEAT_INTERVAL_MS` | 否 | `30000` | 官方建议 30s |
 | `WECOM_CONNECT_TIMEOUT_MS` | 否 | `20000` | 未完成认证即判启动失败 |
 | `WECOM_REPLY_MAX_BYTES` | 否 | `20000` | 单段字节预算，上限 20480 |
-| `WECOM_ACK_ENABLED` | 否 | `true` | 两段式 ack 开关；关闭退回"一次回调一次回复"（详见 §12） |
+| `WECOM_ACK_ENABLED` | 否 | `true` | 即时确认开关，最终回复由原会话接收（见 §12） |
 | `WECOM_ACK_TEXT` | 否 | `收到，这个要跑一会儿。跑完我直接发结论，中间不用等。` | 长任务 ack 文案（模板，非密钥；详见 §13） |
 | `WECOM_ACK_MERGE_MS` | 否 | `1500` | ack 合并窗口：聊天回答在此窗口内完成则不发 ack；`0` 恢复"每条都 ack" |
 | `WECOM_SINGLE_MAX_SEGMENTS` | 否 | `3` | 单聊回复最多分几段（超出用「（续 n/m）」+ 续发提示） |
@@ -57,62 +48,35 @@
 `aibot_subscribe` 返回 `errcode:0 / Authentication successful`，实测 ws_connected 192ms、subscribed 380ms），
 与 SDK 源码默认值一致。实现仍不硬编码，缺省交给 SDK，需要覆盖时用该变量显式指定。
 
-## 2.1 单租户委托下的授权边界（t29）
+## 2.1 公开聊天与工具权限
 
-这一节回答一个问题：**谁能触发一次读取，以及那次读取消的是谁的身份。**
-
-**事实一：V1 的所有 Guanlan 读取都使用维护者身份。** 云端是"维护者委托的单一 consumer 令牌"
-（ADR-002；按账户的 X1–X4 是 Deferred）。机器人读到的每一条新闻，都是以维护者被授权的那个
-consumer 身份读出来的，不存在"张三问就按张三的身份读"这条路径——因为 V1 还没有可用的
-per-user 委托。
-
-**事实二：白名单只决定"谁可以触发"，不决定"能读什么"。** `WECOM_ALLOWED_USER_IDS` /
-`WECOM_ALLOWED_CHAT_IDS` 是本进程的**本地会话授权**：它只回答"这条消息能否启动一次 run"。
-它**不是** Cloud Auth 授权，不授予账户、consumer 或工具权限；工具返回什么，仍由工具端的身份与
-资源授权决定。两者的关系是"闸门"与"门里的东西"，不能互相替代。
-
-**由此得到的硬性约束（t29 起强制）：** 只要外部工具被启用（`GUANLAN_MCP_URL` /
-`GUANLAN_MCP_TOKEN` / `GUANLAN_MCP_TOKEN_FILE` 任一存在），WeCom 通道**必须**配置
-`WECOM_ALLOWED_USER_IDS` 和/或 `WECOM_ALLOWED_CHAT_IDS`；两者都空时**进程拒绝启动**
-（`wecom_config_error` → 退出码 2），错误信息会点名这两个变量。原因是这两种状态不能同时成立：
-"任何能给机器人发消息的人都能触发一次 run" + "那次 run 用维护者身份读外部数据" =
-任何一个被拉进测试群的第三方都能借维护者的身份拿到数据。
-
-没有启用外部工具时（纯对话部署）保持原行为：不配白名单即不限制，因为此时 run 只能说话，
-不触及任何外部身份。
-
-**前提是"超管创建的机器人只服务于受控会话"。** ADR-002 §5 的单租户委托能成立，依赖两个部署侧
-事实：一是机器人由**企业超级管理员**创建，`from.userid` 才是明文 `userid`（否则恒为 `open_userid`，
-即 ADR-002 的 X4），本通道的会话路由键才可信；二是这个机器人**只被拉进受控的会话集合**。
-本节的启动闸门不是这两个前提的替代品，而是把它们**变成可检查的**——一旦有人在没有白名单的情况下
-把外部工具打开，进程不会"善意地"默认放行，而是直接起不来。
-
-**被拒绝时发生什么：** 判定发生在 `decideWecomRoute()`，早于模型与工具：不建 run、不调模型、
-不调工具，日志记一条 `wecom_channel_outcome` 结论行（`reason: user_not_allowed` /
-`chat_not_allowed`，标识符经 `hashId()` 投影）。默认**不回**任何消息，避免把白名单当成可探测的
-接口；需要给同事一个解释时用 `WECOM_DENIED_REPLY` 配一句固定文案。
+- 企微平台决定谁能联系机器人。任何能投递消息的用户均可私聊。群聊成员需在首部输入精确的 `@机器人显示名`，随后是空白和问题。协议没有结构化提及列表，未配置显示名时只处理单聊。无提及、名称近似或仅有提及的群消息均静默忽略。
+- `WECOM_ALLOWED_USER_IDS`、`WECOM_ALLOWED_CHAT_IDS` 和 `WECOM_DENIED_REPLY` 已停用。升级前若依赖本地名单限制可见范围，请先在企微管理端核对机器人的可见范围。
+- 普通聊天不提供工具。`/research <主题>` 仅允许 `research_web_search` 和 `research_read_page` 两项只读联网工具。即使进程配置观澜 MCP、令牌或令牌文件，公开入口也不取得账户委托、不读取私有数据。企微身份、消息正文和模型输出均不能指定可信账号或投递目标。
+- 每个企微实例同时执行一项临时研究，其他会话按序等待。沿用现有研究超时、工具调用和模型预算。维护者的定时研究仍按原有授权执行，目标来自可信的计划配置。
 
 ## 3. 启动
 
+统一入口可读取 `~/.mira-secrets/wecom.env`，可用 `CLOUD_AGENT_WECOM_SECRETS` 指定其他私有文件。确认同一机器人没有其他连接。第二条长连接可能挤掉既有服务。试验使用独立状态目录和研究目录。
+
 ```bash
-# 只校验配置与装配，不连网、不发消息（离线可跑）
-npm run wecom:check
+# 只检查配置，缺少必要凭证时退出码为 2
+npm run start:check -- --channels wecom
 
-# 真实长连接（需要真实凭证）
-npm run channel:wecom
-
-# 真实链路验收：订阅 → 收一条入站 → 真实模型回复 → 读回证据（见 §8）
-npm run wecom:live
+# 选择一种方式启动。使用 auto 前核对其他已配置的通道。
+npm run start:wecom-only
+# 或 npm run start -- --channels auto
 ```
 
-退出码：`0` 干净停止，`1` 运行期失败（含认证失败），`2` 配置错误。日志是 stdout 上的 JSON 行，`event` 字段固定，标识符全部经 `hashId()` 投影，
-不含消息正文、原始 `userid`/`chatid`、不含 secret。
+`npm run start:wecom-only` 等价于统一入口指定 `--channels wecom`。`auto` 在同时提供 BotID 和 Secret 时启用企微。独立命令 `npm run channel:wecom` 用于通道调试，验证临时研究和调度必须使用统一入口。
 
-**启动闸门**：外部工具已启用（Guanlan MCP 环境变量存在）但会话白名单为空时，进程**启动即失败**
-（`wecom_config_error` → 退出码 2），见 §2.1。
+华为站点沿用 `--channels none`，跳过预配置的企业微信。升级不改变机器人凭证或启用范围。站点健康检查只能证明部署状态，真实企微验收需另约已有机器人和测试会话。
 
-认证失败的处理：SDK 把"订阅被拒"报成 `error` 事件（`853000` / `invalid bot_id`），
-transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接超时。
+1. 核对脱敏启动摘要中 `channels.running` 包含 `wecom`，`delivery.wecomSender` 为真。
+2. 在测试会话发送 `/research <公开主题>`。群内需先提及机器人。确认收到即时确认和原会话最终答复，从日志取 `runId` 核对报告与来源。另测非提及消息无响应、取消和重复回调。
+3. 在已入站的测试会话单独验证一次定时任务到期。按 §10.1 核对任务、研究、投递记录与平台回执。不要在已有连接运行时另启验收脚本。
+
+启动配置错误退出码为 2，运行失败为 1，干净停止为 0。SDK 报告订阅被拒（`853000` / `invalid bot_id`）时，传输层以 `auth_failed` 拒绝启动。
 
 ## 4. 一条消息的处理路径
 
@@ -121,18 +85,12 @@ transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接
 
 1. `transport` 收到 SDK 的 `message` 事件 → 同步交给 `channel.handleEvent()`（**不 await 模型**，
    协议回执属于 SDK/transport，模型耗时不影响回执）。
-2. `events.normalizeWecomMessageEvent()` 产出封闭字段集；无法回复的帧（无 `chatid` 的单聊、
-   未知 `chattype`）直接丢弃。
-3. `policy.decideWecomRoute()` 判定：非用户来源（`compat_info.source`）→ 拒；非文本 → 拒；
-   单聊白名单 → 校验；群聊必须先 `@<botName>`，否则 `mention_required`。
-4. `dedupe.reserve("wecom:msg:<msgid>")`：同步预留，重复回调不会触发第二次模型调用。
-5. `/stop` → 取消该会话当前 run 并丢弃其排队任务（平台无取消原语，这是本地命令）。
-6. 其余文本进入该会话的串行队列 → `runtime.runTurn()` → 分段回复到原会话（`replyStream`，
-   按回调的 `req_id` 定位）。
+2. 回调需有可回复的句柄及发送者 ID。单聊使用发送者标识，群聊还需群 ID。含 `compat_info`、机器人自身、非文本和空问题的回调不能触发模型。
+3. 消息通过 §2.1 的路由判定后，以 `wecom:msg:<msgid>` 去重。缺失消息 ID 的回调被丢弃。默认缓存 24 小时，最多 2,048 条。超时、淘汰或重启后，进程内去重不再覆盖旧事件。
+4. `/stop` 取消当前会话正在运行或等待研究名额的任务，丢弃取消前已排队的消息。取消后发送的新消息仍可执行。
+5. 默认开启即时确认。带主题的 `/research` 立即确认，普通聊天按合并窗口决定是否确认。研究报告从运行存储读回，经字节分段后发回原会话。运行标识仅用于日志与运行记录。
 
-`onOutcome` 与日志共用一份结构化 outcome：`action`（accepted/ignored/replied/cancelled/stopped/failed）、
-`reason`、`status`、`runId`（研究回复正文里也带 `runId`，便于"消息 ↔ run"关联）、
-`segments`/`segmentsDelivered`/`truncated`，以及哈希后的 id。
+检查 `wecom_channel_outcome` 的 `phase`、`action`、`runId`、`segmentsDelivered` 和 `segments`。确认消息只表示已收件。还需核对最终结果和分段回执，出现 `truncated` 时应另核完整报告。
 
 ## 5. 硬约束与实现取值
 
@@ -150,7 +108,7 @@ transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接
 
 ## 6. 未决与已知限制
 
-1. **投递执行器已接线（本卡补完），live 待一次真实入站。** 按 lead 2026-11-04 裁决：
+1. **定时投递已接入，仍需实际到期记录和平台回执。**
    `deliveryTargets` 增加 `wecom_user` / `wecom_chat` 两种目标，`SCHEDULER_CONTRACT_VERSION` 1→2，
    旧 v1 记录兼容读（见 §9 兼容矩阵）。约束遵守：未改飞书默认行为、未改
    `DELIVERY_CONTRACT_VERSION`（只新增错误码，见 §10.2）、未把 wecom 目标塞进 `^ou_`/`^oc_` 分支。
@@ -160,9 +118,7 @@ transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接
    离线链路（真实 scheduler + 真实 research 执行器 + 真实 run/delivery store）已绿；**真实企业微信
    定时投递**需要维护者先给机器人发一条消息（平台不允许向"机器人从未见过的会话"推送），
    执行记录见 §10.4。
-2. **Live 需要真实凭证**：凭证由维护者写入本机私有文件，**只有** `npm run wecom:live` /
-   `npm run wecom:wait-inbound` 会按 `KEY=VALUE` 读入进程环境变量；值不写入 `.env`、代码、
-   fixture、日志或异常消息。离线测试一律用假值。
+2. **真实验收需要授权的机器人和模型环境。** 使用私有配置文件或部署环境提供凭证。日志、测试和工单只记录脱敏证据。
 3. **去重与已知会话都是进程内**：重启或多实例后失效；持久化属于投递/会话工作项。
    因此投递侧有显式开关 `WECOM_DELIVERY_ALLOW_UNKNOWN_SESSION=1`：它只跳过本地预检，平台侧的前置
    条件仍然生效（平台会自己拒绝），失败会记成 `transport_error` 而不是静默丢弃（见 §10.2）。
@@ -171,9 +127,11 @@ transport 据此立刻以 `auth_failed` 拒绝 `start()`，而不是干等连接
 5. **流式回复未实现**：每段是一次完整回复（`finish=true`），与飞书一致；`msg_item`（图文混排）
    未使用（SDK 与文档在此不一致，见 `docs/research/wecom-channel/sdk.md` §5）。
 6. **媒体未实现**：图片/语音/文件不进入模型，直接忽略（`unsupported_message_type`）。
-7. [企微通道](../../src/channels/wecom/channel.mjs)能识别 `/research`。当前[统一入口](../../src/app.mjs)的 `startChannels()` 未传入 `runResearch`，请求会得到入口未开启的回复。定时研究投递成功或收到即时确认都不能证明企微临时研究可用。相关接入与权限边界跟踪 [#50](https://github.com/uichat-mira/cloud-pi/issues/50)。
+7. 企微临时研究与定时投递使用不同触发路径。前者通过统一入口注入 `runResearch`，后者经过调度器和投递协调器。两条路径分别验收。
 
 ## 7. 证据
+
+下表记录早期版本的测试结果。本次版本请以对应提交的测试和现场回执为准。
 
 | 项目 | 命令 | 结果 |
 | --- | --- | --- |
@@ -211,7 +169,7 @@ node scripts/agt-036/wecom-live.mjs --secrets <path> --env-file <path> --timeout
 
 - **单连接**：平台同一机器人只允许一条长连接，运行前必须确认没有其它进程/队友占用
   （新连接会把旧连接踢下线，旧连接收到 `disconnected_event`）。
-- **不证明投递**：`wecom:live` 只覆盖"入站 → 回复"。定时研究主动投递的执行器接线尚未完成（见 §6.1）。
+- **不证明投递**：`wecom:live` 只覆盖"入站 → 回复"。定时研究需另核到期触发和主动投递（见 §10）。
 - **不持久化聊天 run**：`runId` 由 `src/runtime.mjs` 运行时生成，聊天 run 目前不落盘
   （run 落盘/`runId` 链路属于 AGT-037 trace 工作项），因此"读回"是进程内 outcome 而非 run store。
 
@@ -291,7 +249,7 @@ scheduler tick/runNow → research 终态 trigger
       → 每个 (runId, destination) 一条投递记录（原子写）
 ```
 
-关键设计取舍（为什么这样选、另一侧代价）：
+以同一次到期触发的 `scheduleId`、`dedupeKey` 和 `runId` 追踪研究与投递。每个 `<runId>#<type>:<id>` 对应一条持久化投递记录。已成功记录的目标在重复终态通知或重启恢复时不应再发送。逐段核对 `segmentsSent[].ack.errcode`、发送次数及最终 `status`。本地分段 UUID 只用于关联记录。若平台已收件但回执丢失，不能凭本地记录保证外部收件恰好一次。导出证据时对目标 ID 和投递键脱敏。
 
 | 选择 | 为什么 | 另一侧代价 |
 | --- | --- | --- |
@@ -420,27 +378,27 @@ npm run delivery:live -- --inbound-timeout-ms=600000
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `WECOM_ACK_ENABLED` | `true` | 关闭后退回"一次回调一次回复"（只适合秒回场景） |
+| `WECOM_ACK_ENABLED` | `true` | 关闭后不发即时确认，已装配的推送通道仍负责最终回复 |
 | `WECOM_ACK_TEXT` | `收到，这个要跑一会儿。跑完我直接发结论，中间不用等。` | 长任务 ack 文案；按字节同样受 20480 限制（t31 起，见 §13） |
 | `WECOM_ACK_MERGE_MS` | `1500` | ack 合并窗口；`0` 恢复"每条都 ack"（t31 起，见 §13） |
 | `WECOM_REPLY_MAX_BYTES` | `20000` | 单段预算（上限 20480） |
 
 > §12.4 曾记录"**没有**实现 1.5 秒合并模式"，理由是"先跑模型、超时再回 ack"会出现 ack 与 final
 > 同时发的窗口。t31 的实现方向相反：**收到消息时先挂一个 1.5s 定时器**，回答在窗口内完成就取消
-> 定时器（`action=ack_suppressed`），超时才发 ack。这样 ack 与 final 严格互斥，不会同时出现；
+> 定时器（`action=ack_suppressed`），超时才发 ack。快速回复可省去单独的确认消息；
 > 且 `/research` 属于已知长任务，**不等窗口，立即 ack**。详见 §13.3。
 
 ### 12.5 离线验收
 
 ```bash
-npm run test:wecom        # 105 个用例，含本节的 19 个
+npm run test:wecom
 ```
 
 新增覆盖（`tests/agt-036-two-phase.test.mjs`、`tests/agt-036-two-phase-live.test.mjs`）：
 
 - ack 在模型返回**之前**发出（用 deferred 卡住模型，断言此时只有 ack）；
 - 群聊先剥 `@Mira` 再进模型；`@MiraBot` 不算提到 `Mira`（无模糊匹配）；
-- 剥离后为空 → 不调模型、直接在回调里回提示（`phase=hint`）；
+- 剥离后为空时不调模型，也不发确认或回复。
 - 无已知会话 → 推送被拒（`93006`），网络零调用；
 - 长回答按字节分段，每段 ≤ 20480，emoji 不被劈开；
 - 单聊/群聊 `chat_type` 分别为 `1`/`2`（`tests/agt-036-live.test.mjs` 走真实 service 装配）；
@@ -491,7 +449,7 @@ API 字段"）。验收清单 T31-R1 若要按 run 记录抽检，需要单独�
 | 模型超时 | `处理超时，请稍后重试。` | `这次算太久了，我先停掉。要不要换个短点的问法？` |
 | 运行失败 | `处理失败，请稍后重试。（timeout）` | `刚才没跑通，再试一次？`（错误码只进 `wecom_turn_failed` 日志） |
 | 模型空回复 | `（模型没有返回内容）` | `这次没生成出内容，再问一次？` |
-| 研究未接线 | `研究功能未启用。` | `研究入口还没开。先在控制台建个定时任务，结果我会发给你。` |
+| 独立调试入口未注入研究时 | `研究功能未启用。` | `研究入口还没开。先在控制台建个定时任务，结果我会发给你。` |
 | 研究回复尾部 | `…\n\nrunId: run-abc-123` | 不展示；runId 只留在 outcome/run 记录（D7） |
 | 回答被截断 | `（后续约 N 段内容超出单次回复上限，已省略。）` | `（续 n/m）` + `内容太长，后面还有约 N 段没发。要我拆成几条继续发吗？` |
 
@@ -502,7 +460,7 @@ API 字段"）。验收清单 T31-R1 若要按 run 记录抽检，需要单独�
 
 - 单聊最多 3 段、群聊最多 1 段（`WECOM_SINGLE_MAX_SEGMENTS` / `WECOM_GROUP_MAX_SEGMENTS`），
   截断时最后一段同时带 `（续 n/m）` 与"要我拆成几条继续发吗？"，不再以"已省略"收尾。
-- ack 只在两种情况下出现，且与 `deliver()` 严格互斥：
+- 默认配置下，以下两种情况会发送确认消息。
   1. `/research`（已知长任务）→ 收到即 ack；
   2. 聊天回答超出 `WECOM_ACK_MERGE_MS`（默认 1500ms）→ 定时器到期才 ack；
   回答在窗口内完成 → 取消定时器，只发回答（`action=ack_suppressed`、`reason=answered_within_merge_window`）。
@@ -530,7 +488,8 @@ npm run test:wecom  # 125 个用例，含本节 10 个
 | **单聊主动投递（真实企业微信）** | **未验证（blocker）** | 代码路径 + 通道认证已就绪；2026-11-04 03:20–03:40 的 20 分钟窗口内无任何真实入站，harness 以退出码 1 诚实结束（未建调度、未发消息）。需维护者在窗口内给机器人发任意一条消息后重跑 `npm run delivery:live` |
 | 群聊主动投递 | 未验证 | 需要维护者提供一个测试群并把机器人拉进群；`wecom_chat` 分支离线已覆盖 |
 | **两段式 ack→push（真实企业微信）** | **未验证（blocker）** | 离线链路 + 真实 service 装配（假客户端）全绿；真实群/单聊窗口内无入站，`two-phase:live` 未能产出 ack/final 两条真实证据。需维护者窗口内发一条消息后重跑 `npm run two-phase:live` |
-| 群内 `@` 前缀与空消息提示 | 已实现（离线） | 剥 `@<WECOM_BOT_NAME>`、无模糊匹配、剥离后为空回提示；真实群聊窗口未触发 |
+| 群内提及与空消息 | 待真实群聊验证 | 仅精确提及后有问题时才回复 |
+| 企微公开临时研究 | 待真实验证 | 核对搜索、网页读取、持久化报告及原会话确认与最终答复 |
 | 未知会话持久化 | 未做 | 已知会话表仍是进程内存；重启后需重新入站或显式开 `WECOM_DELIVERY_ALLOW_UNKNOWN_SESSION` |
 | 验收判据对接 | 已就绪 | dev 的 `scripts/agt-03x/b-scheduled-research-delivery.mjs` 是**只读裁判**（读 Management API + 磁盘），本卡的 harness 是**生产者**；`--offline` 自检 7/7 通过。裁判的 B2 还要求研究链路真的调用 Guanlan MCP 工具，属 t9/t28 的真实 Guanlan 接线范围 |
 

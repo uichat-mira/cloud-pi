@@ -13,7 +13,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createWecomChannel, WECOM_REPLIES } from "../src/channels/wecom/channel.mjs";
+import { createWecomChannel } from "../src/channels/wecom/channel.mjs";
 import { WECOM_DEFAULT_ACK_TEXT, WECOM_MAX_CONTENT_BYTES } from "../src/channels/wecom/config.mjs";
 import { createWecomDedupeStore } from "../src/channels/wecom/dedupe.mjs";
 import { createKnownSessionStore } from "../src/channels/wecom/sessions.mjs";
@@ -176,7 +176,41 @@ test("two-phase: the @ prefix is stripped before the model sees the text", async
   assert.equal(pushes.length, 1);
 });
 
-test("two-phase: a bare mention is answered with a hint and never reaches the model", async () => {
+test("two-phase: stop drops queued work in one conversation, never a namesake on the other route", async () => {
+  const started = deferred();
+  const finish = deferred();
+  const topics = [];
+  const { channel, pushes, replies } = buildChannel({
+    runResearch: async ({ topic, signal }) => {
+      topics.push(topic);
+      if (topic === "first") {
+        started.resolve(signal);
+        await finish.promise;
+      }
+      return { status: "succeeded", text: topic };
+    },
+  });
+  const ask = (topic) => channel.handleEvent(singleFrame({ msgId: topic, text: "/research " + topic }));
+  ask("first");
+  const signal = await started.promise;
+  ask("queued");
+  // This group shares its id with the sender of the single-chat request.
+  const unrelated = channel.handleEvent(groupFrame({ chatId: "user-a", text: "@Mira /stop" }));
+  assert.equal(unrelated.action, "stop_noop");
+  assert.equal(signal.aborted, false);
+  assert.equal(channel.handleEvent(singleFrame({ msgId: "stop", text: "/stop" })).action, "stopped");
+  assert.equal(signal.aborted, true);
+  ask("fresh");
+  finish.resolve();
+  await channel.whenIdle();
+  assert.deepEqual(topics, ["first", "fresh"]);
+  assert.deepEqual(pushes, [{ chatId: "user-a", chatType: "single", text: "fresh" }]);
+  assert.equal(replies.filter(({ text }) => text === WECOM_DEFAULT_ACK_TEXT).length, 3);
+  assert.equal(channel.pendingCount, 0);
+  assert.equal(channel.pendingAckCount, 0);
+});
+
+test("two-phase: a bare mention stays silent and never reaches the model", async () => {
   const calls = [];
   const { channel, replies, pushes, outcomes } = buildChannel({
     runTurn: async (input) => {
@@ -188,18 +222,13 @@ test("two-phase: a bare mention is answered with a hint and never reaches the mo
   const decision = channel.handleEvent({ frame: groupFrame({ text: "@Mira   " }) });
   assert.equal(decision.action, "ignored");
   assert.equal(decision.reason, "empty_text");
-  assert.equal(decision.replied, true);
+  assert.equal(decision.replied, false);
 
   await channel.whenIdle();
   assert.equal(calls.length, 0, "the model is not called for an empty question");
   assert.equal(pushes.length, 0);
-  assert.equal(replies.length, 1);
-  assert.equal(replies[0].text, WECOM_REPLIES.emptyText);
-
-  const outcome = outcomes.find((entry) => entry.phase === "hint");
-  assert.ok(outcome);
-  assert.equal(outcome.reason, "empty_text");
-  assert.equal(outcome.replyDelivered, true);
+  assert.equal(replies.length, 0);
+  assert.ok(!outcomes.some((entry) => entry.phase === "ack" || entry.phase === "final"));
 });
 
 test("two-phase: a longer bot name is not accepted as a mention (no fuzzy match)", async () => {

@@ -338,6 +338,24 @@ test("channel: research command is refused when no research runner is wired", as
   await channel.dispose();
 });
 
+test("channel: only a complete /research command with a topic can start research", async () => {
+  const topics = [];
+  const { channel, sent } = buildChannel({
+    runResearch: async ({ topic }) => {
+      topics.push(topic);
+      return { status: "succeeded", text: "report" };
+    },
+  });
+  const receive = (msgid, content) => channel.handleEvent(singleFrame({ body: { msgid, text: { content } } }));
+  assert.equal(receive("a", "/researcher hello").kind, "chat");
+  assert.equal(receive("b", "/research     ").reason, "empty_research_topic");
+  assert.equal(receive("c", "/RESEARCH\t网站状况").kind, "research");
+  assert.equal(receive("c", "/RESEARCH\t网站状况").reason, "duplicate_event");
+  await channel.whenIdle();
+  assert.deepEqual(topics, ["网站状况"]);
+  assert.deepEqual(sent, ["ok", "report"]);
+});
+
 test("channel: research topic is passed to an injected research runner", async () => {
   const topics = [];
   const { channel } = buildChannel({
@@ -429,4 +447,24 @@ test("sessions: only a conversation that produced inbound traffic is a push targ
   sessions.record({ chatId: "c3", chatType: "group" });
   assert.equal(sessions.size, 2);
   assert.equal(sessions.get("c1"), undefined);
+});
+
+test("channel: disposal reports a drain timeout when work ignores cancellation", async () => {
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const { channel, replies } = buildChannel({
+    runTurn() {
+      entered.resolve();
+      return pending.promise;
+    },
+  });
+  channel.handleEvent(singleFrame());
+  await entered.promise;
+  try {
+    assert.equal(await channel.dispose({ timeoutMs: 10 }), false);
+  } finally {
+    pending.resolve({ status: "succeeded", text: "late answer" });
+  }
+  await channel.whenIdle();
+  assert.deepEqual(replies, []);
 });

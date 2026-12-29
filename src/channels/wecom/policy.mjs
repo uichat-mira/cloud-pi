@@ -1,13 +1,6 @@
 /**
- * WeCom routing policy: decide, before any model work, whether one normalized
- * message may start a run.
- *
- * The policy is fail-closed. WeCom gives no structured mention information and
- * no group member list, so a group message is only accepted when its text
- * begins with the configured `@<botName>`; an unprovable mention is refused
- * instead of guessed. A group allowlist (when configured) is a local
- * conversation allowlist for this channel process: it is **not** Cloud Auth
- * authorization and grants no member account, tool or data privilege.
+ * WeCom determines who may contact the bot. Group text must still explicitly
+ * address it. Neither route grants any private account or tool access.
  */
 import { stripBotMention } from "./events.mjs";
 
@@ -19,8 +12,6 @@ export const WECOM_ROUTE = Object.freeze({
 export const WECOM_IGNORE_REASON = Object.freeze({
   NON_USER_SOURCE: "non_user_source",
   UNSUPPORTED_MESSAGE_TYPE: "unsupported_message_type",
-  USER_NOT_ALLOWED: "user_not_allowed",
-  CHAT_NOT_ALLOWED: "chat_not_allowed",
   MENTION_REQUIRED: "mention_required",
   BOT_NAME_UNCONFIGURED: "bot_name_unconfigured",
   EMPTY_TEXT: "empty_text",
@@ -28,15 +19,12 @@ export const WECOM_IGNORE_REASON = Object.freeze({
 
 /**
  * @param {object} event normalized event from `normalizeWecomMessageEvent`
- * @param {{botName?: string, allowedUserIds?: readonly string[], allowedChatIds?: readonly string[]}} [policy]
+ * @param {{botName?: string, botId?: string}} [policy]
  * @returns {{allowed: boolean, kind: string, reason: string, text: string}}
  */
 export function decideWecomRoute(event, policy = {}) {
-  const botName = policy.botName;
-  const allowedUserIds = policy.allowedUserIds ?? [];
-  const allowedChatIds = policy.allowedChatIds ?? [];
-
-  if (event?.senderType !== "user") {
+  const { botName, botId } = policy;
+  if (event?.senderType !== "user" || !event.senderUserId || event.senderUserId === botId) {
     return reject(WECOM_IGNORE_REASON.NON_USER_SOURCE, "", "application");
   }
   if (event?.messageType !== "text") {
@@ -44,18 +32,12 @@ export function decideWecomRoute(event, policy = {}) {
   }
 
   if (event.chatType === "single") {
-    if (allowedUserIds.length > 0 && !allowedUserIds.includes(event.senderUserId)) {
-      return reject(WECOM_IGNORE_REASON.USER_NOT_ALLOWED, "", WECOM_ROUTE.SINGLE);
-    }
     const text = (event.text ?? "").trim();
     if (text.length === 0) return reject(WECOM_IGNORE_REASON.EMPTY_TEXT, "", WECOM_ROUTE.SINGLE);
     return { allowed: true, kind: WECOM_ROUTE.SINGLE, reason: "single_message", text };
   }
 
   if (event.chatType === "group") {
-    if (allowedChatIds.length > 0 && !allowedChatIds.includes(event.chatId)) {
-      return reject(WECOM_IGNORE_REASON.CHAT_NOT_ALLOWED, "", WECOM_ROUTE.GROUP);
-    }
     // Without a configured display name the mention cannot be proven at all.
     if (typeof botName !== "string" || botName.length === 0) {
       return reject(WECOM_IGNORE_REASON.BOT_NAME_UNCONFIGURED, "", WECOM_ROUTE.GROUP);

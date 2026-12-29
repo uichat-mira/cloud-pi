@@ -381,14 +381,24 @@ function citationAuditLines(citations) {
   return lines;
 }
 
+function provenanceHeader(runId) {
+  return `---\n\n> 运行 ID: ${runId} ｜ 生成时间: `;
+}
+
+/** Omit internal run metadata from public IM replies. Preserve citation warnings. */
+export function publicReportText(markdown, runId) {
+  if (!runId || !markdown) return "";
+  const footer = markdown.lastIndexOf(provenanceHeader(runId));
+  const body = footer < 0 ? markdown : markdown.slice(0, footer);
+  return body.replaceAll(runId, "").trim();
+}
+
 /** Provenance footer shared by `report.md` and `sources.md`. */
 export function buildProvenanceFooter({ runId, generatedAt, sources = [], failures = [] }) {
   const summary = summarizeSources(sources);
   const failureCount = failures.length + summary.failed;
   return [
-    "---",
-    "",
-    `> 运行 ID: ${runId} ｜ 生成时间: ${generatedAt}`,
+    provenanceHeader(runId) + generatedAt,
     `> 来源: 共 ${summary.total} 条，已读取 ${summary.fetched}，读取失败 ${summary.failed}，仅搜索命中 ${summary.not_fetched}`,
     `> 失败项: ${failureCount > 0 ? `${failureCount} 项（详见 sources.json / run.json）` : "无"}`,
   ].join("\n");

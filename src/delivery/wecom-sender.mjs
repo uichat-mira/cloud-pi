@@ -37,6 +37,7 @@ const TARGET_CHAT_TYPE = Object.freeze({
 /** Transport failure classes the delivery record can express. */
 const TRANSPORT_CODE_MAP = Object.freeze({
   rate_limited: DELIVERY_ERROR.RATE_LIMITED,
+  session_unknown: DELIVERY_ERROR.SESSION_UNKNOWN,
   not_connected: DELIVERY_ERROR.CHANNEL_UNAVAILABLE,
   sdk_unavailable: DELIVERY_ERROR.CHANNEL_UNAVAILABLE,
   sdk_incompatible: DELIVERY_ERROR.TRANSPORT_ERROR,

@@ -62,9 +62,11 @@ function fakeClient({ chattype = "single" } = {}) {
       this.disconnect = async () => {};
       this.replyStream = async (frame, streamId, content) => {
         this.replies.push({ streamId, content, reqId: frame?.headers?.req_id });
+        return { errcode: 0 };
       };
       this.sendMessage = async (chatid, payload) => {
         this.sent.push({ chatid, payload });
+        return { errcode: 0 };
       };
     }
   })();

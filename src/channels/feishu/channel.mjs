@@ -20,6 +20,7 @@
  *  - a research reply is bounded and mapped from the real research terminal
  *    status, and reply/truncation failures never rewrite that status.
  */
+import { chatReply, createTurnQueue } from "../turn-queue.mjs";
 import { createDedupeStore } from "./dedupe.mjs";
 import { normalizeFeishuMessageEvent, readFeishuEventType } from "./events.mjs";
 import { decideFeishuRoute } from "./policy.mjs";
@@ -201,34 +202,16 @@ export function createFeishuChannel({
     },
   };
 
-  /** @type {Map<string, {items: Function[], running: boolean}>} */
-  const queues = new Map();
-  /** @type {Map<string, {controller: AbortController, stopped: boolean}>} */
-  const activeRuns = new Map();
-  /** @type {Map<string, number>} bumped by /stop so queued pre-stop work is dropped */
-  const epochs = new Map();
-
-  let pending = 0;
+  const turns = createTurnQueue((error, chatId) => {
+    log({
+      level: "error",
+      event: "feishu_channel_task_failed",
+      chatId: maskMessageId(chatId),
+      code: String(error?.code ?? error?.name ?? "error"),
+    });
+  });
   let closing = false;
   let disposed = false;
-  const idleWaiters = new Set();
-
-  function begin() {
-    pending += 1;
-  }
-
-  function end() {
-    if (pending > 0) pending -= 1;
-    if (pending === 0) {
-      for (const resolve of idleWaiters) resolve();
-      idleWaiters.clear();
-    }
-  }
-
-  function whenIdle() {
-    if (pending === 0) return Promise.resolve();
-    return new Promise((resolve) => idleWaiters.add(resolve));
-  }
 
   function emit(outcome) {
     // Diagnostics never carry full Feishu ids or message text.
@@ -283,51 +266,7 @@ export function createFeishuChannel({
     }
   }
 
-  function enqueue(chatId, task) {
-    let queue = queues.get(chatId);
-    if (!queue) {
-      queue = { items: [], running: false };
-      queues.set(chatId, queue);
-    }
-    queue.items.push(task);
-    begin();
-    if (!queue.running) void drain(chatId, queue);
-  }
-
-  /** Drop queued (not yet started) tasks and release their pending slots. */
-  function dropQueued(queue) {
-    while (queue.items.length > 0) {
-      queue.items.pop();
-      end();
-    }
-  }
-
-  async function drain(chatId, queue) {
-    queue.running = true;
-    while (queue.items.length > 0) {
-      const task = queue.items.shift();
-      try {
-        await task();
-      } catch (error) {
-        log({
-          level: "error",
-          event: "feishu_channel_task_failed",
-          chatId: maskMessageId(chatId),
-          message: String(error?.message ?? error),
-        });
-      } finally {
-        end();
-      }
-    }
-    queue.running = false;
-    if (queues.get(chatId) === queue) queues.delete(chatId);
-  }
-
-  async function replyResearchUsage(event, epoch) {
-    if (disposed) return ignored(event, "channel_disposed");
-    if ((epochs.get(event.chatId) ?? 0) !== epoch) {
-      return ignored(event, "stopped_before_start");
-    }
+  async function replyResearchUsage(event) {
     const sent = await safeReply(event.messageId, RESEARCH_REPLIES.usage);
     const outcome = {
       action: "research_usage",
@@ -341,16 +280,7 @@ export function createFeishuChannel({
     return outcome;
   }
 
-  async function runMessage(event, epoch, research = null) {
-    if (disposed) return ignored(event, "channel_disposed");
-    if ((epochs.get(event.chatId) ?? 0) !== epoch) {
-      // A /stop arrived after this message was queued; it must never run.
-      return ignored(event, "stopped_before_start");
-    }
-
-    const controller = new AbortController();
-    const state = { controller, stopped: false };
-    activeRuns.set(event.chatId, state);
+  async function runMessage(event, signal, release, research = null) {
     const isResearch = Boolean(research);
 
     let record;
@@ -372,7 +302,7 @@ export function createFeishuChannel({
             messageId: event.messageId,
             eventId: event.eventId,
             senderOpenId: event.senderOpenId,
-            signal: controller.signal,
+            signal,
           });
         }
       } else {
@@ -398,7 +328,7 @@ export function createFeishuChannel({
           eventId: event.eventId,
           senderOpenId: event.senderOpenId,
           ...(history ? { history } : {}),
-          signal: controller.signal,
+          signal,
         });
       }
     } catch (error) {
@@ -410,12 +340,12 @@ export function createFeishuChannel({
       });
       record = { status: "failed", text: "", error: { code: "channel_error" } };
     } finally {
-      if (activeRuns.get(event.chatId) === state) activeRuns.delete(event.chatId);
+      release();
     }
 
     const status = typeof record?.status === "string" ? record.status : "failed";
 
-    if (state.stopped) {
+    if (signal.aborted) {
       // /stop already replied. The aborted run must not send a second message.
       const outcome = {
         action: "cancelled",
@@ -429,19 +359,9 @@ export function createFeishuChannel({
       return outcome;
     }
 
-    let replyText;
-    if (isResearch) {
-      replyText = buildResearchReply(record);
-    } else if (status === "succeeded") {
-      const answer = typeof record?.text === "string" ? record.text.trim() : "";
-      replyText = answer.length > 0 ? answer : CHANNEL_REPLIES.empty;
-    } else if (status === "cancelled") {
-      replyText = CHANNEL_REPLIES.cancelled;
-    } else if (status === "timeout") {
-      replyText = CHANNEL_REPLIES.timeout;
-    } else {
-      replyText = `Mira 处理失败（${safeErrorCode(record)}），请稍后重试。`;
-    }
+    let replyText = isResearch
+      ? buildResearchReply(record)
+      : chatReply(record, CHANNEL_REPLIES, `Mira 处理失败（${safeErrorCode(record)}），请稍后重试。`);
 
     // Pseudo tool syntax written as prose must never reach the user; the reply is
     // replaced and the turn is recorded as failed so the trace matches the chat.
@@ -495,30 +415,6 @@ export function createFeishuChannel({
     return outcome;
   }
 
-  function handleStop(event) {
-    const active = activeRuns.get(event.chatId);
-    epochs.set(event.chatId, (epochs.get(event.chatId) ?? 0) + 1);
-    if (active) {
-      active.stopped = true;
-      active.controller.abort();
-    }
-    const outcome = {
-      action: active ? "stopped" : "stop_noop",
-      status: active ? "cancelled" : undefined,
-      reason: active ? "stop_command" : "no_active_run",
-      ...baseOutcome(event),
-    };
-    begin();
-    void safeReply(event.messageId, active ? CHANNEL_REPLIES.stopped : CHANNEL_REPLIES.noActiveRun)
-      .then((sent) => {
-        outcome.replyMessageId = sent.messageId;
-        outcome.replyDelivered = sent.ok;
-        emit(outcome);
-      })
-      .finally(end);
-    return outcome;
-  }
-
   /**
    * Handle one raw Feishu event. Returns the immediate routing decision; the run
    * itself completes asynchronously and is reported through `onOutcome`.
@@ -549,17 +445,20 @@ export function createFeishuChannel({
     if (!event.dedupeKey) return ignored(event, "missing_dedupe_key");
     if (!dedupe.reserve(event.dedupeKey)) return ignored(event, "duplicate_event");
 
-    if (isStopCommand(event.text)) return handleStop(event);
+    if (isStopCommand(event.text)) {
+      return turns.stop(event.chatId, baseOutcome(event), (active) =>
+        safeReply(event.messageId, active ? CHANNEL_REPLIES.stopped : CHANNEL_REPLIES.noActiveRun), emit);
+    }
 
-    const epoch = epochs.get(event.chatId) ?? 0;
+    const onDrop = () => ignored(event, "stopped_before_start");
     const research = parseResearchCommand(event.text);
     if (research.isCommand) {
       // An explicit command is the only way to start research; a missing topic
       // replies with usage instead of calling the research executor.
       if (research.topic.length === 0) {
-        enqueue(event.chatId, () => replyResearchUsage(event, epoch));
+        turns.enqueue(event.chatId, () => replyResearchUsage(event), { onDrop, passive: true });
       } else {
-        enqueue(event.chatId, () => runMessage(event, epoch, research));
+        turns.enqueue(event.chatId, (signal, release) => runMessage(event, signal, release, research), { onDrop });
       }
       const outcome = {
         action: "accepted",
@@ -573,7 +472,7 @@ export function createFeishuChannel({
       return outcome;
     }
 
-    enqueue(event.chatId, () => runMessage(event, epoch));
+    turns.enqueue(event.chatId, (signal, release) => runMessage(event, signal, release), { onDrop });
     const outcome = { action: "accepted", reason: route.reason, ...baseOutcome(event) };
     emit(outcome);
     return outcome;
@@ -581,32 +480,22 @@ export function createFeishuChannel({
 
   async function stopAll({ timeoutMs = 5_000 } = {}) {
     closing = true;
-    for (const [chatId, active] of activeRuns) {
-      active.stopped = true;
-      active.controller.abort();
-      epochs.set(chatId, (epochs.get(chatId) ?? 0) + 1);
-    }
-    for (const queue of queues.values()) dropQueued(queue);
-    if (pending === 0) return true;
-    return await Promise.race([
-      whenIdle().then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-    ]);
+    return turns.stopAll(timeoutMs);
   }
 
   return {
     handleEvent,
-    whenIdle,
+    whenIdle: turns.whenIdle,
     stopAll,
     async dispose(options) {
       await stopAll(options);
       disposed = true;
     },
     get activeRunCount() {
-      return activeRuns.size;
+      return turns.activeRunCount;
     },
     get pendingCount() {
-      return pending;
+      return turns.pendingCount;
     },
     get dedupeSize() {
       return dedupe.size;

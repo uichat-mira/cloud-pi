@@ -10,22 +10,20 @@
  *  - callbacks arrive on a long-lived connection and must be acknowledged by the
  *    transport, never by awaiting a model run here (`handleEvent` is synchronous);
  *  - the platform gives no cancellation primitive, so `/stop` is a text command
- *    handled locally with an epoch per conversation;
- *  - replies are bounded by 20480 UTF-8 **bytes**, so长报告 is split by
+ *    handled locally by the conversation queue;
+ *  - replies are bounded by 20480 UTF-8 **bytes**, so long reports are split by
  *    `splitForSend()` before sending.
  */
 import { hashId, WECOM_DEFAULT_ACK_TEXT, WECOM_MAX_CONTENT_BYTES, WECOM_PLATFORM_ERROR } from "./config.mjs";
+import { chatReply, createTurnQueue } from "../turn-queue.mjs";
 import { createWecomDedupeStore } from "./dedupe.mjs";
 import { normalizeWecomMessageEvent } from "./events.mjs";
-import { decideWecomRoute, WECOM_IGNORE_REASON } from "./policy.mjs";
+import { decideWecomRoute } from "./policy.mjs";
 import { byteLength, splitForSend, WECOM_CHAT_SEGMENT_LIMITS } from "./text.mjs";
 import { sanitizeModelReply } from "../../redaction.mjs";
 
 export const WECOM_STOP_COMMAND = "/stop";
 export const WECOM_RESEARCH_COMMAND = "/research";
-
-/** Rejections a configured `deniedReply` may answer (authorization, not routing). */
-const DENIAL_REASONS = new Set([WECOM_IGNORE_REASON.USER_NOT_ALLOWED, WECOM_IGNORE_REASON.CHAT_NOT_ALLOWED]);
 
 /**
  * Every user-visible string of this channel, in one place.
@@ -42,7 +40,6 @@ export const WECOM_REPLIES = Object.freeze({
   empty: "这次没生成出内容，再问一次？",
   failure: "刚才没跑通，再试一次？",
   researchUnavailable: "研究入口还没开。先在控制台建个定时任务，结果我会发给你。",
-  emptyText: "请把问题写在 @ 我 的同一句话里，例如「@Mira 帮我查一下今天的进度」。",
 });
 
 export function isWecomStopCommand(text) {
@@ -52,7 +49,9 @@ export function isWecomStopCommand(text) {
 }
 
 export function isWecomResearchCommand(text) {
-  return typeof text === "string" && text.trim().toLowerCase().startsWith(WECOM_RESEARCH_COMMAND);
+  if (typeof text !== "string") return false;
+  const value = text.trim().toLowerCase();
+  return value.startsWith(WECOM_RESEARCH_COMMAND) && /^($|\s)/.test(value.slice(WECOM_RESEARCH_COMMAND.length));
 }
 
 function safeErrorCode(record) {
@@ -74,10 +73,7 @@ function safeErrorCode(record) {
  * @param {{enabled?: boolean, text?: string}} [options.ack] acknowledgement of the
  *   first phase (`{enabled: true, text: "已收到，正在处理…"}` by default). Only
  *   effective together with `push`
- * @param {{botName?: string, allowedUserIds?: readonly string[], allowedChatIds?: readonly string[]}} [options.policy]
- * @param {string} [options.deniedReply] fixed sentence for a rejected sender
- *   (`user_not_allowed` / `chat_not_allowed`); empty means silence, which is the
- *   default so the allowlist cannot be probed
+ * @param {{botName?: string, botId?: string}} [options.policy]
  * @param {{maxBytes?: number, maxSegments?: number}} [options.segment]
  * @param {object} [options.dedupe]
  * @param {Function} [options.log]
@@ -91,7 +87,6 @@ export function createWecomChannel({
   sessions,
   ack = {},
   policy = {},
-  deniedReply,
   segment = {},
   dedupe = createWecomDedupeStore(),
   log = () => {},
@@ -124,46 +119,28 @@ export function createWecomChannel({
     group: segment.groupMaxSegments ?? WECOM_CHAT_SEGMENT_LIMITS.group,
   };
 
-  /** @type {Map<string, {items: Function[], running: boolean}>} */
-  const queues = new Map();
-  /** @type {Map<string, {controller: AbortController, stopped: boolean}>} */
-  const activeRuns = new Map();
-  /** @type {Map<string, number>} bumped by /stop so queued pre-stop work is dropped */
-  const epochs = new Map();
+  const turns = createTurnQueue((error) => {
+    log({ level: "error", event: "wecom_task_failed", code: String(error?.code ?? error?.name ?? "error") });
+  });
   /** Pending delayed acks: `ackKeyOf(event) -> {timer, startedAt}`. */
   const pendingAckTimers = new Map();
-  const idleWaiters = new Set();
-  let pending = 0;
-  /** Acks in flight: part of `pending` (so shutdown waits) but not a queued run. */
   let pendingAcks = 0;
   let disposed = false;
   let closing = false;
 
-  function begin() {
-    pending += 1;
-  }
-
-  function end() {
-    pending = Math.max(0, pending - 1);
-    if (pending === 0) {
-      for (const resolve of idleWaiters) resolve();
-      idleWaiters.clear();
-    }
+  // An employee id and a group id can have the same value.
+  function conversationKey(event) {
+    return `${event.chatType}:${event.chatId}`;
   }
 
   function beginAck() {
     pendingAcks += 1;
-    begin();
+    turns.begin();
   }
 
   function endAck() {
     pendingAcks = Math.max(0, pendingAcks - 1);
-    end();
-  }
-
-  function whenIdle() {
-    if (pending === 0) return Promise.resolve();
-    return new Promise((resolve) => idleWaiters.add(resolve));
+    turns.end();
   }
 
   function emit(outcome) {
@@ -175,6 +152,7 @@ export function createWecomChannel({
       event: "wecom_channel_outcome",
       channel: "wecom",
       ...outcome,
+      requestId: outcome.requestId ? hashId(outcome.requestId) : undefined,
       messageId: outcome.messageId ? hashId(outcome.messageId) : undefined,
       chatId: outcome.chatId ? hashId(outcome.chatId) : undefined,
       senderUserId: outcome.senderUserId ? hashId(outcome.senderUserId) : undefined,
@@ -184,7 +162,7 @@ export function createWecomChannel({
     try {
       onOutcome(outcome);
     } catch (error) {
-      log({ level: "error", event: "wecom_outcome_listener_failed", message: String(error?.message ?? error) });
+      log({ level: "error", event: "wecom_outcome_listener_failed", code: String(error?.code ?? error?.name ?? "error") });
     }
   }
 
@@ -300,20 +278,19 @@ export function createWecomChannel({
       fireAck(event, startedAt);
     }, ackMergeMs);
     if (typeof timer.unref === "function") timer.unref();
-    pendingAckTimers.set(key, { timer, startedAt, chatId: event.chatId });
+    pendingAckTimers.set(key, { timer, conversation: conversationKey(event) });
   }
 
   /**
-   * Drop every ack still waiting in `chatId`'s merge window.
+   * Drop every ack still waiting in this conversation's merge window.
    *
    * Used when the conversation stops the work (`/stop`, shutdown): an ack that
    * arrives after "已停止当前任务。" would be a second, contradictory message.
    */
-  function cancelAcksForChat(chatId, reason) {
-    if (chatId === undefined) return 0;
+  function cancelAcksForChat(event, reason) {
     let cancelled = 0;
     for (const [key, pendingAck] of pendingAckTimers) {
-      if (pendingAck.chatId !== chatId) continue;
+      if (pendingAck.conversation !== conversationKey(event)) continue;
       clearTimeout(pendingAck.timer);
       pendingAckTimers.delete(key);
       cancelled += 1;
@@ -324,7 +301,7 @@ export function createWecomChannel({
         phase: "ack",
         reason,
         mergeMs: ackMergeMs,
-        chatIdHash: hashId(chatId),
+        chatIdHash: hashId(event.chatId),
       });
     }
     return cancelled;
@@ -352,27 +329,6 @@ export function createWecomChannel({
       ...baseOutcome(event),
     });
     return true;
-  }
-
-  /** Answer a message that carries no question (for example a bare `@Mira`). */
-  function sendHint(event, text) {
-    const startedAt = Date.now();
-    beginAck();
-    void safeReply(event.frame, text)
-      .then((sent) => {
-        emit({
-          action: sent.ok ? "replied" : "failed",
-          phase: "hint",
-          reason: "empty_text",
-          requestId: requestIdOf(event),
-          durationMs: Date.now() - startedAt,
-          replyDelivered: sent.ok,
-          replyMessageId: sent.messageId,
-          platformErrcode: sent.errcode,
-          ...baseOutcome(event),
-        });
-      })
-      .finally(endAck);
   }
 
   function pushErrorCode(error) {
@@ -468,43 +424,6 @@ export function createWecomChannel({
     };
   }
 
-  function enqueue(chatId, task) {
-    let queue = queues.get(chatId);
-    if (!queue) {
-      queue = { items: [], running: false };
-      queues.set(chatId, queue);
-    }
-    queue.items.push(task);
-    begin();
-    if (!queue.running) void drain(chatId, queue);
-  }
-
-  function dropQueued(queue) {
-    while (queue.items.length > 0) {
-      queue.items.pop();
-      end();
-    }
-  }
-
-  async function drain(chatId, queue) {
-    queue.running = true;
-    try {
-      while (queue.items.length > 0) {
-        const task = queue.items.shift();
-        try {
-          await task();
-        } catch (error) {
-          log({ level: "error", event: "wecom_task_failed", message: String(error?.message ?? error) });
-        } finally {
-          end();
-        }
-      }
-    } finally {
-      queue.running = false;
-      if (queue.items.length === 0) queues.delete(chatId);
-    }
-  }
-
   async function sendSegments(event, text) {
     const { segments, truncated } = splitForSend(text, {
       ...segment,
@@ -523,23 +442,6 @@ export function createWecomChannel({
     return { delivered, total: segments.length, truncated, replyMessageId, errcode };
   }
 
-  /**
-   * The user-visible answer.
-   *
-   * Copy never carries an internal code (rubric §4/E5): the code goes to the log
-   * through `wecom_turn_failed`, the user gets one sentence and a next step.
-   */
-  function buildReplyText(record) {
-    const status = typeof record?.status === "string" ? record.status : "failed";
-    if (status === "succeeded") {
-      const answer = typeof record?.text === "string" ? record.text.trim() : "";
-      return answer.length > 0 ? answer : WECOM_REPLIES.empty;
-    }
-    if (status === "cancelled") return WECOM_REPLIES.cancelled;
-    if (status === "timeout") return WECOM_REPLIES.timeout;
-    return WECOM_REPLIES.failure;
-  }
-
   /** Token accounting projection: numbers only, no prompt or credential material. */
   function usageOf(record) {
     const usage = record?.usage;
@@ -552,18 +454,13 @@ export function createWecomChannel({
     });
   }
 
-  async function runOne(event, kind, routeText, epoch) {
-    const controller = new AbortController();
-    const state = { controller, stopped: false };
-    activeRuns.set(event.chatId, state);
+  async function runOne(event, kind, routeText, signal) {
     const started = Date.now();
     try {
-      if (signalAborted(controller)) return ignored(event, "stopped_before_start");
-      await taskYield();
-      if ((epochs.get(event.chatId) ?? 0) !== epoch) {
-        // A /stop arrived after this message was queued; it must never run.
-        return ignored(event, "stopped_before_start");
-      }
+      // Give a /stop received in the same callback batch a chance to cancel
+      // before creating a potentially expensive model or research run.
+      await Promise.resolve();
+      if (signal.aborted) return ignored(event, "stopped_before_start");
 
       let record;
       if (kind === "research") {
@@ -578,7 +475,7 @@ export function createWecomChannel({
           chatType: event.chatType,
           messageId: event.messageId,
           senderUserId: event.senderUserId,
-          signal: controller.signal,
+          signal,
         });
       } else {
         record = await runTurn({
@@ -587,11 +484,11 @@ export function createWecomChannel({
           chatType: event.chatType,
           messageId: event.messageId,
           senderUserId: event.senderUserId,
-          signal: controller.signal,
+          signal,
         });
       }
 
-      if (state.stopped) {
+      if (signal.aborted) {
         // /stop already replied; the aborted run must not send a second message.
         return emit({
           action: "cancelled",
@@ -601,7 +498,7 @@ export function createWecomChannel({
         });
       }
 
-      const text = buildReplyText(record);
+      const text = chatReply(record, WECOM_REPLIES);
       const failedStatus = typeof record?.status === "string" && record.status !== "succeeded";
       if (failedStatus) {
         // The user-visible copy never carries the code; the log must, or a failure
@@ -671,7 +568,7 @@ export function createWecomChannel({
         ...baseOutcome(event),
       });
     } catch (error) {
-      if (state.stopped) {
+      if (signal.aborted) {
         return emit({ action: "cancelled", reason: "stop_command", status: "cancelled", ...baseOutcome(event) });
       }
       log({ level: "error", event: "wecom_run_failed", code: String(error?.code ?? error?.name ?? "error") });
@@ -689,37 +586,7 @@ export function createWecomChannel({
         ...(sent.platformCode !== undefined ? { platformCode: sent.platformCode } : {}),
         ...baseOutcome(event),
       });
-    } finally {
-      if (activeRuns.get(event.chatId) === state) activeRuns.delete(event.chatId);
     }
-  }
-
-  function handleStop(event) {
-    const active = activeRuns.get(event.chatId);
-    epochs.set(event.chatId, (epochs.get(event.chatId) ?? 0) + 1);
-    const queued = queues.get(event.chatId);
-    if (queued) dropQueued(queued);
-    // A pending ack for the stopped message must not arrive after the stop reply.
-    cancelAcksForChat(event.chatId, "stopped_before_answer");
-    if (active) {
-      active.stopped = true;
-      active.controller.abort();
-    }
-    const outcome = {
-      action: active ? "stopped" : "stop_noop",
-      status: active ? "cancelled" : undefined,
-      reason: active ? "stop_command" : "no_active_run",
-      ...baseOutcome(event),
-    };
-    begin();
-    void safeReply(event.frame, active ? WECOM_REPLIES.stopped : WECOM_REPLIES.noActiveRun)
-      .then((sent) => {
-        outcome.replyMessageId = sent.messageId;
-        outcome.replyDelivered = sent.ok;
-        emit(outcome);
-      })
-      .finally(end);
-    return outcome;
   }
 
   /**
@@ -739,51 +606,29 @@ export function createWecomChannel({
     if (!event) return ignored(null, "invalid_event");
 
     const route = decideWecomRoute(event, policy);
-    if (!route.allowed) {
-      // A bare mention (`@Mira`) carries no question. Answering it is better than
-      // swallowing the message: the user gets a hint in the same conversation.
-      if (route.reason === "empty_text") sendHint(event, WECOM_REPLIES.emptyText);
-      // A rejected sender gets no model run and no tool call. By default they get
-      // no reply either, so the allowlist cannot be probed; a deployment may set
-      // one fixed sentence instead.
-      const denial = DENIAL_REASONS.has(route.reason);
-      const denyText = typeof deniedReply === "string" ? deniedReply.trim() : "";
-      if (denial && denyText.length > 0) {
-        void safeReply(event.frame, denyText).then((sent) => {
-          log({
-            level: "info",
-            event: "wecom_denied_reply",
-            reason: route.reason,
-            senderUserId: event.senderUserId ? hashId(event.senderUserId) : undefined,
-            chatId: event.chatId ? hashId(event.chatId) : undefined,
-            delivered: sent.ok === true,
-          });
-        });
-      }
-      return ignored(event, route.reason, {
-        routing: route.kind,
-        replied: route.reason === "empty_text" || (denial && denyText.length > 0),
-      });
-    }
+    if (!route.allowed) return ignored(event, route.reason, { routing: route.kind, replied: false });
 
     if (!event.dedupeKey) return ignored(event, "missing_dedupe_key");
     if (!dedupe.reserve(event.dedupeKey)) return ignored(event, "duplicate_event");
 
-    if (isWecomStopCommand(route.text)) return handleStop(event);
+    if (isWecomStopCommand(route.text)) {
+      cancelAcksForChat(event, "stopped_before_answer");
+      return turns.stop(conversationKey(event), baseOutcome(event), (active) =>
+        safeReply(event.frame, active ? WECOM_REPLIES.stopped : WECOM_REPLIES.noActiveRun), emit);
+    }
 
     const kind = isWecomResearchCommand(route.text) ? "research" : "chat";
     const routeText =
       kind === "research" ? route.text.slice(WECOM_RESEARCH_COMMAND.length).trim() : route.text;
     if (kind === "research" && routeText.length === 0) return ignored(event, "empty_research_topic");
 
-    const epoch = epochs.get(event.chatId) ?? 0;
     emit({ action: "accepted", kind, ...baseOutcome(event) });
     // Phase 1 happens here, on the receive path, before the model is called: the
     // callback's reply handle is short-lived and the run may take minutes. A
     // `/research` command is a long task by construction, so it acks at once; a
     // chat message only acks if it outlives the merge window.
     sendAck(event, { immediate: kind === "research" });
-    enqueue(event.chatId, () => runOne(event, kind, routeText, epoch));
+    turns.enqueue(conversationKey(event), (signal) => runOne(event, kind, routeText, signal));
     return {
       action: "accepted",
       kind,
@@ -798,45 +643,28 @@ export function createWecomChannel({
   async function stopAll({ timeoutMs = 5_000 } = {}) {
     if (closing) return false;
     closing = true;
-    for (const [chatId, state] of activeRuns) {
-      state.stopped = true;
-      state.controller.abort();
-      epochs.set(chatId, (epochs.get(chatId) ?? 0) + 1);
-    }
-    for (const queue of queues.values()) dropQueued(queue);
-    if (pending === 0) return true;
-    let timer;
-    const drained = await Promise.race([
-      whenIdle().then(() => true),
-      new Promise((resolve) => {
-        // Not unref'd: shutdown must observe the bounded drain rather than exit
-        // while a run is still unwinding.
-        timer = setTimeout(() => resolve(false), timeoutMs);
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    return drained;
+    // Queued turns will no longer have a chance to suppress their delayed ACK.
+    for (const { timer } of pendingAckTimers.values()) clearTimeout(timer);
+    pendingAckTimers.clear();
+    return turns.stopAll(timeoutMs);
   }
 
   return {
     handleEvent,
-    whenIdle,
+    whenIdle: turns.whenIdle,
     stopAll,
     async dispose(options) {
-      await stopAll(options);
+      const drained = await stopAll(options);
       disposed = true;
-      // A delayed ack that never fires would otherwise keep a timer alive after
-      // shutdown; cancel them all (the run that would have cancelled them is gone).
-      for (const { timer } of pendingAckTimers.values()) clearTimeout(timer);
-      pendingAckTimers.clear();
+      return drained;
     },
     get activeRunCount() {
-      return activeRuns.size;
+      return turns.activeRunCount;
     },
     get pendingCount() {
       // Queued or running turns; in-flight acks are reported separately so an ack
       // never looks like a stuck run.
-      return pending - pendingAcks;
+      return turns.pendingCount - pendingAcks;
     },
     get pendingAckCount() {
       return pendingAcks;
@@ -845,12 +673,4 @@ export function createWecomChannel({
       return dedupe.size;
     },
   };
-}
-
-function signalAborted(controller) {
-  return controller.signal.aborted;
-}
-
-async function taskYield() {
-  await Promise.resolve();
 }

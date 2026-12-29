@@ -1,292 +1,157 @@
-/**
- * V1 authorization boundary (t29).
- *
- * The rule under test: with an external tool service enabled, a WeCom deployment
- * may not run with an implicit "anyone who can message the bot" policy, because
- * every tool call in V1 executes under the maintainer-delegated service identity.
- */
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import {
-  assertWecomSessionAuthorization,
-  describeSessionAuthorization,
-  enabledExternalToolSources,
-} from "../src/channels/wecom/authorization.mjs";
-import { createWecomChannel } from "../src/channels/wecom/channel.mjs";
-import { createWecomDedupeStore } from "../src/channels/wecom/dedupe.mjs";
-import { WECOM_CONFIG_KEYS, WecomConfigError } from "../src/channels/wecom/config.mjs";
+import { execFile } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createWecomService } from "../src/channels/wecom/service.mjs";
-import { exitCodeFor } from "../src/entry/main.mjs";
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
-const BASE_ENV = Object.freeze({
-  WECOM_BOT_ID: "bot-t29",
-  WECOM_BOT_SECRET: "secret-t29",
+const BASE_ENV = {
+  WECOM_BOT_ID: "bot-test",
+  WECOM_BOT_SECRET: "offline-bot",
   WECOM_BOT_NAME: "Mira",
-});
-
-const TOOL_ENV = Object.freeze({
-  ...BASE_ENV,
+  CLOUD_PI_MODEL_BASE_URL: "https://example.invalid/v1",
+  CLOUD_PI_MODEL_API_KEY: "offline-model",
+  CLOUD_PI_MODEL_ID: "test",
+};
+const PRIVATE_ENV = {
   GUANLAN_MCP_URL: "https://example.invalid/mcp",
-});
+  GUANLAN_MCP_TOKEN_FILE: "/absent/private-ticket",
+};
+const LEGACY_ENV = {
+  WECOM_ALLOWED_USER_IDS: "legacy-user",
+  WECOM_ALLOWED_CHAT_IDS: "legacy-group",
+  WECOM_DENIED_REPLY: "legacy-denial",
+};
 
-/** Minimal validated WeCom config, as `loadWecomConfig()` would return it. */
-function config(overrides = {}) {
-  return Object.freeze({
-    botId: "bot-t29",
-    botSecret: "secret-t29",
-    botName: "Mira",
-    allowedUserIds: Object.freeze([]),
-    allowedChatIds: Object.freeze([]),
-    deniedReply: undefined,
-    wsUrl: undefined,
-    heartbeatIntervalMs: 30_000,
-    connectTimeoutMs: 20_000,
-    replyMaxBytes: 20_000,
-    replyTimeoutMs: 15_000,
-    ackEnabled: false,
-    ackText: "已收到，正在处理…",
-    ...overrides,
-  });
-}
-
-function singleFrame(overrides = {}) {
+function frame(id, text, body = {}) {
   return {
     cmd: "aibot_msg_callback",
-    headers: { req_id: `req-${overrides.reqId ?? "1"}` },
+    headers: { req_id: "req-" + id },
     body: {
-      msgid: "msg-1",
-      msgtype: "text",
-      chattype: "single",
-      from: { userid: "user-a" },
-      text: { content: "hello" },
-      ...overrides.body,
+      msgid: id, msgtype: "text", chattype: "single",
+      from: { userid: "external-person" }, text: { content: text }, ...body,
     },
   };
 }
 
-function groupFrame(overrides = {}) {
-  return singleFrame({
-    ...overrides,
-    body: { msgid: "msg-g", chattype: "group", chatid: "chat-g", text: { content: "@Mira 查一下" }, ...overrides.body },
-  });
-}
-
-function denyProbe() {
-  const calls = { runs: [], replies: [], outcomes: [] };
-  const channel = createWecomChannel({
-    runTurn: async (input) => {
-      calls.runs.push(input);
-      return { status: "succeeded", text: "不该被调用" };
-    },
-    reply: async (_frame, text) => {
-      calls.replies.push(text);
-      return { messageId: "reply-1", errcode: 0 };
-    },
-    policy: { botName: "Mira", allowedUserIds: ["user-allowed"], allowedChatIds: ["chat-allowed"] },
-    deniedReply: calls.deniedReply,
-    dedupe: createWecomDedupeStore(),
-    onOutcome: (outcome) => calls.outcomes.push(outcome),
-  });
-  return { channel, calls };
-}
-
-test("external tools enabled + no allowlist → startup fails as a config error (exit 2)", async () => {
-  assert.deepEqual(enabledExternalToolSources(TOOL_ENV), ["GUANLAN_MCP_URL"]);
-
-  let error;
-  try {
-    assertWecomSessionAuthorization({ env: TOOL_ENV, config: config() });
-  } catch (caught) {
-    error = caught;
-  }
-  assert.ok(error instanceof WecomConfigError, "a config error must be thrown");
-  assert.equal(error.code, "wecom_config_error");
-  assert.match(error.message, new RegExp(WECOM_CONFIG_KEYS.ALLOWED_USER_IDS));
-  assert.match(error.message, new RegExp(WECOM_CONFIG_KEYS.ALLOWED_CHAT_IDS));
-  assert.match(error.message, /maintainer-delegated/u);
-  assert.match(error.message, /not Cloud Auth authorization/u);
-  // `wecom_config_error` is a configuration code: the entry exits 2, not 1.
-  assert.equal(exitCodeFor(error), 2);
-});
-
-test("the gate applies to real service construction, not just to the helper", async () => {
-  await assert.rejects(
-    async () => createWecomService({ env: TOOL_ENV, wecomConfig: config(), log: () => {} }),
-    (error) => {
-      assert.equal(error.code, "wecom_config_error");
-      assert.equal(exitCodeFor(error), 2);
-      return true;
-    },
-  );
-});
-
-test("an explicit allowlist satisfies the gate; a chat-only deployment keeps the old default", async () => {
-  const enforced = assertWecomSessionAuthorization({
-    env: TOOL_ENV,
-    config: config({ allowedChatIds: Object.freeze(["chat-allowed"]) }),
-  });
-  assert.equal(enforced.enforced, true);
-  assert.equal(enforced.allowedChatCount, 1);
-  assert.equal(enforced.allowedUserCount, 0);
-  assert.deepEqual(enforced.sources, ["GUANLAN_MCP_URL"]);
-
-  // No external tools: no allowlist is still legal (the run can only talk).
-  const chatOnly = assertWecomSessionAuthorization({ env: BASE_ENV, config: config() });
-  assert.equal(chatOnly.enforced, false);
-  assert.deepEqual(chatOnly.sources, []);
-
-  // Each documented credential form counts as "tools enabled".
-  for (const key of ["GUANLAN_MCP_TOKEN", "GUANLAN_MCP_TOKEN_FILE"]) {
-    assert.deepEqual(enabledExternalToolSources({ ...BASE_ENV, [key]: "x" }), [key]);
-    assert.throws(() => assertWecomSessionAuthorization({ env: { ...BASE_ENV, [key]: "x" }, config: config() }), WecomConfigError);
-  }
-});
-
-test("a non-listed sender is refused before any model or tool work", async () => {
-  const { channel, calls } = denyProbe();
-
-  const outcome = channel.handleEvent(singleFrame()); // sender user-a is not in the list
-  await channel.whenIdle();
-
-  assert.equal(outcome.action, "ignored");
-  assert.equal(outcome.reason, "user_not_allowed");
-  assert.equal(calls.runs.length, 0, "no model run");
-  assert.equal(calls.replies.length, 0, "silent by default: the allowlist cannot be probed");
-  assert.equal(calls.outcomes.filter((entry) => entry.action === "accepted").length, 0);
-});
-
-test("a group that is not on the chat allowlist is refused entirely", async () => {
-  const { channel, calls } = denyProbe();
-
-  const outcome = channel.handleEvent(groupFrame());
-  await channel.whenIdle();
-
-  assert.equal(outcome.action, "ignored");
-  assert.equal(outcome.reason, "chat_not_allowed");
-  assert.equal(calls.runs.length, 0);
-  assert.equal(calls.replies.length, 0);
-});
-
-test("a listed sender is still served, and an optional denied reply is a fixed sentence", async () => {
-  const allowed = denyProbe();
-  const allowedOutcome = allowed.channel.handleEvent(singleFrame({ body: { from: { userid: "user-allowed" }, msgid: "msg-2" } }));
-  await allowed.channel.whenIdle();
-  assert.equal(allowedOutcome.action, "accepted");
-  assert.equal(allowed.calls.runs.length, 1);
-
-  const deniedReply = "该会话未授权使用本机器人。";
-  const replies = [];
-  const channel = createWecomChannel({
-    runTurn: async () => {
-      throw new Error("must not run");
-    },
-    reply: async (_frame, text) => {
-      replies.push(text);
-      return { messageId: "reply-2", errcode: 0 };
-    },
-    policy: { botName: "Mira", allowedUserIds: ["user-allowed"], allowedChatIds: [] },
-    deniedReply,
-    dedupe: createWecomDedupeStore(),
-    onOutcome: () => {},
-  });
-  const outcome = channel.handleEvent(singleFrame({ body: { msgid: "msg-3" } }));
-  // The denied reply is fire-and-forget, like the stop acknowledgement.
-  await new Promise((resolve) => setImmediate(resolve));
-
-  assert.equal(outcome.reason, "user_not_allowed");
-  assert.deepEqual(replies, [deniedReply]);
-});
-
-test("the allowlist projection exposes counts only, never identifiers", () => {
-  const projection = describeSessionAuthorization({ allowedUserIds: ["zhangsan"], allowedChatIds: ["chat-1"] });
-  assert.deepEqual(projection, { allowedUserCount: 1, allowedChatCount: 1, explicitlyAuthorized: true });
-  assert.equal(JSON.stringify(projection).includes("zhangsan"), false);
-});
-
-/**
- * The real acceptance is the process exit code, not the helper: run the entry
- * with external tools enabled and look at what an operator would see.
- */
-function entryEnv(extra = {}) {
-  const inherited = {
-    PATH: process.env.PATH,
-    SystemRoot: process.env.SystemRoot,
-    TEMP: process.env.TEMP,
-    TMP: process.env.TMP,
-    USERPROFILE: process.env.USERPROFILE,
+async function startBot(t, extraEnv) {
+  const client = new EventEmitter();
+  const h = { runs: [], research: [], acks: [], replies: [], logs: [], client };
+  client.connect = () => client.emit("authenticated");
+  client.replyStream = async (request) => {
+    h.acks.push(request.body.msgid);
+    return { errcode: 0 };
   };
-  return { ...inherited, ...extra };
+  client.sendMessage = async (chatId, body) => {
+    h.replies.push([chatId, body.chat_type, body.markdown.content]);
+    return { errcode: 0 };
+  };
+  h.service = createWecomService({
+    stateDir: useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-public-"))),
+    env: { ...BASE_ENV, WECOM_ACK_MERGE_MS: "0", ...extraEnv },
+    createClient: () => client,
+    createRuntime(options) {
+      h.options = options;
+      return {
+        async run(text) {
+          h.runs.push(text);
+          return { status: "succeeded", text: "ok" };
+        },
+      };
+    },
+    runResearch: async (input) => h.research.push(input),
+    log: (row) => h.logs.push(row),
+  });
+  addCleanupStop(t, () => h.service.stop());
+  await h.service.start();
+  return h;
 }
 
-async function runEntry(t, env) {
-  const { execFile } = await import("node:child_process");
-  const { promisify } = await import("node:util");
-  const { fileURLToPath } = await import("node:url");
-  const { join } = await import("node:path");
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const script = join(root, "src", "entry", "main.mjs");
+for (const [mode, extra] of Object.entries({
+  plain: {},
+  delegated: PRIVATE_ENV,
+  legacy: { ...PRIVATE_ENV, ...LEGACY_ENV },
+  inline: { GUANLAN_MCP_TOKEN: "offline-private" },
+})) {
+  test("AGT-039 public chat stays tool-free and independent of session lists — " + mode, async (t) => {
+    const h = await startBot(t, extra);
+    h.client.emit("message", frame("m1", "hello"));
+    await h.service.channel.whenIdle();
+    h.client.emit("message", frame("m2", "@Mira hello group", { chattype: "group", chatid: "external-group" }));
+    await h.service.channel.whenIdle();
+
+    assert.deepEqual(h.runs, ["hello", "hello group"]);
+    assert.deepEqual(h.acks, ["m1", "m2"]);
+    assert.deepEqual(h.replies, [["external-person", 1, "ok"], ["external-group", 2, "ok"]]);
+    assert.deepEqual(h.options.allowedTools, []);
+    assert.deepEqual(h.options.exposedTools, []);
+    assert.deepEqual(h.options.customTools, []);
+    assert.equal(h.options.extensionFactories.length, 1);
+    assert.equal(h.options.env, undefined);
+    assert.doesNotMatch(JSON.stringify(h.options.config), /private-ticket|offline-private|GUANLAN|offline-bot/);
+    assert.doesNotMatch(JSON.stringify(h.logs), /private-ticket|offline-private|offline-bot|external-person|external-group|hello group/);
+  });
+}
+
+test("AGT-039 malformed, self, non-user, empty and unaddressed callbacks cannot create work or push targets", async (t) => {
+  const h = await startBot(t, { ...PRIVATE_ENV, ...LEGACY_ENV });
+  const group = { chattype: "group", chatid: "legacy-group" };
+  const command = "/research ignored";
+  for (const callback of [
+    frame("m1", command, group),
+    frame("m2", "before @Mira " + command, group),
+    frame("m3", "@Mira2 " + command, group),
+    frame("m4", "@Mira ", group),
+    frame("m5", command, { from: { userid: BASE_ENV.WECOM_BOT_ID } }),
+    frame("m6", "@Mira " + command, { ...group, from: {} }),
+    frame("m7", command, { compat_info: { source: "application" } }),
+    frame("m8", command, { msgtype: "image" }),
+    frame("m9", "  "),
+    frame("", command),
+    { ...frame("m10", command), headers: {} },
+  ]) h.client.emit("message", callback);
+  await h.service.channel.whenIdle();
+  assert.deepEqual(h.runs, []);
+  assert.deepEqual(h.research, []);
+  assert.deepEqual(h.acks, []);
+  assert.deepEqual(h.replies, []);
+  assert.equal(h.service.sessions.size, 0);
+});
+
+async function checkEntry(t, extra) {
+  const home = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-check-")));
+  const script = fileURLToPath(new URL("../src/entry/main.mjs", import.meta.url));
   return promisify(execFile)(process.execPath, [script, "--channels", "wecom", "--check"], {
-    cwd: root,
-    env,
+    cwd: home,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, ...BASE_ENV, ...extra },
     timeout: 60_000,
-  }).then(
-    (result) => ({ code: 0, ...result }),
-    (error) => ({ code: error.code, stdout: error.stdout, stderr: error.stderr }),
-  );
+  });
 }
 
-test("entry --check: tools enabled without an allowlist exits 2 and explains why", async (t) => {
-  const result = await runEntry(
-    t,
-    entryEnv({
-      ...BASE_ENV,
-      GUANLAN_MCP_URL: "https://example.invalid/mcp",
-    }),
-  );
-  assert.equal(result.code, 2);
-  const lines = result.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
-  const failure = lines.find((line) => line.event === "cloud_agent_config_invalid");
-  assert.ok(failure, "a config error line is required");
-  assert.equal(failure.code, "wecom_config_error");
-  assert.match(failure.message, /maintainer-delegated/u);
-  assert.deepEqual(failure.fields, [WECOM_CONFIG_KEYS.ALLOWED_USER_IDS, WECOM_CONFIG_KEYS.ALLOWED_CHAT_IDS]);
-});
+for (const [mode, extra] of Object.entries({ delegated: PRIVATE_ENV, legacy: { ...PRIVATE_ENV, ...LEGACY_ENV } })) {
+  test("entry --check: session lists are not an authorization source — " + mode, async (t) => {
+    const { stdout } = await checkEntry(t, extra);
+    const lines = stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+    assert.ok(lines.some((line) => line.event === "cloud_agent_config_ok"));
+    assert.doesNotMatch(stdout, /wecom_session_authorization|private-ticket|legacy-user|legacy-group|offline-bot|offline-model/);
+    const experience = lines.find((line) => line.event === "wecom_experience_config");
+    assert.deepEqual(experience.promptVersions, { single: "wecom-single-v2", group: "wecom-group-v2" });
+    assert.equal(experience.ackMergeMs, 1500);
+    assert.equal(experience.singleMaxSegments, 3);
+    assert.equal(experience.groupMaxSegments, 1);
+    assert.ok(!JSON.stringify(experience).includes("你是 Mira"));
+  });
+}
 
-test("entry --check: an explicit chat allowlist passes and reports what is enforced", async (t) => {
-  const result = await runEntry(
-    t,
-    entryEnv({
-      ...BASE_ENV,
-      GUANLAN_MCP_URL: "https://example.invalid/mcp",
-      WECOM_ALLOWED_CHAT_IDS: "chat-1,chat-2",
-    }),
-  );
-  assert.equal(result.code, 0, result.stderr || result.stdout);
-  const lines = result.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
-  const gate = lines.find((line) => line.event === "wecom_session_authorization");
-  assert.ok(gate);
-  assert.equal(gate.enforced, true);
-  assert.equal(gate.allowedChatCount, 2);
-  assert.deepEqual(gate.sources, ["GUANLAN_MCP_URL"]);
-  assert.ok(lines.some((line) => line.event === "cloud_agent_config_ok"));
-
-  // t31: the experience settings are verifiable offline too — which prompt
-  // versions are in play and how chat replies are bounded. Numbers only.
-  const experience = lines.find((line) => line.event === "wecom_experience_config");
-  assert.ok(experience, "the check output must report the experience settings");
-  assert.deepEqual(experience.promptVersions, { single: "wecom-single-v2", group: "wecom-group-v2" });
-  assert.equal(experience.ackMergeMs, 1500);
-  assert.equal(experience.singleMaxSegments, 3);
-  assert.equal(experience.groupMaxSegments, 1);
-  // No prompt text or credential material in the projection.
-  assert.ok(!JSON.stringify(experience).includes("你是 Mira"));
-});
-
-test("entry --check: a chat-only deployment needs no allowlist", async (t) => {
-  const result = await runEntry(t, entryEnv(BASE_ENV));
-  assert.equal(result.code, 0, result.stderr || result.stdout);
-  const lines = result.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
-  const gate = lines.find((line) => line.event === "wecom_session_authorization");
-  assert.equal(gate.enforced, false);
-  assert.deepEqual(gate.sources, []);
+test("entry --check still rejects invalid channel settings before connecting", async (t) => {
+  await assert.rejects(checkEntry(t, { ...PRIVATE_ENV, WECOM_REPLY_MAX_BYTES: "oversized" }), (error) => {
+    assert.equal(error.code, 2);
+    assert.match(error.stdout + error.stderr, /wecom_config_error/);
+    return true;
+  });
 });

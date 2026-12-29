@@ -1,7 +1,7 @@
 /**
  * WeCom callback → channel event normalization.
  *
- * The智能机器人 long-connection protocol delivers one JSON frame per callback:
+ * The 智能机器人 long-connection protocol delivers one JSON frame per callback:
  *
  *   {
  *     cmd: "aibot_msg_callback",
@@ -19,7 +19,7 @@
  *    platform may re-deliver the same callback;
  *  - `chatid` is only present for group chats, so a single chat uses the sender
  *    `userid` as its conversation key;
- *  - `compat_info.source` marks a message produced by another application, not
+ *  - `compat_info` marks a message produced by another application, not
  *    by a person.
  *
  * Identity is never derived from message text: the sender and the conversation
@@ -50,7 +50,7 @@ function readFrame(payload) {
  *   chatType: "single"|"group",
  *   messageType: string,
  *   senderType: "user"|"application",
- *   senderUserId: string|undefined,
+ *   senderUserId: string,
  *   text: string|null,
  *   mentions: ReadonlyArray<never>,
  *   dedupeKey: string|null,
@@ -59,22 +59,19 @@ function readFrame(payload) {
  */
 export function normalizeWecomMessageEvent(payload) {
   const frame = readFrame(payload);
-  if (!frame) return null;
-
-  const cmd = typeof frame.cmd === "string" ? frame.cmd : undefined;
-  if (cmd !== undefined && cmd !== WECOM_MESSAGE_CALLBACK) return null;
+  if (frame?.cmd !== WECOM_MESSAGE_CALLBACK) return null;
+  const replyHandle = frame.headers?.req_id ?? frame.headers?.reqId;
+  if (typeof replyHandle !== "string" || !replyHandle.trim()) return null;
 
   const body = frame.body;
   if (!body || typeof body !== "object") return null;
 
-  const messageId = typeof body.msgid === "string" && body.msgid.length > 0 ? body.msgid : null;
+  const messageId = typeof body.msgid === "string" && body.msgid.trim() ? body.msgid : null;
   const chatTypeRaw = typeof body.chattype === "string" ? body.chattype.toLowerCase() : "";
-  const senderUserId =
-    body.from && typeof body.from === "object" && typeof body.from.userid === "string" && body.from.userid.length > 0
-      ? body.from.userid
-      : undefined;
+  const senderUserId = body.from?.userid;
+  if (typeof senderUserId !== "string" || !senderUserId.trim()) return null;
 
-  const groupChatId = typeof body.chatid === "string" && body.chatid.length > 0 ? body.chatid : undefined;
+  const groupChatId = typeof body.chatid === "string" && body.chatid.trim() ? body.chatid : undefined;
   const chatId = chatTypeRaw === "group" ? groupChatId : senderUserId;
   // Without a conversation key the reply has nowhere to go; refuse rather than
   // invent one.
@@ -83,7 +80,7 @@ export function normalizeWecomMessageEvent(payload) {
 
   const messageType = typeof body.msgtype === "string" ? body.msgtype.toLowerCase() : "";
   const text = readText(body);
-  const source = body.compat_info && typeof body.compat_info === "object" ? body.compat_info.source : undefined;
+  const application = senderUserId === body.aibotid || body.compat_info != null;
 
   return Object.freeze({
     eventId: undefined,
@@ -91,7 +88,7 @@ export function normalizeWecomMessageEvent(payload) {
     chatId,
     chatType: chatTypeRaw,
     messageType,
-    senderType: typeof source === "string" && source.length > 0 ? "application" : "user",
+    senderType: application ? "application" : "user",
     senderUserId,
     text,
     mentions: Object.freeze([]),
@@ -127,5 +124,5 @@ export function stripBotMention(text, botName) {
   const rest = trimmedStart.slice(token.length);
   // `@RobotA2` must not match a bot named `RobotA`.
   if (rest.length > 0 && !/[\s\u200b]/.test(rest[0])) return { mentioned: false, text };
-  return { mentioned: true, text: rest.trim() };
+  return { mentioned: true, text: rest.replace(/^[\s\u200b]+/, "").trimEnd() };
 }
