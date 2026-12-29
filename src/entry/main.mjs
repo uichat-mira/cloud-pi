@@ -5,7 +5,7 @@
  *   npm run start                     # every channel whose credentials exist
  *   npm run start:feishu-only         # explicit degradation: Feishu only
  *   npm run start:wecom-only          # explicit degradation: WeCom only
- *   npm run start:api-only            # scheduler + delivery + API, no channels
+ *   npm run start:api-only            # skip preconfigured channels, restore account bindings
  *
  * Logs one JSON object per line. They never contain message text, raw platform
  * ids or credentials. Exit codes: 0 clean stop, 1 runtime/drain failure, 2
@@ -20,7 +20,7 @@ const USAGE = `Cloud Agent unified entry (AGT-037)
   npm run start                     all configured channels (auto)
   npm run start:feishu-only         Feishu channel only
   npm run start:wecom-only          WeCom channel only
-  npm run start:api-only            scheduler + delivery + API, no channels
+  npm run start:api-only            skip preconfigured channels, restore account bindings
 
 Options:
   --channels <list>     auto | none | feishu | wecom | feishu,wecom

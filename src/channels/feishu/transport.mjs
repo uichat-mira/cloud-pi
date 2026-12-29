@@ -220,9 +220,11 @@ export function createFeishuTransport({
     return botOpenId;
   }
 
-  async function start() {
+  async function start({ signal } = {}) {
     if (started) return { botOpenId };
+    signal?.throwIfAborted();
     await probeBotOpenId();
+    signal?.throwIfAborted();
 
     const dispatcher = new Lark.EventDispatcher({ loggerLevel: Lark.LoggerLevel.error }).register({
       "im.message.receive_v1": async (data) => {

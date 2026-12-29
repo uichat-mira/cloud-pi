@@ -48,10 +48,17 @@ QQ / 微信的二维码由官方扫码接口生成，凭证是扫码产物，不
   若当前进程启动通道失败，绑定与凭证仍保留并记录失败日志；重新扫码或重启/预配置可恢复。
 - 扫码结果缺少扫描用户 `open_id` 时视为失败，避免持久化无法路由的凭证。
 
-当前进程只运行一个飞书应用通道。一个账号扫码创建应用后会替换本进程的通道配置；多个
-账号各自创建独立应用（多应用/多 WebSocket）属于后续范围。进程重启后如需自动恢复飞书
-通道，目前仍需通过 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 预配置；扫码创建凭证的启动
-时自动加载不在本卡范围。
+### 飞书重启恢复
+
+每个进程只运行一个飞书应用。扫码成功后，新应用接替当前通道。
+`im/feishu-active.json` 仅保存账号、绑定和应用标识，密钥仍只保存在凭证文件内。
+
+- `auto` 启动时优先使用已配置的飞书应用，没有预配置时才恢复扫码应用。
+  `none` 跳过预配置通道，仍恢复账号扫码绑定。显式指定 `wecom` 时不启动飞书。
+- 启动时核对活动绑定、反向索引和受限权限的凭证。旧数据没有选择记录时，只自动恢复唯一可用的扫码应用。
+  存在多个候选时，请用需要接收消息的账号重新扫码。仅有一次性绑定码的账号仍需已有应用。
+- 解绑当前扫码应用后断开连接，再次启动也不会切回旧应用。恢复失败会记录脱敏告警并保留绑定，
+  可在重新扫码或下次启动时重试。管理 API 和其他通道不依赖飞书连接成功。
 
 ### QQ / 微信扫码状态
 
@@ -137,6 +144,7 @@ CLOUD_AGENT_OCTOP_WAKE_FILE=/var/lib/cloud-pi/state/im/octop-sidecar.wake
   index/<platform>/<sha256(externalId)>.json inbound reverse lookup
   tokens/<sha256(token)>.json              one-time Feishu token (0600 binding path)
   tokens/active/<accountId>/<platform>.json
+  feishu-active.json                       selected QR app or null after unbind (0600)
   credentials/<accountId>/<platform>.json  bot credentials (0600)
   qr/<accountId>/<platform>.json           QQ/WeChat QR session metadata (no secrets)
 ```
@@ -149,4 +157,8 @@ CLOUD_AGENT_OCTOP_WAKE_FILE=/var/lib/cloud-pi/state/im/octop-sidecar.wake
   映射、iLink 扫码状态与 host 白名单、`not_configured` / `unreachable` /
   `upstream_rejected`，以及原生私聊文本完成一轮账号会话与回复。
 - [私聊发送方回归](../../tests/agt-140-native-sender-authz.test.mjs)覆盖 QQ 与微信的身份缺失、不匹配和合法回复。原生私聊只接受绑定的发送方，身份无法确定时直接丢弃。
+- [飞书重启回归](../../tests/agt-129-feishu-restart.test.mjs)和 [QQ、微信重启回归](../../tests/agt-129-native-restart.test.mjs)
+  使用临时状态目录和模拟平台，检查重启后接续原会话、账号隔离和解绑后不重连。
+- 真实验收使用测试账号扫码并私聊，记录会话。服务重启后不重新扫码，确认第二条私聊在原会话中收到回复，
+  解绑后检查再次启动不会恢复该连接。
 - 本节的离线用例没有执行真实飞书、QQ、微信扫码与私聊往返。
