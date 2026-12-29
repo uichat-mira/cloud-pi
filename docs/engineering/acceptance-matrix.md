@@ -1,5 +1,7 @@
 # 验收矩阵（草案 v0）— Cloud Agent V1 真实企业微信闭环
 
+> 这份矩阵保留 2026-11-04 的目标和当时的阻塞项。复测请使用[现行验收命令与退出码](README.md#离线验收)，历史结果不随脚本修订重算。
+
 - 状态：**草案**，随 AGT-031/036/037/038/GLN-013/014 推进修订
 - 基线代码：`origin/dev` @ `8efc250`
 - 基线证据：[docs/evidence/agt-03x-baseline.md](../evidence/agt-03x-baseline.md)（2026-11-04 实测）
