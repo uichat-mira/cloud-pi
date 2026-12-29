@@ -1,11 +1,11 @@
 /**
- * Thin adapter: the AGT-027 Cloud-Pi Agent Runtime 鈫?the research runtime port.
+ * Thin adapter: the AGT-027 Cloud-Pi Agent Runtime → the research runtime port.
  *
  * AGT-028 does not assemble sessions, register providers or read credentials;
  * this module only translates the two interfaces:
  *
  *   AGT-027  createAgentRuntime({ config, customTools, allowedTools, cwd, extensionFactories })
- *            runtime.run(prompt, { signal, timeoutMs, onEvent }) 鈫?run record
+ *            runtime.run(prompt, { signal, timeoutMs, onEvent }) → run record
  *   port     runAgent({ systemPrompt, prompt, customTools, limits, signal, onEvent, images })
  *
  * The research system prompt is injected with Pi's `before_agent_start`
@@ -17,7 +17,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNTIME_PORT_VERSION } from "../port.mjs";
+import { RUNTIME_PORT_VERSION } from "./version.mjs";
 
 const STATUS_MAP = Object.freeze({
   succeeded: "completed",

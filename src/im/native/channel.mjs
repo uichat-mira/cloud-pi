@@ -93,7 +93,6 @@ function extractWeixinText(message) {
  * @param {object} options.bindings createImBindingService() instance
  * @param {object} options.conversation conversation service
  * @param {object} options.ask ask service
- * @param {string} [options.publicOrigin]
  * @param {Record<string,string|undefined>} [options.env]
  * @param {typeof fetch} [options.fetchImpl]
  * @param {Function} [options.qqBotFactory] async (credentials) => QQBot-like
@@ -111,7 +110,6 @@ export function createNativeImChannelManager({
   bindings,
   conversation,
   ask,
-  publicOrigin,
   env = process.env,
   fetchImpl = globalThis.fetch,
   qqBotFactory = null,

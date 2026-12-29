@@ -43,7 +43,6 @@ import {
   CONVERSATION_STATUS,
   ConversationStoreError,
   isValidConversationId,
-  isValidMessageId,
 } from "../conversation/store.mjs";
 import { MemoryStoreError, isValidMemoryId } from "../memory/store.mjs";
 import { MODEL_REGISTRY_ERROR, ModelRegistryError } from "../models/registry.mjs";

@@ -640,7 +640,7 @@ function appendParagraph(document, body, text, style) {
   else body.appendChild(paragraph);
 }
 
-function getOrCreateCommentsPart(document, parts) {
+function getOrCreateCommentsPart(parts) {
   if (parts.commentsXml) {
     const commentsDocument = parseXml(parts.commentsXml, { label: "word/comments.xml" });
     return { document: commentsDocument, root: commentsDocument.documentElement, created: false };
@@ -652,7 +652,7 @@ function getOrCreateCommentsPart(document, parts) {
   return { document: commentsDocument, root: commentsDocument.documentElement, created: true };
 }
 
-function ensureCommentsRegistered(document, parts) {
+function ensureCommentsRegistered(parts) {
   if (!parts.contentTypesXml) {
     parts.contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="${CONTENT_TYPES_NS}"/>`;
   }
@@ -703,7 +703,7 @@ function ensureCommentsRegistered(document, parts) {
   parts.relsXml = serializeXml(rels);
 }
 
-function addCommentToPart(document, commentsDocument, root, { text, author }) {
+function addCommentToPart(commentsDocument, root, { text, author }) {
   let maxId = -1;
   for (const comment of descendants(root, "comment")) {
     const id = Number(attrLocal(comment, "id") ?? attr(comment, "id"));
@@ -829,8 +829,8 @@ export async function editDocxBuffer(sourceBuffer, operations = []) {
       if (typeof operation.text !== "string" || operation.text.length === 0) {
         throw new OfficeError(OFFICE_ERROR.INVALID_ARGUMENT, "add_comment requires non-empty text");
       }
-      if (!commentsState) commentsState = getOrCreateCommentsPart(document, parts);
-      const commentId = addCommentToPart(document, commentsState.document, commentsState.root, {
+      if (!commentsState) commentsState = getOrCreateCommentsPart(parts);
+      const commentId = addCommentToPart(commentsState.document, commentsState.root, {
         text: operation.text,
         author: typeof operation.author === "string" && operation.author.trim() ? operation.author.trim() : "Cloud Pi",
       });
@@ -872,7 +872,7 @@ export async function editDocxBuffer(sourceBuffer, operations = []) {
   try {
     if (commentsDirty && commentsState) {
       parts.commentsXml = serializeXml(commentsState.document);
-      ensureCommentsRegistered(document, parts);
+      ensureCommentsRegistered(parts);
     }
     zip.file("word/document.xml", serializeXml(document));
     if (parts.commentsXml) zip.file("word/comments.xml", parts.commentsXml);

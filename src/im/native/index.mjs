@@ -52,7 +52,6 @@ export function createNativeImTransport({
     startQrConnect: qqStartQrConnect,
     now,
     qrTimeoutMs: qqQrTimeoutMs,
-    logger,
   });
   const weixin = createWeixinQrTransport({ env, fetchImpl, now, timeoutMs: weixinTimeoutMs, logger });
 

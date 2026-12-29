@@ -1057,7 +1057,7 @@ class Scheduler {
         const active = schedule.activeTrigger;
         const trigger =
           schedule.triggers.find((entry) => entry.dedupeKey === active.dedupeKey) ??
-          this._adoptedTrigger(schedule, active, now);
+          this._adoptedTrigger(active, now);
         if (!schedule.triggers.includes(trigger)) this._appendTrigger(schedule, trigger);
 
         let status = TRIGGER_STATUS.INTERRUPTED;
@@ -1137,7 +1137,7 @@ class Scheduler {
     });
   }
 
-  _adoptedTrigger(schedule, active, now) {
+  _adoptedTrigger(active, now) {
     return {
       dedupeKey: active.dedupeKey,
       scheduledFor: active.scheduledFor ?? now.toISOString(),

@@ -601,7 +601,7 @@ async function prepareExecution(request, deps) {
 
 async function runPreparedExecution(context) {
   const { normalized, runtimePort, toolLayer, store, deps, record, provenance, calls, counters } = context;
-  const { runId, limits, createdAt } = normalized;
+  const { runId, limits } = normalized;
   const startedAtMs = Date.now();
 
   deps.logger?.info?.(`research run ${runId} started`);

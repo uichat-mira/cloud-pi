@@ -14,8 +14,9 @@
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { RUNTIME_PORT_VERSION } from "./runtime/version.mjs";
 
-export const RUNTIME_PORT_VERSION = 1;
+export { RUNTIME_PORT_VERSION };
 
 export class RuntimeUnavailableError extends Error {
   constructor(message) {

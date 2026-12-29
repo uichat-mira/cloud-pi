@@ -34,7 +34,6 @@
  * `.work/research-runs` (relative to the process cwd).
  */
 import { createRunStore, RunStoreError } from "./run-store.mjs";
-import { executeResearch, startResearch } from "./execute.mjs";
 
 export {
   executeResearch,
