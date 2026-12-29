@@ -1,3 +1,4 @@
+import { useTempDir } from "./helpers/temp-app.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -76,8 +77,8 @@ test("parseEnvText: reads KEY=VALUE, ignores comments, strips quotes and export"
   assert.equal(parsed.NO_EQUALS, undefined);
 });
 
-test("loadEnvFiles: later files win and missing files are ignored", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-live-env-"));
+test("loadEnvFiles: later files win and missing files are ignored", (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-live-env-")));
   const first = join(dir, "a.env");
   const second = join(dir, "b.env");
   writeFileSync(first, "A=1\nB=1\n", "utf8");
@@ -102,8 +103,8 @@ test("live: missing credentials is a configuration error, not a connection attem
   assert.equal(payload.reason, "missing_bot_credentials");
 });
 
-test("live: one inbound message is answered and the evidence is redacted", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-live-run-"));
+test("live: one inbound message is answered and the evidence is redacted", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-live-run-")));
   const secretsFile = join(dir, "wecom.env");
   const modelEnvFile = join(dir, "model.env");
   writeFileSync(secretsFile, "WECOM_BOT_ID=bot-from-file\nWECOM_BOT_SECRET=secret-from-file\nWECOM_BOT_NAME=MiraBot\n", "utf8");
@@ -180,8 +181,8 @@ test("live: an unknown --expect mode is a usage error", async () => {
   assert.equal(JSON.parse(err.text().trim()).reason, "invalid_expect");
 });
 
-test("live: --wait-inbound accepts the first inbound outcome (t12 mode)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-live-wait-"));
+test("live: --wait-inbound accepts the first inbound outcome (t12 mode)", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-live-wait-")));
   const out = capture();
   const err = capture();
   const code = await main({
@@ -207,8 +208,8 @@ test("live: --wait-inbound accepts the first inbound outcome (t12 mode)", async 
   assert.equal(result.runId, "run-wait-1");
 });
 
-test("live: no inbound message within the window is a reported failure", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-live-timeout-"));
+test("live: no inbound message within the window is a reported failure", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-live-timeout-")));
   const out = capture();
   const err = capture();
   const code = await main({

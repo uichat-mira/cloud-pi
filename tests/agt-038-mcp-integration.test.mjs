@@ -7,6 +7,7 @@
  * the run record verbatim. The server is local so the test needs no network;
  * the deployed endpoint is exercised by scripts/agt-038/live-mcp.mjs.
  */
+import { useTempDir } from "./helpers/temp-app.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
@@ -171,9 +172,9 @@ async function waitForTools(session, count, timeoutMs = 20_000) {
   return tools;
 }
 
-test("real MCP tools/list declares the configured tools and hides the rest", async () => {
+test("real MCP tools/list declares the configured tools and hides the rest", async (t) => {
   const server = await startMcpServer();
-  const tempDir = mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-"));
+  const tempDir = useTempDir(t, mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-")));
   const binding = createGuanlanMcpBinding({
     env: {
       GUANLAN_MCP_URL: server.url,
@@ -192,9 +193,9 @@ test("real MCP tools/list declares the configured tools and hides the rest", asy
   }
 });
 
-test("a tool error from the server reaches the transcript verbatim, not as a fake success", async () => {
+test("a tool error from the server reaches the transcript verbatim, not as a fake success", async (t) => {
   const server = await startMcpServer({ newsFails: true });
-  const tempDir = mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-"));
+  const tempDir = useTempDir(t, mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-")));
   const binding = createGuanlanMcpBinding({
     env: { GUANLAN_MCP_URL: server.url, GUANLAN_MCP_TOKEN: jwt() },
     log: () => {},
@@ -229,9 +230,9 @@ test("a tool error from the server reaches the transcript verbatim, not as a fak
   }
 });
 
-test("compare-and-set: a stale version is rejected verbatim, a re-read version succeeds", async () => {
+test("compare-and-set: a stale version is rejected verbatim, a re-read version succeeds", async (t) => {
   const server = await startMcpServer({ newsFails: false, cas: true });
-  const tempDir = mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-"));
+  const tempDir = useTempDir(t, mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-")));
   const binding = createGuanlanMcpBinding({
     env: { GUANLAN_MCP_URL: server.url, GUANLAN_MCP_TOKEN: jwt(), GUANLAN_MCP_ALLOW_WRITE: "1" },
     log: () => {},
@@ -285,9 +286,9 @@ test("compare-and-set: a stale version is rejected verbatim, a re-read version s
   }
 });
 
-test("every request re-reads the credential, so a rotated token is used mid-run", async () => {
+test("every request re-reads the credential, so a rotated token is used mid-run", async (t) => {
   const server = await startMcpServer({ newsFails: false });
-  const tempDir = mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-"));
+  const tempDir = useTempDir(t, mkdtempSync(join(tmpdir(), "cloud-pi-t9-int-")));
   let current = jwt();
   let fingerprint = 0;
   const tokens = new Map();

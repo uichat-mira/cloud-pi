@@ -1,3 +1,4 @@
+import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -242,8 +243,8 @@ test("transport: describe() exposes configuration state, never the credential", 
   assert.match(summary, /"state":"connecting"/);
 });
 
-test("instance lock: a live owner refuses a second process, a stale owner is taken over", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-lock-"));
+test("instance lock: a live owner refuses a second process, a stale owner is taken over", (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-lock-")));
 
   const primary = createInstanceLock({ dir });
   assert.equal(primary.acquire().acquired, true);
@@ -271,8 +272,8 @@ test("instance lock: a live owner refuses a second process, a stale owner is tak
   recovered.release();
 });
 
-test("service: wires transport → channel → runner, records known sessions, and releases the lock", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-service-"));
+test("service: wires transport → channel → runner, records known sessions, and releases the lock", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-service-")));
   const client = new FakeClient();
   const runs = [];
   const service = createWecomService({
@@ -281,6 +282,7 @@ test("service: wires transport → channel → runner, records known sessions, a
     stateDir: dir,
     createClient: () => client,
   });
+  addCleanupStop(t, () => service.stop());
 
   await service.start();
   assert.equal(service.describe().started, true);
@@ -299,14 +301,15 @@ test("service: wires transport → channel → runner, records known sessions, a
   assert.equal(runs.length, 0);
 });
 
-test("service: a second service on the same state directory is refused", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wecom-service-dup-"));
+test("service: a second service on the same state directory is refused", async (t) => {
+  const dir = useTempDir(t, mkdtempSync(join(tmpdir(), "wecom-service-dup-")));
   const first = createWecomService({
     wecomConfig: CONFIG,
     modelConfig: { fake: true },
     stateDir: dir,
     createClient: () => new FakeClient(),
   });
+  addCleanupStop(t, () => first.stop());
   await first.start();
 
   const second = createWecomService({
@@ -316,6 +319,7 @@ test("service: a second service on the same state directory is refused", async (
     pid: process.pid + 1,
     createClient: () => new FakeClient(),
   });
+  addCleanupStop(t, () => second.stop());
   await assert.rejects(
     () => second.start(),
     (error) => error.code === "already_running",
