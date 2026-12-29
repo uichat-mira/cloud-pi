@@ -172,11 +172,14 @@ function assertMemoryShape(record, { expectAccountId, expectMemoryId } = {}) {
   return record;
 }
 
+const wordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
+
 function terms(text) {
-  const raw = String(text ?? "")
-    .toLowerCase()
-    .match(/[a-z0-9_\u4e00-\u9fff]+/g);
-  return new Set((raw ?? []).filter((term) => term.length >= 2));
+  const tokens = new Set();
+  for (const { segment, isWordLike } of wordSegmenter.segment(String(text ?? "").toLowerCase())) {
+    if (isWordLike && segment.length >= 2) tokens.add(segment);
+  }
+  return tokens;
 }
 
 /**
@@ -187,16 +190,24 @@ function terms(text) {
 export function rankMemories(records, query) {
   const queryTerms = terms(query);
   const queryLower = String(query ?? "").toLowerCase();
+  // A term occurring in most entries is poor evidence by itself. Use
+  // positive inverse document frequency; explicit tags and phrases still win.
+  const matches = records.map((record) => [...terms(record.content)].filter((term) => queryTerms.has(term)));
+  const frequency = new Map();
+  for (const row of matches) {
+    for (const term of row) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+  }
   return records
-    .map((record) => {
-      let score = 0;
+    .map((record, index) => {
+      let score = queryLower && record.content.toLowerCase().includes(queryLower) ? 1 : 0;
       for (const tag of record.tags) {
         const tagLower = tag.toLowerCase();
         if (tagLower && queryLower.includes(tagLower)) score += 2;
         if (queryTerms.has(tagLower)) score += 1;
       }
-      for (const term of terms(record.content)) {
-        if (queryTerms.has(term)) score += 1;
+      for (const term of matches[index]) {
+        const count = frequency.get(term);
+        if (records.length === 1 || count * 2 <= records.length) score += Math.log1p(records.length / count);
       }
       return { record, score };
     })
@@ -347,7 +358,7 @@ export function createMemoryStore({
     assertAccountId(accountId);
     return withAccountLock(accountId, async () => {
       const records = await readAllUnlocked(accountId);
-      const ranked = rankMemories(records, query).slice(0, Math.max(0, limit));
+      const ranked = rankMemories(records, query).filter(({ score }) => score > 0).slice(0, Math.max(0, limit));
       const usedAt = clock().toISOString();
       for (const entry of ranked) {
         entry.record.lastUsedAt = usedAt;

@@ -11,6 +11,7 @@
  */
 import { createKeyedQueue } from "../keyed-queue.mjs";
 import { generateAskRunId, isValidAskRunId } from "../ask/store.mjs";
+import { buildAskSystemPrompt } from "../ask/prompt.mjs";
 import { assembleConversationPrompt, CONTEXT_DEFAULTS } from "../conversation/context.mjs";
 import { createMemoryWriteTool } from "../conversation/memory-tool.mjs";
 import { createScheduleCreateTool } from "../conversation/schedule-tool.mjs";
@@ -979,16 +980,6 @@ export function createConversationService({
     const memories = await memoryStore.recall(accountId, input.content, {
       limit: runContextOptions.memoryLimit,
     });
-    const assembled = assembleConversationPrompt({
-      history,
-      memories: memories.map((entry) => ({ memoryId: entry.memoryId, content: entry.content })),
-      userContent: input.content,
-      options: runContextOptions,
-    });
-    const prompt = attachments.textBlock
-      ? `${assembled.prompt}\n${attachments.textBlock}`
-      : assembled.prompt;
-
     const createdAt = clock().toISOString();
     const researchPolicy = resolveResearchPolicy(research, accountId);
     const researchTools = researchPolicy
@@ -1045,9 +1036,21 @@ export function createConversationService({
         sourceConversationId: conversationId,
         sourceMessageId: userMessage.messageId,
       });
+      const customTools = [...researchTools, ...workspaceTools, ...officeTools, memoryTool, ...scheduleTools];
+      const assembled = assembleConversationPrompt({
+        history,
+        memories,
+        userContent: input.content,
+        attachmentText: attachments.textBlock,
+        systemPrompt: buildAskSystemPrompt({ tools: customTools }),
+        options: runContextOptions,
+      });
+      if (selectedModel && assembled.estimatedInputTokens + input.maxOutputTokens > selectedModel.contextWindow) {
+        throw new ApiError(API_ERROR.UNPROCESSABLE_ENTITY, "当前消息和附件超出模型可用上下文，请缩短输入或切换模型");
+      }
       created = await ask.create(
         {
-          prompt,
+          prompt: assembled.prompt,
           maxOutputTokens: input.maxOutputTokens,
           ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
         },
@@ -1055,7 +1058,7 @@ export function createConversationService({
           accountId,
           assembled: true,
           runId: askRunId,
-          customTools: [...researchTools, ...workspaceTools, ...officeTools, memoryTool, ...scheduleTools],
+          customTools,
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
           meta: {
