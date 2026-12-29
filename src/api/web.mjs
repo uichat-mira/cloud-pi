@@ -132,6 +132,20 @@ const HTML = `<!doctype html>
       els.login.hidden = false;
       return;
     }
+    if (kind === "logout_pending") {
+      els.text.textContent = "正在退出烤派…";
+      return;
+    }
+    if (kind === "logout_failed") {
+      els.text.textContent = "尚未确认退出。请检查网络并重试。";
+      els.confirm.hidden = false;
+      return;
+    }
+    if (kind === "local_logout") {
+      els.text.textContent = "已退出烤派，尚未确认 Mira ID 已撤销本次应用授权。";
+      els.login.hidden = false;
+      return;
+    }
     if (kind === "unavailable") {
       els.text.textContent = "暂时无法连接烤派服务，请稍后重试。";
       els.retry.hidden = false;
@@ -194,16 +208,19 @@ const HTML = `<!doctype html>
   }
 
   function logout() {
+    stopPolling();
+    render("logout_pending");
     fetch("/oauth/logout", {
       method: "POST",
       credentials: "same-origin",
       headers: { "x-csrf-token": csrfToken(), accept: "application/json" }
-    }).then(function () {
+    }).then(async function (response) {
+      if (response.status === 204) render("logged_out");
+      else if (response.status === 200 && (await response.json()).remoteRevoked === false) render("local_logout");
+      else return render("logout_failed");
       window.sessionStorage.removeItem(LOGGED_IN_FLAG);
-      stopPolling();
-      render("logged_out");
     }).catch(function () {
-      render("unavailable");
+      render("logout_failed");
     });
   }
 
@@ -212,7 +229,7 @@ const HTML = `<!doctype html>
     window.setTimeout(function () { window.location.assign("/oauth/start"); }, 60);
   });
   els.retry.addEventListener("click", function () { checkSession(false); });
-  els.logout.addEventListener("click", function () { render("confirm_logout"); });
+  els.logout.addEventListener("click", function () { stopPolling(); render("confirm_logout"); });
   els.confirm.addEventListener("click", logout);
   els.cancel.addEventListener("click", function () {
     checkSession(true);

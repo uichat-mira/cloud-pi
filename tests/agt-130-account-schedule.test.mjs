@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { browserHeaders } from "./helpers/browser-session.mjs";
 import { createManagementApi } from "../src/api/server.mjs";
 import { createAskService } from "../src/api/ask-service.mjs";
 import { createConversationService } from "../src/api/conversation-service.mjs";
@@ -132,7 +133,7 @@ async function setup(t, { port = completedPort(), schedulerOptions = {} } = {}) 
 
   async function request(method, path, { sid, body, origin } = {}) {
     const headers = { accept: "application/json" };
-    if (sid) headers.cookie = `cloud_pi_session=${sid}`;
+    if (sid) Object.assign(headers, browserHeaders(sid));
     if (origin) headers.origin = origin;
     const init = { method, headers, signal: AbortSignal.timeout(10_000) };
     if (body !== undefined) {

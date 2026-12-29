@@ -12,7 +12,7 @@
  * is ever returned; `appSecret` is never logged, served or forwarded.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { MCP_DEFAULTS } from "../mcp/config.mjs";
 import { buildMcpServiceDeclaration } from "../mcp/declaration.mjs";
@@ -113,22 +113,23 @@ function validateIdentity(value) {
   return { appId, appSecret };
 }
 
-async function writeIdentityFile(file, identity) {
+async function publishNewIdentity(file, identity) {
   const directory = dirname(file);
   const temporary = join(directory, `.${APPLICATION_IDENTITY_FILE}.${randomBytes(6).toString("hex")}.tmp`);
-  let handle;
+  const handle = await open(temporary, "wx", 0o600);
   try {
-    handle = await open(temporary, "wx", 0o600);
     await handle.writeFile(`${JSON.stringify(identity)}\n`, "utf8");
-    await handle.close();
-    handle = undefined;
-    await chmod(temporary, 0o600);
-    await rename(temporary, file);
-    await chmod(file, 0o600);
+    await handle.chmod(0o600);
+    // Publish only a complete file. A concurrent first start may already
+    // have installed its identity, which rename() would silently replace.
+    await link(temporary, file);
+    return true;
   } catch (error) {
-    await handle?.close().catch(() => {});
-    await rm(temporary, { force: true }).catch(() => {});
+    if (error?.code === "EEXIST") return false;
     throw error;
+  } finally {
+    await handle.close();
+    await rm(temporary, { force: true });
   }
 }
 
@@ -186,33 +187,32 @@ export async function loadOrCreateApplicationIdentity({
     existing = await readFile(file, "utf8");
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
+    const candidate = {
+      appId: generateApplicationId({ random }),
+      appSecret: generateApplicationSecret({ random }),
+    };
+    if (await publishNewIdentity(file, candidate)) {
+      return Object.freeze({ ...candidate, created: true, permissionTightened: false });
+    }
+    existing = await readFile(file, "utf8");
   }
 
-  if (existing !== undefined) {
-    let parsed;
-    try {
-      parsed = JSON.parse(existing);
-    } catch {
-      throw Object.assign(new Error("application identity file is not valid JSON"), {
-        code: "app_identity_invalid",
-      });
-    }
-    const identity = validateIdentity(parsed);
-    if (!identity) {
-      throw Object.assign(new Error("application identity file is missing a valid appId or appSecret"), {
-        code: "app_identity_invalid",
-      });
-    }
-    const tightened = await enforcePermissions(file, logger);
-    return Object.freeze({ ...identity, created: false, permissionTightened: tightened });
+  let parsed;
+  try {
+    parsed = JSON.parse(existing);
+  } catch {
+    throw Object.assign(new Error("application identity file is not valid JSON"), {
+      code: "app_identity_invalid",
+    });
   }
-
-  const identity = Object.freeze({
-    appId: generateApplicationId({ random }),
-    appSecret: generateApplicationSecret({ random }),
-  });
-  await writeIdentityFile(file, identity);
-  return Object.freeze({ ...identity, created: true, permissionTightened: false });
+  const identity = validateIdentity(parsed);
+  if (!identity) {
+    throw Object.assign(new Error("application identity file is missing a valid appId or appSecret"), {
+      code: "app_identity_invalid",
+    });
+  }
+  const tightened = await enforcePermissions(file, logger);
+  return Object.freeze({ ...identity, created: false, permissionTightened: tightened });
 }
 
 /**

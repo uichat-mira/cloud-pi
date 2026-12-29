@@ -34,11 +34,18 @@
 - `session-<id>.json`：`{subject, appId, issuer, audience, expiresAt, accessToken, sessionId, createdAt}`，有效期不超过 token 剩余有效期。
 - `/oauth/start` 会清理过期 pending 与会话；`/oauth/session` 读取时发现过期也会删除。
 
-两个并发登录请求使用不同随机 state 与 session 文件，互不覆盖；唯一共享点是各自独立的文件操作。
+两个登录请求分别使用独立的随机 state 与会话文件。同一实例进程按会话串行更新或删除本地文件。远端确认期间不占本地锁，确认返回后重新核对会话是否仍存在、是否到期。失败不续期，迟到的结果不能恢复已退出的会话。有效期取兑换结果和历次远端确认期限中的最早值。
 
 ## 4. 登出
 
-`POST /oauth/logout` 删除本地会话文件并立即下发 `Max-Age=0` 的清除 cookie，然后尽力调用 `POST /v1/oauth/application-session/logout`（Bearer 为应用凭据）。Mira ID 不可达时本地登出仍然成功。
+`POST /oauth/logout` 先删除本地会话，再调用 Mira ID 的 `POST /v1/oauth/application-session/logout`。仅撤销本应用会话。
+
+| 结果 | 浏览器处理 |
+| --- | --- |
+| 204 | 会话已退出或已不存在，清除两枚 Cookie |
+| 200 且 `remoteRevoked` 为 false | 清除两枚 Cookie，提示本地已退出，远端撤销未确认 |
+| 503 | 本地退出未确认，保留重试所需的 Cookie |
+| 网络中断或其他异常响应 | 隐藏工作区，提示重试，不声称已退出 |
 
 ## 5. 配置与边界
 
@@ -56,4 +63,4 @@ node --test tests/agt-116-oauth-login.test.mjs
 
 `tests/agt-116-oauth-login.test.mjs` 覆盖：start 参数与 S256、state 不存在/过期/重复使用且零 token 调用、五字段兑换体、issuer/audience/appId/过期负例、cookie 属性、服务端会话 TTL、响应/日志不含 token、登出撤销与清理、gateway 公开转发及 `/v1` 鉴权不退化、OAuth 独立限流，以及 redirect/cookie 负例（外部域、`//evil.com`、`javascript:`、`%2f%2f`、非白名单子路径、调用方提供的 session id）。
 
-未完成的证据：真实 Mira ID 授权页跳转、真实 token 兑换、公网 `pi.6260381.xyz` 部署后的浏览器/无头 HTTP 全链路。
+真实 Mira ID 授权、兑换和登出应单独记录版本与脱敏结果。参见 [#72](https://github.com/uichat-mira/cloud-pi/issues/72) 与关联 PR。

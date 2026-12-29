@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { MCP_DEFAULTS } from "../mcp/config.mjs";
 import { APPLICATION_FIXED, resolveApplicationStateDir } from "./application.mjs";
 
@@ -216,6 +217,9 @@ export function createMiraOAuthService({
 
   const pendingFile = (state) => join(directory, `pending-${state}.json`);
   const sessionFile = (sessionId) => join(directory, `session-${sessionId}.json`);
+  // Serialize only the local read/modify/write. Mira ID latency must not
+  // delay logout, and a concurrent activity update must not recreate a file.
+  const { run: withSessionLock } = createKeyedQueue();
 
   async function pruneExpired(clock) {
     let entries;
@@ -227,15 +231,18 @@ export function createMiraOAuthService({
     for (const name of entries) {
       if (!name.endsWith(".json")) continue;
       const file = join(directory, name);
+      if (name.startsWith("session-")) {
+        // Failure to prune one file must not block login for another account.
+        await withSessionLock(file, () => readSessionFile(file)).catch(() => {
+          logger.warn?.("oauth: session cleanup unavailable");
+        });
+        continue;
+      }
+      if (!name.startsWith("pending-")) continue;
       try {
-        if (name.startsWith("pending-")) {
-          const pending = JSON.parse(await readFile(file, "utf8"));
-          if (!Number.isFinite(pending?.createdAt) || clock - pending.createdAt > OAUTH_PENDING_TTL_MS) {
-            await rm(file, { force: true });
-          }
-        } else if (name.startsWith("session-")) {
-          const session = JSON.parse(await readFile(file, "utf8"));
-          if (sessionExpired(session, clock)) await rm(file, { force: true });
+        const pending = JSON.parse(await readFile(file, "utf8"));
+        if (!Number.isFinite(pending?.createdAt) || clock - pending.createdAt > OAUTH_PENDING_TTL_MS) {
+          await rm(file, { force: true });
         }
       } catch {
         await rm(file, { force: true }).catch(() => {});
@@ -270,50 +277,38 @@ export function createMiraOAuthService({
     return clock - lastSeenAt > OAUTH_SESSION_IDLE_TTL_MS;
   }
 
-  function sessionExpired(session, clock) {
-    if (!session) return true;
-    const expiresAtMs = Date.parse(session.expiresAt);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= clock) return true;
-    return sessionIdleExpired(session, clock);
-  }
-
   /**
    * Read a local browser session. `touch` records activity, which slides the
    * inactivity window without ever extending past the Mira ID token expiry.
    * `allowIdle` lets logout still revoke a token whose local idle window lapsed.
    */
-  async function readSession(sessionId, { touch = false, allowIdle = false } = {}) {
-    if (!OAUTH_SESSION_ID_PATTERN.test(sessionId ?? "")) return null;
+  async function readSessionFile(file, { touch = false, allowIdle = false, expiresBy = Infinity } = {}) {
     let session;
     try {
-      session = JSON.parse(await readFile(sessionFile(sessionId), "utf8"));
-    } catch {
-      return null;
+      session = JSON.parse(await readFile(file, "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      if (!(error instanceof SyntaxError)) throw error;
     }
-    if (!session || typeof session.accessToken !== "string") return null;
     const clock = nowMs();
-    const expiresAtMs = Date.parse(session.expiresAt);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= clock) {
-      await rm(sessionFile(sessionId), { force: true }).catch(() => {});
+    const expiresAtMs = Math.min(Date.parse(session?.expiresAt), expiresBy);
+    if (typeof session?.accessToken !== "string" || !Number.isFinite(expiresAtMs) ||
+        expiresAtMs <= clock || (!allowIdle && sessionIdleExpired(session, clock))) {
+      await rm(file, { force: true }).catch(() => {});
       return null;
     }
-    const idle = sessionIdleExpired(session, clock);
-    if (idle && !allowIdle) {
-      await rm(sessionFile(sessionId), { force: true }).catch(() => {});
-      return null;
-    }
-    if (touch && !idle) {
-      const next = { ...session, lastSeenAt: clock };
-      await writeJsonFile(sessionFile(sessionId), next).catch(() => {});
+    if (touch) {
+      const next = { ...session, lastSeenAt: clock, expiresAt: new Date(expiresAtMs).toISOString() };
+      await writeJsonFile(file, next);
       return next;
     }
     return session;
   }
 
-  async function sessionFromRequest(headers, options) {
-    const sessionId = readCookie(headers?.cookie, OAUTH_SESSION_COOKIE);
-    if (!sessionId) return { sessionId: null, session: null };
-    return { sessionId, session: await readSession(sessionId, options) };
+  function readSession(sessionId, options) {
+    if (!OAUTH_SESSION_ID_PATTERN.test(sessionId ?? "")) return null;
+    const file = sessionFile(sessionId);
+    return withSessionLock(file, () => readSessionFile(file, options));
   }
 
   async function exchangeCode(pending, code) {
@@ -380,6 +375,7 @@ export function createMiraOAuthService({
     };
     const confirmed = await confirmApplicationSession(session);
     if (!confirmed.ok) return confirmed;
+    session.expiresAt = new Date(confirmed.expiresAtMs).toISOString();
     return { ok: true, session };
   }
 
@@ -407,7 +403,7 @@ export function createMiraOAuthService({
       return { ok: false, failure: "unavailable" };
     }
     const clock = nowMs();
-    const expiresAtMs = Date.parse(payload?.expiresAt);
+    const expiresAtMs = Math.min(Date.parse(payload?.expiresAt), Date.parse(session.expiresAt));
     if (!payload ||
         payload.issuer !== MIRA_OAUTH_ISSUER ||
         payload.audience !== clientId ||
@@ -417,12 +413,12 @@ export function createMiraOAuthService({
         expiresAtMs <= clock) {
       return { ok: false, failure: "token" };
     }
-    return { ok: true };
+    return { ok: true, expiresAtMs };
   }
 
   async function revokeRemote(session) {
     try {
-      await fetchImpl(`${authBase}${MIRA_OAUTH_LOGOUT_PATH}`, {
+      const response = await fetchImpl(`${authBase}${MIRA_OAUTH_LOGOUT_PATH}`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${session.accessToken}`,
@@ -431,8 +427,12 @@ export function createMiraOAuthService({
         redirect: "error",
         signal: AbortSignal.timeout(3000),
       });
+      if (response.status === 204) return true;
+      await response.body?.cancel();
+      return false;
     } catch {
       // Best effort: local logout must still succeed when Mira ID is offline.
+      return false;
     }
   }
 
@@ -518,22 +518,30 @@ export function createMiraOAuthService({
     return [clearedSessionCookie(), clearedCsrfCookie()];
   }
 
+  function sessionRequired(clear) {
+    return jsonResult(
+      401,
+      { error: "authentication_required" },
+      clear ? { "set-cookie": clearedCookies() } : {},
+    );
+  }
+
   async function handleSession(headers) {
-    const { sessionId, session } = await sessionFromRequest(headers, { touch: true });
-    if (!session) {
-      return jsonResult(
-        401,
-        { error: "authentication_required" },
-        sessionId ? { "set-cookie": clearedCookies() } : {},
-      );
-    }
-    const confirmed = await confirmApplicationSession(session);
+    const sessionId = readCookie(headers?.cookie, OAUTH_SESSION_COOKIE);
+    const current = await readSession(sessionId);
+    if (!current) return sessionRequired(Boolean(sessionId));
+    const confirmed = await confirmApplicationSession(current);
     if (!confirmed.ok) {
       if (confirmed.failure === "unavailable") return jsonResult(503, { error: "oauth_unavailable" });
-      await rm(sessionFile(sessionId), { force: true }).catch(() => {});
-      return jsonResult(401, { error: "authentication_required" }, { "set-cookie": clearedCookies() });
+      const file = sessionFile(sessionId);
+      await withSessionLock(file, () => rm(file, { force: true }));
+      return sessionRequired(true);
     }
-    const remainingSeconds = Math.max(1, Math.floor((Date.parse(session.expiresAt) - nowMs()) / 1000));
+    // A logout or earlier expiry may have won while the confirmation was in flight.
+    const session = await readSession(sessionId, { touch: true, expiresBy: confirmed.expiresAtMs });
+    if (!session) return sessionRequired(false);
+    const remainingSeconds = Math.floor((Date.parse(session.expiresAt) - nowMs()) / 1000);
+    if (remainingSeconds < 1) return sessionRequired(true);
     const cookies = [sessionCookie(sessionId, remainingSeconds)];
     if (typeof session.csrfToken === "string" && OAUTH_CSRF_TOKEN_PATTERN.test(session.csrfToken)) {
       cookies.push(csrfCookie(session.csrfToken, remainingSeconds));
@@ -551,19 +559,29 @@ export function createMiraOAuthService({
   }
 
   async function handleLogout(headers) {
-    const { sessionId, session } = await sessionFromRequest(headers, { allowIdle: true });
+    const sessionId = readCookie(headers?.cookie, OAUTH_SESSION_COOKIE);
+    const responseHeaders = { "set-cookie": clearedCookies(), "cache-control": "no-store" };
     // A cookie value is caller-controlled; only a well-formed session id may
     // name a file under the OAuth state directory.
     if (sessionId && OAUTH_SESSION_ID_PATTERN.test(sessionId)) {
-      await rm(sessionFile(sessionId), { force: true }).catch(() => {});
+      const file = sessionFile(sessionId);
+      let session;
+      try {
+        session = await withSessionLock(file, async () => {
+          const current = await readSessionFile(file, { allowIdle: true });
+          await rm(file, { force: true });
+          return current;
+        });
+      } catch {
+        // Preserve the cookie so a retry can still identify the local session.
+        return jsonResult(503, { error: "oauth_unavailable" }, { "cache-control": "no-store" });
+      }
+      if (session && !(await revokeRemote(session))) {
+        return jsonResult(200, { remoteRevoked: false }, responseHeaders);
+      }
     }
-    if (session) await revokeRemote(session);
     logger.info?.("oauth: logout");
-    return {
-      status: 204,
-      empty: true,
-      headers: { "set-cookie": clearedCookies(), "cache-control": "no-store" },
-    };
+    return { status: 204, empty: true, headers: responseHeaders };
   }
 
   /**
@@ -606,7 +624,11 @@ export function createMiraOAuthService({
     }
     if (pathname === OAUTH_SESSION_PATH) {
       if (upper !== "GET") return methodNotAllowed("GET");
-      return await handleSession(headers);
+      try {
+        return await handleSession(headers);
+      } catch {
+        return jsonResult(503, { error: "oauth_unavailable" });
+      }
     }
     if (pathname === OAUTH_LOGOUT_PATH) {
       if (upper !== "POST") return methodNotAllowed("POST");

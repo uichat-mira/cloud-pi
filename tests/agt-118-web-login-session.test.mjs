@@ -385,6 +385,16 @@ test("AGT-118 writes require the exact Origin and double-submit CSRF token with 
   });
   assert.equal(missingCsrf.status, 403);
 
+  const missingCookie = await harness.request("POST", "/v1/conversations", {
+    headers: {
+      cookie: `${OAUTH_SESSION_COOKIE}=${session.sessionId}`,
+      origin: PUBLIC_ORIGIN,
+      "x-csrf-token": session.csrfToken,
+    },
+    body: {},
+  });
+  assert.equal(missingCookie.status, 403);
+
   const wrongCsrf = await harness.request("POST", "/v1/conversations", {
     headers: { cookie, origin: PUBLIC_ORIGIN, "x-csrf-token": "wrong-token" },
     body: {},
@@ -669,4 +679,36 @@ test("AGT-118 gateway exposes the login page and delegates browser/ticket API id
 
   // Owner-only management remains bearer-gated.
   assert.equal((await fetch(`${base}/v1/status`)).status, 401);
+});
+
+test("AGT-118 gateway applies the same cookie write policy to logout and business operations", async (t) => {
+  const requests = [];
+  const gateway = createOwnerGateway({
+    config: loadOwnerGatewayConfig({ CLOUD_AGENT_OWNER_ACCOUNT_ID: "owner-account-1" }),
+    requestAgent: async ({ path }) => {
+      requests.push(path);
+      return { status: 204, headers: {}, data: Buffer.alloc(0) };
+    },
+  });
+  const base = await gateway.start(0);
+  addCleanupStop(t, () => gateway.stop());
+  const session = `${OAUTH_SESSION_COOKIE}=${"S".repeat(43)}`;
+  const token = "C".repeat(43);
+  const valid = { cookie: `${session}; ${OAUTH_CSRF_COOKIE}=${token}`, origin: PUBLIC_ORIGIN, "x-csrf-token": token };
+  for (const path of ["/oauth/logout", "/v1/conversations"]) {
+    for (const headers of [
+      { ...valid, cookie: session },
+      { cookie: valid.cookie, origin: valid.origin },
+      { ...valid, "x-csrf-token": "X".repeat(43) },
+      { ...valid, origin: "https://other.invalid" },
+      { cookie: valid.cookie, "x-csrf-token": token },
+    ]) {
+      const rejected = await fetch(base + path, { method: "POST", headers });
+      assert.equal(rejected.status, 403);
+    }
+  }
+  assert.deepEqual(requests, []);
+  const logout = await fetch(base + "/oauth/logout", { method: "POST", headers: valid });
+  assert.equal(logout.status, 204);
+  assert.deepEqual(requests, ["/oauth/logout"]);
 });

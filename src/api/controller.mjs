@@ -12,7 +12,7 @@
  */
 import { isValidAccountId } from "../ask/store.mjs";
 import { createAccountScheduleService } from "../scheduler/account-service.mjs";
-import { OAUTH_CSRF_COOKIE, readCookie } from "../mira/oauth.mjs";
+import { browserWriteAllowed } from "./browser-write.mjs";
 import { listResearchRuns, readResearchRun } from "../research/index.mjs";
 import { API_ERROR, ApiError } from "./contracts.mjs";
 import { isInstanceTicketBearer } from "./instance-auth.mjs";
@@ -61,21 +61,6 @@ function resolveAskAccount(headers, { required }) {
 
 function unauthenticated(message) {
   return new ApiError(API_ERROR.UNAUTHENTICATED, message);
-}
-
-/**
- * A write authenticated by the same-origin browser session must prove both its
- * origin and its double-submit CSRF token. Legacy sessions issued before the
- * CSRF cookie existed keep working (the browser cannot strip a domain cookie),
- * but every new login sets one.
- */
-function browserWriteAllowed(headers, publicOrigin) {
-  const origin = headers?.origin;
-  if (typeof origin !== "string" || origin !== publicOrigin) return false;
-  const cookieToken = readCookie(headers?.cookie, OAUTH_CSRF_COOKIE);
-  if (!cookieToken) return true;
-  const headerToken = headers?.["x-csrf-token"];
-  return typeof headerToken === "string" && headerToken === cookieToken;
 }
 
 /**
