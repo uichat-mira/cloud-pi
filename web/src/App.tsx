@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { createApiClient, HttpError } from "./api/client";
 import type {
-  AdminModelInfo,
   AskEventMeta,
   AttachmentKind,
   ConversationMessage,
@@ -13,9 +11,6 @@ import type {
   ImFeishuQrView,
   ImQrBindView,
   MemoryEntry,
-  MessageAttachmentView,
-  ModelCreateInput,
-  ModelDiscoverResult,
   ModelListPage,
   ToolStepView,
   TurnPhase,
@@ -27,7 +22,6 @@ import {
   IconArrowUp,
   IconChat,
   IconChevronRight,
-  IconDownload,
   IconLink,
   IconLogout,
   IconMe,
@@ -38,7 +32,6 @@ import {
 } from "./components/Icons";
 import { backoffDelay, sleep } from "./lib/backoff";
 import {
-  ATTACHMENT_THUMB_FAILURE_LABEL,
   attachmentAccept,
   formatFileSize,
   truncationNotice,
@@ -66,16 +59,16 @@ import {
   removeMemory,
   sortMemories,
 } from "./lib/memory";
-import { modelDiscoveryNotice, TOKEN_LIMIT_PRESETS, uniqueRegistryModelId } from "./lib/model-discovery";
 import { currentModel, modelLabel, modelSupportsVision } from "./lib/models";
 import { createTurnAssembler, type TurnAssembler } from "./lib/sse";
-import {
-  detectWebClipPlatform,
-  WEB_CLIP_DOWNLOAD_HREF,
-  WEB_CLIP_FILE,
-} from "./lib/webclip";
 import { BrandLogo, Navigation, SidebarToggle } from "./components/Navigation";
 import { Welcome } from "./components/Welcome";
+import { ErrorNotice } from "./components/ErrorNotice";
+import { AttachmentThumb, AttachmentChips, MessageFiles, type DisplayAttachment } from "./components/MessageAttachments";
+import { ModelManager } from "./components/ModelManager";
+import { phaseLabel, turnMetaText, ToolSteps, type DisplayPhase } from "./components/TurnStatus";
+import { WebClipButton, WebClipLinkRow } from "./components/WebClip";
+import { errorInfo, isAbort } from "./lib/request-errors";
 import "./styles.css";
 
 type SessionState = "checking" | "ready" | "anonymous" | "offline";
@@ -102,7 +95,7 @@ interface ActiveTurnView {
   runId: string;
   userText: string;
   text: string;
-  phase: TurnPhase | "reconnecting" | "cancelling";
+  phase: DisplayPhase;
   error: ErrorInfo | null;
   meta: AskEventMeta | null;
   tools: ToolStepView[];
@@ -119,13 +112,6 @@ interface ActiveTurn {
   controller: AbortController;
 }
 
-interface DisplayAttachment {
-  kind: AttachmentKind;
-  filename: string;
-  size: number;
-  previewUrl: string | null;
-}
-
 interface PendingAttachment extends DisplayAttachment {
   localId: string;
   file: File;
@@ -133,32 +119,6 @@ interface PendingAttachment extends DisplayAttachment {
   progress: number;
   attachmentId: string | null;
   error: ErrorInfo | null;
-}
-
-interface ModelFormState {
-  name: string;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  contextWindow: string;
-  maxOutputTokens: string;
-  supportsVision: boolean;
-  enabled: boolean;
-  isDefault: boolean;
-}
-
-function emptyModelForm(): ModelFormState {
-  return {
-    name: "",
-    modelId: "",
-    baseUrl: "",
-    apiKey: "",
-    contextWindow: "",
-    maxOutputTokens: "",
-    supportsVision: false,
-    enabled: true,
-    isDefault: false,
-  };
 }
 
 function revokePreview(url: string | null): void {
@@ -173,180 +133,6 @@ function createLocalAttachmentId(): string {
   }
   localAttachmentSeq += 1;
   return `local-${Date.now()}-${localAttachmentSeq}`;
-}
-
-function AttachmentThumb({ src, alt }: { src: string; alt: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span
-        className="attachment-thumb-failed"
-        role="img"
-        aria-label={`${alt}：${ATTACHMENT_THUMB_FAILURE_LABEL}`}
-        title={ATTACHMENT_THUMB_FAILURE_LABEL}
-      >
-        {ATTACHMENT_THUMB_FAILURE_LABEL}
-      </span>
-    );
-  }
-  return <img className="attachment-thumb" src={src} alt={alt} onError={() => setFailed(true)} />;
-}
-
-function AttachmentChips({ attachments }: { attachments: DisplayAttachment[] }) {
-  if (attachments.length === 0) return null;
-  return (
-    <ul className="attachment-chips" aria-label="消息附件">
-      {attachments.map((attachment, index) => (
-        <li key={`${attachment.filename}-${index}`} className="attachment-chip">
-          {attachment.kind === "image" && attachment.previewUrl ? (
-            <a
-              className="attachment-thumb-link"
-              href={attachment.previewUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="查看图片"
-            >
-              <AttachmentThumb src={attachment.previewUrl} alt={attachment.filename} />
-            </a>
-          ) : (
-            <span
-              className="attachment-file-icon"
-              aria-hidden="true"
-              title={
-                attachment.kind === "office"
-                  ? "办公文档内容解析后发送给模型"
-                  : "文本内容仅发送给模型，不在本地保留"
-              }
-            >
-              文件
-            </span>
-          )}
-          <span className="attachment-name" title={attachment.filename}>
-            {attachment.filename}
-          </span>
-          <span className="muted small">{formatFileSize(attachment.size)}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function MessageFiles({ attachments }: { attachments: MessageAttachmentView[] }) {
-  if (attachments.length === 0) return null;
-  return (
-    <ul className="attachment-chips message-files" aria-label="可下载文件">
-      {attachments.map((attachment, index) => {
-        const filename = attachment.filename ?? attachment.attachmentId;
-        return (
-          <li key={`${attachment.attachmentId}-${index}`} className="attachment-chip">
-            <a
-              className="attachment-download"
-              href={attachment.downloadUrl}
-              download={filename}
-              title={`下载 ${filename}`}
-            >
-              <span className="attachment-file-icon" aria-hidden="true">
-                下载
-              </span>
-              <span className="attachment-name">{filename}</span>
-              <span className="muted small">{formatFileSize(attachment.size)}</span>
-            </a>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function errorInfo(error: unknown): ErrorInfo {
-  if (error instanceof HttpError) return error.info;
-  return describeNetworkError();
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-function phaseLabel(phase: ActiveTurnView["phase"]): string {
-  if (phase === "reconnecting") return "连接中断，正在重连…";
-  if (phase === "cancelling") return "正在取消…";
-  if (phase === "streaming") return "正在生成…";
-  if (phase === "cancelled") return "已取消";
-  if (phase === "error") return "生成失败";
-  return "已完成";
-}
-
-function turnMetaText(meta: AskEventMeta): string {
-  const parts: string[] = [];
-  if (meta.turnIndex) parts.push(`第 ${meta.turnIndex} 轮`);
-  if (typeof meta.contextTurns === "number") parts.push(`参考 ${meta.contextTurns} 轮上下文`);
-  if (meta.trimmed) parts.push("已裁剪过长历史");
-  if (meta.memoryIdsUsed?.length) parts.push(`使用 ${meta.memoryIdsUsed.length} 条记忆`);
-  return parts.join(" · ");
-}
-
-const TOOL_START_LABELS: Record<string, string> = {
-  research_web_search: "正在搜索…",
-  research_read_page: "正在打开页面…",
-  memory_write: "正在记录记忆…",
-  office_read_document: "正在读取文档…",
-  office_create_docx: "正在生成 Word 文档…",
-  office_create_xlsx: "正在生成 Excel 表格…",
-  office_create_pptx: "正在生成 PowerPoint…",
-  office_create_pdf: "正在生成 PDF…",
-  office_merge_pdf: "正在合并 PDF…",
-  office_split_pdf: "正在拆分 PDF…",
-  office_fill_pdf_form: "正在填写 PDF 表单…",
-  office_edit_docx: "正在修改 Word 文档…",
-  office_edit_xlsx: "正在修改 Excel 表格…",
-  office_edit_pptx: "正在修改 PowerPoint…",
-};
-
-const TOOL_NAME_LABELS: Record<string, string> = {
-  research_web_search: "搜索网页",
-  research_read_page: "打开页面",
-  memory_write: "记录记忆",
-  office_read_document: "读取文档",
-  office_create_docx: "生成 Word 文档",
-  office_create_xlsx: "生成 Excel 表格",
-  office_create_pptx: "生成 PowerPoint",
-  office_create_pdf: "生成 PDF",
-  office_merge_pdf: "合并 PDF",
-  office_split_pdf: "拆分 PDF",
-  office_fill_pdf_form: "填写 PDF 表单",
-  office_edit_docx: "修改 Word 文档",
-  office_edit_xlsx: "修改 Excel 表格",
-  office_edit_pptx: "修改 PowerPoint",
-};
-
-function toolStepLabel(step: ToolStepView): string {
-  if (step.cancelled) return step.summary ?? "已取消";
-  if (step.summary) return step.summary;
-  if (step.phase === "started") return TOOL_START_LABELS[step.name] ?? `正在使用 ${step.name}…`;
-  if (step.ok === false) return `${TOOL_NAME_LABELS[step.name] ?? step.name}失败`;
-  return TOOL_NAME_LABELS[step.name] ?? step.name;
-}
-
-function ToolSteps({ steps }: { steps: ToolStepView[] }) {
-  if (steps.length === 0) return null;
-  return (
-    <ul className="tool-steps" aria-label="检索步骤">
-      {steps.map((step) => (
-        <li
-          key={step.key}
-          className={`tool-step tool-step-${step.phase}${step.cancelled ? " tool-step-cancelled" : ""}`}
-        >
-          <span className="tool-step-marker" aria-hidden="true">
-            {step.phase === "started" ? "…" : step.cancelled || step.ok === false ? "!" : "✓"}
-          </span>
-          <span className="tool-step-label">{toolStepLabel(step)}</span>
-          {typeof step.durationMs === "number" && step.durationMs > 0 ? (
-            <span className="tool-step-duration">{(step.durationMs / 1_000).toFixed(1)}s</span>
-          ) : null}
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 function relativeTime(iso: string): string {
@@ -401,75 +187,12 @@ function qrFailureText(error?: string, summary?: string): string {
   return summary ? `${base}（平台返回：${summary}）` : base;
 }
 
-function ErrorNotice({ info, onRetry }: { info: ErrorInfo; onRetry?: () => void }) {
-  return (
-    <div className={`notice notice-${info.kind}`} role="alert">
-      <strong>{info.title}</strong>
-      <span>{info.detail}</span>
-      {info.action ? <span>{info.action}</span> : null}
-      {onRetry && info.retryable ? (
-        <button type="button" className="link-button" onClick={onRetry}>
-          重试
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function WebClipButton() {
-  const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
-  const isIOS = detectWebClipPlatform(userAgent) === "ios";
-  return (
-    <a
-      className="button secondary small"
-      href={WEB_CLIP_DOWNLOAD_HREF}
-      download={WEB_CLIP_FILE}
-      title={
-        isIOS
-          ? "下载 iOS 描述文件（.mobileconfig）"
-          : "仅 iOS 可安装 Web Clip；其他平台请直接收藏本页"
-      }
-    >
-      iOS 描述文件下载
-    </a>
-  );
-}
-
-function WebClipLinkRow() {
-  const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
-  const isIOS = detectWebClipPlatform(userAgent) === "ios";
-  return (
-    <a
-      className="me-row"
-      href={WEB_CLIP_DOWNLOAD_HREF}
-      download={WEB_CLIP_FILE}
-      title={
-        isIOS
-          ? "下载 iOS 描述文件（.mobileconfig）"
-          : "仅 iOS 可安装 Web Clip；其他平台请直接收藏本页"
-      }
-    >
-      <span className="me-row-icon" aria-hidden="true">
-        <IconDownload />
-      </span>
-      <span className="me-row-body">
-        <span>iOS 描述文件</span>
-        <span className="me-row-sub">安装到 iPhone，自动创建主屏图标</span>
-      </span>
-      <span className="me-row-chevron" aria-hidden="true">
-        <IconChevronRight />
-      </span>
-    </a>
-  );
-}
-
 export default function App() {
   const api = useMemo(() => createApiClient(), []);
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 860px)").matches);
   const [creating, setCreating] = useState(false);
-  const modelDialog = useRef<HTMLDialogElement>(null);
   const messageList = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
 
@@ -504,16 +227,6 @@ export default function App() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
-  const [adminModels, setAdminModels] = useState<AdminModelInfo[]>([]);
-  const [adminModelsLoading, setAdminModelsLoading] = useState(false);
-  const [adminModelsError, setAdminModelsError] = useState<ErrorInfo | null>(null);
-  const [adminModelNotice, setAdminModelNotice] = useState<string | null>(null);
-  const [modelForm, setModelForm] = useState<ModelFormState>(emptyModelForm);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
-  const [modelSaving, setModelSaving] = useState(false);
-  const [modelDiscoverResult, setModelDiscoverResult] = useState<ModelDiscoverResult | null>(null);
-  const [modelDiscoverLoading, setModelDiscoverLoading] = useState(false);
-  const [modelDiscoverError, setModelDiscoverError] = useState<string | null>(null);
 
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -552,7 +265,6 @@ export default function App() {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const modelDiscoverSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const documentInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingAttachment[]>([]);
@@ -615,10 +327,6 @@ export default function App() {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-
-  useEffect(() => {
-    if (modelManagerOpen && session === "ready") modelDialog.current?.showModal();
-  }, [modelManagerOpen, session]);
 
   useEffect(() => {
     followLatest.current = true;
@@ -719,231 +427,9 @@ export default function App() {
   }
 
 
-  async function loadAdminModels() {
-    setAdminModelsLoading(true);
-    setAdminModelsError(null);
-    try {
-      const page = await api.listAdminModels();
-      if (!mountedRef.current) return;
-      setAdminModels(page.models);
-    } catch (error) {
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
-    } finally {
-      if (mountedRef.current) setAdminModelsLoading(false);
-    }
-  }
-
-  function resetModelDiscovery() {
-    modelDiscoverSeqRef.current += 1;
-    setModelDiscoverResult(null);
-    setModelDiscoverError(null);
-    setModelDiscoverLoading(false);
-  }
-
-  async function fetchModelList() {
-    if (modelDiscoverLoading) return;
-    const seq = modelDiscoverSeqRef.current + 1;
-    modelDiscoverSeqRef.current = seq;
-    setModelDiscoverLoading(true);
-    setModelDiscoverResult(null);
-    setModelDiscoverError(null);
-    try {
-      const result = await api.discoverModels({
-        baseUrl: modelForm.baseUrl.trim(),
-        apiKey: modelForm.apiKey.trim(),
-        ...(editingModelId ? { id: editingModelId } : {}),
-      });
-      if (!mountedRef.current || seq !== modelDiscoverSeqRef.current) return;
-      setModelDiscoverResult(result);
-    } catch (error) {
-      if (!mountedRef.current || seq !== modelDiscoverSeqRef.current) return;
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      setModelDiscoverError(
-        error instanceof HttpError ? error.message || error.info.detail : describeNetworkError().detail,
-      );
-    } finally {
-      if (mountedRef.current && seq === modelDiscoverSeqRef.current) setModelDiscoverLoading(false);
-    }
-  }
-
   function openModelManager() {
     setModelMenuOpen(false);
     setModelManagerOpen(true);
-    setEditingModelId(null);
-    setModelForm(emptyModelForm());
-    setAdminModelNotice(null);
-    resetModelDiscovery();
-    void loadAdminModels();
-  }
-
-  function beginEditModel(model: AdminModelInfo) {
-    setEditingModelId(model.id);
-    setAdminModelNotice(null);
-    resetModelDiscovery();
-    setModelForm({
-      name: model.name,
-      modelId: model.modelId,
-      baseUrl: "",
-      apiKey: "",
-      contextWindow: String(model.contextWindow),
-      maxOutputTokens: String(model.maxOutputTokens),
-      supportsVision: model.supportsVision,
-      enabled: model.enabled,
-      isDefault: model.isDefault,
-    });
-  }
-
-  function optionalInteger(raw: string): number | undefined {
-    const value = raw.trim();
-    if (!value) return undefined;
-    const parsed = Number(value);
-    return Number.isInteger(parsed) ? parsed : Number.NaN;
-  }
-
-  async function submitModelForm(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (modelSaving) return;
-    setAdminModelsError(null);
-    setAdminModelNotice(null);
-    const contextWindow = optionalInteger(modelForm.contextWindow);
-    const maxOutputTokens = optionalInteger(modelForm.maxOutputTokens);
-    if (Number.isNaN(contextWindow) || Number.isNaN(maxOutputTokens)) {
-      setAdminModelsError({
-        code: "invalid_request",
-        kind: "invalid",
-        title: "参数格式不正确",
-        detail: "上下文与输出上限必须是整数。",
-        action: null,
-        retryable: false,
-      });
-      return;
-    }
-    setModelSaving(true);
-    try {
-      if (editingModelId) {
-        await api.updateModel(editingModelId, {
-          name: modelForm.name.trim() || undefined,
-          modelId: modelForm.modelId.trim() || undefined,
-          baseUrl: modelForm.baseUrl.trim() || undefined,
-          apiKey: modelForm.apiKey.trim() || undefined,
-          contextWindow,
-          maxOutputTokens,
-          supportsVision: modelForm.supportsVision,
-          enabled: modelForm.enabled,
-          ...(modelForm.isDefault ? { default: true } : {}),
-        });
-        setAdminModelNotice("模型已更新，后续对话立即生效。");
-      } else {
-        const modelId = modelForm.modelId.trim();
-        if (!modelId || !modelForm.baseUrl.trim() || !modelForm.apiKey.trim()) {
-          setAdminModelsError({
-            code: "invalid_request",
-            kind: "invalid",
-            title: "缺少必填项",
-            detail: "新增模型需要模型 ID、Base URL 与 API 密钥。",
-            action: null,
-            retryable: false,
-          });
-          return;
-        }
-        const registryId = uniqueRegistryModelId(
-          modelId,
-          adminModels.map((model) => model.id),
-        );
-        const input: ModelCreateInput = {
-          id: registryId,
-          provider: registryId.slice(0, 100),
-          name: modelForm.name.trim() || undefined,
-          modelId,
-          baseUrl: modelForm.baseUrl.trim(),
-          apiKey: modelForm.apiKey.trim(),
-          contextWindow,
-          maxOutputTokens,
-          supportsVision: modelForm.supportsVision,
-          enabled: modelForm.enabled,
-          ...(modelForm.isDefault ? { default: true } : {}),
-        };
-        await api.createModel(input);
-        setAdminModelNotice("模型已新增，可直接在建会话时选中。");
-      }
-      setEditingModelId(null);
-      setModelForm(emptyModelForm());
-      resetModelDiscovery();
-      await loadAdminModels();
-      await loadModels();
-    } catch (error) {
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
-    } finally {
-      if (mountedRef.current) setModelSaving(false);
-    }
-  }
-
-  async function toggleModel(model: AdminModelInfo) {
-    setAdminModelsError(null);
-    setAdminModelNotice(null);
-    try {
-      await api.updateModel(model.id, { enabled: !model.enabled });
-      setAdminModelNotice(model.enabled ? "模型已停用，新会话不可再选择。" : "模型已启用。");
-      await loadAdminModels();
-      await loadModels();
-    } catch (error) {
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
-    }
-  }
-
-  async function setDefaultModel(model: AdminModelInfo) {
-    setAdminModelsError(null);
-    setAdminModelNotice(null);
-    try {
-      await api.updateModel(model.id, { default: true });
-      setAdminModelNotice(`默认模型已切换为 ${model.name || model.id}。`);
-      await loadAdminModels();
-      await loadModels();
-    } catch (error) {
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
-    }
-  }
-
-  async function removeModel(model: AdminModelInfo) {
-    if (!window.confirm(`确认删除模型「${model.name || model.id}」？`)) return;
-    setAdminModelsError(null);
-    setAdminModelNotice(null);
-    try {
-      await api.deleteModel(model.id);
-      setAdminModelNotice("模型已删除。");
-      if (editingModelId === model.id) {
-        setEditingModelId(null);
-        setModelForm(emptyModelForm());
-        resetModelDiscovery();
-      }
-      await loadAdminModels();
-      await loadModels();
-    } catch (error) {
-      if (error instanceof HttpError && error.needsLogin) {
-        await handleAuthLoss();
-        return;
-      }
-      if (!isAbort(error)) setAdminModelsError(errorInfo(error));
-    }
   }
 
   async function bootstrap() {
@@ -1102,7 +588,6 @@ export default function App() {
     releasePendingAttachments();
     clearAttachmentHistory();
     setModelManagerOpen(false);
-    resetModelDiscovery();
     setDeleteConfirmOpen(false);
     setRenaming(false);
     setActionError(null);
@@ -1903,7 +1388,6 @@ export default function App() {
     setTurnMetas({});
     setLastTurnTools(null);
     setModelManagerOpen(false);
-    resetModelDiscovery();
     setModelMenuOpen(false);
   }
 
@@ -2159,276 +1643,6 @@ export default function App() {
     );
   }
 
-  function renderModelManager() {
-    if (!modelManagerOpen) return null;
-    return (
-              <dialog
-                ref={modelDialog}
-                className="model-manager"
-                aria-label="模型管理"
-                onClose={() => {
-                  setModelManagerOpen(false);
-                  setEditingModelId(null);
-                  setModelForm(emptyModelForm());
-                  resetModelDiscovery();
-                }}
-              >
-                <div className="model-manager-head">
-                  <h3>模型管理</h3>
-                  <div className="model-manager-head-actions">
-                    <button type="button" className="secondary small" onClick={() => void loadAdminModels()} disabled={adminModelsLoading}>
-                      {adminModelsLoading ? "刷新中…" : "刷新"}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary small"
-                      onClick={() => modelDialog.current?.close()}
-                    >
-                      关闭
-                    </button>
-                  </div>
-                </div>
-                <p className="muted small">
-                  密钥只保存在服务端，保存后仅显示“已配置”。停用或删除默认模型前需先指定新的默认模型。
-                </p>
-                {adminModelNotice ? (
-                  <div className="notice notice-success" role="status">
-                    <span>{adminModelNotice}</span>
-                  </div>
-                ) : null}
-                {adminModelsError ? <ErrorNotice info={adminModelsError} /> : null}
-
-                <ul className="model-manager-list">
-                  {adminModels.map((model) => (
-                    <li key={model.id} className={`model-manager-item${model.enabled ? "" : " model-manager-item-disabled"}`}>
-                      <div className="model-manager-meta">
-                        <strong>{model.name || model.id}</strong>
-                        <span className="muted small">
-                          {model.id} · {model.provider}/{model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxOutputTokens}
-                        </span>
-                        <span className="model-badges">
-                          {model.isDefault ? <span className="model-badge">默认</span> : null}
-                          {model.enabled ? <span className="model-badge">已启用</span> : <span className="model-badge model-badge-off">已停用</span>}
-                          {model.supportsVision ? <span className="model-badge">支持图片</span> : null}
-                          <span className={`model-badge${model.hasApiKey ? "" : " model-badge-off"}`}>
-                            {model.hasApiKey ? "已配置密钥" : "未配置密钥"}
-                          </span>
-                        </span>
-                      </div>
-                      <div className="model-manager-actions">
-                        <button type="button" className="secondary small" onClick={() => beginEditModel(model)}>
-                          编辑
-                        </button>
-                        {!model.isDefault ? (
-                          <button type="button" className="secondary small" onClick={() => void setDefaultModel(model)}>
-                            设为默认
-                          </button>
-                        ) : null}
-                        <button type="button" className="secondary small" onClick={() => void toggleModel(model)}>
-                          {model.enabled ? "停用" : "启用"}
-                        </button>
-                        <button type="button" className="danger small" onClick={() => void removeModel(model)}>
-                          删除
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                  {!adminModelsLoading && adminModels.length === 0 ? (
-                    <li className="muted small">还没有模型，使用下方表单新增。</li>
-                  ) : null}
-                </ul>
-
-                <form className="model-form" onSubmit={(event) => void submitModelForm(event)}>
-                  <h4>{editingModelId ? `编辑模型 ${editingModelId}` : "新增模型"}</h4>
-                  <div className="model-form-grid">
-                    <label className="model-form-wide">
-                      <span className="muted small">Base URL</span>
-                      <input
-                        value={modelForm.baseUrl}
-                        onChange={(event) => setModelForm((form) => ({ ...form, baseUrl: event.target.value }))}
-                        placeholder={editingModelId ? "留空则不修改" : "https://llm.example.com/v1"}
-                      />
-                    </label>
-                    <label className="model-form-wide">
-                      <span className="muted small">API 密钥</span>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={modelForm.apiKey}
-                        onChange={(event) => setModelForm((form) => ({ ...form, apiKey: event.target.value }))}
-                        placeholder={editingModelId ? "留空则不修改" : "仅保存在服务端"}
-                      />
-                    </label>
-                    <div className="model-form-wide model-discover-field">
-                      <button
-                        type="button"
-                        className="secondary small model-discover-button"
-                        onClick={() => void fetchModelList()}
-                        disabled={modelDiscoverLoading}
-                        aria-label="从服务器获取模型列表"
-                      >
-                        {modelDiscoverLoading ? "获取中…" : "获取模型列表"}
-                      </button>
-                      {modelDiscoverResult ? (
-                        <select
-                          className="model-discover-select"
-                          aria-label="从服务器选择模型"
-                          value={
-                            modelDiscoverResult.models.some((model) => model.id === modelForm.modelId)
-                              ? modelForm.modelId
-                              : ""
-                          }
-                          onChange={(event) => {
-                            const selected = event.target.value;
-                            if (!selected) return;
-                            setModelForm((form) => ({ ...form, modelId: selected }));
-                          }}
-                        >
-                          <option value="">从服务器选择模型…</option>
-                          {modelDiscoverResult.models.map((model) => (
-                            <option key={model.id} value={model.id}>
-                              {model.ownedBy ? `${model.id} · ${model.ownedBy}` : model.id}
-                            </option>
-                          ))}
-                        </select>
-                      ) : null}
-                      {modelDiscoverResult && modelDiscoveryNotice(modelDiscoverResult) ? (
-                        <p className="muted small model-discover-notice">
-                          {modelDiscoveryNotice(modelDiscoverResult)}
-                        </p>
-                      ) : null}
-                      {modelDiscoverError ? (
-                        <p className="notice notice-transient small model-discover-notice" role="alert">
-                          获取失败：{modelDiscoverError}
-                        </p>
-                      ) : null}
-                    </div>
-                    <label className="model-form-wide">
-                      <span className="muted small">模型 ID</span>
-                      <input
-                        value={modelForm.modelId}
-                        onChange={(event) =>
-                          setModelForm((form) => ({ ...form, modelId: event.target.value }))
-                        }
-                        placeholder="选择上方模型或手动填写模型 ID"
-                        maxLength={200}
-                      />
-                    </label>
-                    <label className="model-form-wide">
-                      <span className="muted small">展示名称</span>
-                      <input
-                        value={modelForm.name}
-                        onChange={(event) => setModelForm((form) => ({ ...form, name: event.target.value }))}
-                        placeholder="例如 Chat Small"
-                        maxLength={200}
-                      />
-                    </label>
-                    <div className="model-form-wide model-token-field">
-                      <div className="model-token-head">
-                        <label className="muted small" htmlFor="model-context-window">
-                          上下文上限
-                        </label>
-                        <div className="model-token-presets" role="group" aria-label="上下文上限快捷值">
-                          {TOKEN_LIMIT_PRESETS.map((preset) => (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              className="model-token-preset"
-                              onClick={() =>
-                                setModelForm((form) => ({ ...form, contextWindow: preset.value }))
-                              }
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <input
-                        id="model-context-window"
-                        inputMode="numeric"
-                        value={modelForm.contextWindow}
-                        onChange={(event) => setModelForm((form) => ({ ...form, contextWindow: event.target.value }))}
-                        placeholder="131072"
-                      />
-                    </div>
-                    <div className="model-form-wide model-token-field">
-                      <div className="model-token-head">
-                        <label className="muted small" htmlFor="model-max-output-tokens">
-                          输出上限
-                        </label>
-                        <div className="model-token-presets" role="group" aria-label="输出上限快捷值">
-                          {TOKEN_LIMIT_PRESETS.map((preset) => (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              className="model-token-preset"
-                              onClick={() =>
-                                setModelForm((form) => ({ ...form, maxOutputTokens: preset.value }))
-                              }
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <input
-                        id="model-max-output-tokens"
-                        inputMode="numeric"
-                        value={modelForm.maxOutputTokens}
-                        onChange={(event) => setModelForm((form) => ({ ...form, maxOutputTokens: event.target.value }))}
-                        placeholder="4096"
-                      />
-                    </div>
-                  </div>
-                  <div className="model-form-checks">
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={modelForm.supportsVision}
-                        onChange={(event) => setModelForm((form) => ({ ...form, supportsVision: event.target.checked }))}
-                      />
-                      支持图片
-                    </label>
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={modelForm.enabled}
-                        onChange={(event) => setModelForm((form) => ({ ...form, enabled: event.target.checked }))}
-                      />
-                      启用
-                    </label>
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={modelForm.isDefault}
-                        onChange={(event) => setModelForm((form) => ({ ...form, isDefault: event.target.checked }))}
-                      />
-                      设为默认
-                    </label>
-                  </div>
-                  <div className="model-form-actions">
-                    <button type="submit" className="primary small" disabled={modelSaving}>
-                      {modelSaving ? "保存中…" : editingModelId ? "保存修改" : "新增模型"}
-                    </button>
-                    {editingModelId ? (
-                      <button
-                        type="button"
-                        className="secondary small"
-                        onClick={() => {
-                          setEditingModelId(null);
-                          setModelForm(emptyModelForm());
-                          resetModelDiscovery();
-                        }}
-                      >
-                        取消编辑
-                      </button>
-                    ) : null}
-                  </div>
-                </form>
-              </dialog>
-    );
-  }
-
   if (session === "checking") {
     return (
       <div className="auth-shell">
@@ -2585,7 +1799,14 @@ export default function App() {
           {recent}
         </Navigation>
       )}
-      {renderModelManager()}
+      {modelManagerOpen && (
+        <ModelManager
+          api={api}
+          onClose={() => setModelManagerOpen(false)}
+          onAuthLoss={handleAuthLoss}
+          onModelsChanged={loadModels}
+        />
+      )}
       <div className="app-shell">
       <header className="app-header">
         {mobile ? <BrandLogo /> : collapsed && <SidebarToggle expanded={false} onClick={() => setCollapsed(false)} />}
