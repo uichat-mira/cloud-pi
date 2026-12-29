@@ -10,20 +10,17 @@
  * - Live fan-out for in-process SSE clients is a transient listener set here,
  *   not an event store. Reconnects replay from `store.readEvents`.
  *
- * Because B2 may not be merged yet, a contract-compliant fake store and fake
- * runtime are enough to exercise every acceptance criterion. The production
- * composition root is expected to pass the real B2 store and B1 runtime.
- *
  * Store interface (all methods required unless noted):
  *
  *   createAskRun({ accountId, prompt, maxOutputTokens, clientRequestId, createdAt })
- *   appendEvent(accountId, runId, { type, data }) -> event with `seq`
+ *   appendEvent(accountId, runId, { type, data }, terminal?) -> event with `seq`
  *   finalizeAskRun(accountId, runId, patch) -> updated run
  *   readAskRun(accountId, runId) -> run | null   (null for another account)
  *   readEvents(accountId, runId, since) -> events (inclusive or exclusive)
- *   markDetached(accountId, runId, at|null)      (optional observation)
+ *   markDetached(accountId, runId, { at }) / clearDetached(accountId, runId)
  */
 
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { createHash } from "node:crypto";
 import { ASK_QUOTA_ERROR, AskQuotaError, createAskQuota } from "../ask/quota.mjs";
 import { generateAskRunId } from "../ask/store.mjs";
@@ -241,11 +238,11 @@ export function createAskService({
         createAskQuota({ persist: false, now: clock });
 
   // The B2 run fields do not include `clientRequestId`, so the bounded retry
-  // window lives here: same account + id for 10 minutes returns the same run.
+  // window is scoped to the account, conversation (or direct Ask) and request.
   // Replace this map when AGT-102 grows a durable idempotency key.
   const idempotency = new Map();
   const pendingCreates = new Map();
-  const appendChains = new Map();
+  const appends = createKeyedQueue();
   const terminalOps = new Map();
   const activeRuns = new Map();
   const listeners = new Map();
@@ -297,8 +294,7 @@ export function createAskService({
 
   function append(ownerAccountId, runId, input, terminal) {
     const key = runKey(ownerAccountId, runId);
-    const previous = appendChains.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
+    return appends.run(key, async () => {
       const stored = await store.appendEvent(ownerAccountId, runId, {
         type: input.type,
         data: { ...(input.data ?? {}) },
@@ -318,13 +314,6 @@ export function createAskService({
       publish(key, event);
       return event;
     });
-    appendChains.set(key, next);
-    void next
-      .finally(() => {
-        if (appendChains.get(key) === next) appendChains.delete(key);
-      })
-      .catch(() => {});
-    return next;
   }
 
   function clearDetach(key) {
@@ -336,7 +325,9 @@ export function createAskService({
 
   function markDetached(ownerAccountId, runId, attached) {
     try {
-      const result = store.markDetached?.(ownerAccountId, runId, attached ? null : clock().toISOString());
+      const result = attached
+        ? store.clearDetached?.(ownerAccountId, runId)
+        : store.markDetached?.(ownerAccountId, runId, { at: clock().toISOString() });
       if (result && typeof result.catch === "function") result.catch(() => {});
     } catch {
       // Detach metadata is diagnostic only.
@@ -437,6 +428,11 @@ export function createAskService({
     }
   }
 
+  /**
+   * @param {string} ownerAccountId
+   * @param {string} runId
+   * @param {{event: object, status: string, finishReason?: string, answer?: string, usage?: object, cancelledBy?: string}} outcome
+   */
   function terminate(ownerAccountId, runId, { event, status, finishReason, answer, usage, cancelledBy }) {
     const key = runKey(ownerAccountId, runId);
     const existing = terminalOps.get(key);
@@ -505,10 +501,10 @@ export function createAskService({
     detachTimers.set(key, { timer, runId });
   }
 
-  function addSubscriber(ownerAccountId, key, runId) {
+  function addSubscriber(ownerAccountId, key, runId, detachPending) {
     clearDetach(key);
     subscriberCounts.set(key, (subscriberCounts.get(key) ?? 0) + 1);
-    markDetached(ownerAccountId, runId, true);
+    if (detachPending) markDetached(ownerAccountId, runId, true);
   }
 
   function releaseSubscriber(ownerAccountId, key, runId, { terminal }) {
@@ -798,7 +794,7 @@ export function createAskService({
     const key = runKey(ownerAccountId, runId);
     const initiallyTerminal = TERMINAL_STATUS.has(run.status);
 
-    addSubscriber(ownerAccountId, key, runId);
+    addSubscriber(ownerAccountId, key, runId, !initiallyTerminal && (run.detachedAt || detachTimers.has(key)));
     let stream;
     try {
       stream = await createAskStream({

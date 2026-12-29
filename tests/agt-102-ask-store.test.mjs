@@ -7,6 +7,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createAskService } from "../src/api/ask-service.mjs";
+import { createControllableRuntime } from "./helpers/ask-fixture.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -396,4 +398,22 @@ test("legacy terminal recovery uses retained deltas when there is no answer chec
   await store.flush();
   const [result] = await createAskStore({ stateDir }).recoverInterruptedRuns();
   assert.equal(result.answer, "t1t2");
+});
+
+test("SSE reconnection clears the persisted detach time on the real store", async (t) => {
+  const { store } = await tempState(t);
+  const control = createControllableRuntime();
+  const ask = createAskService({ store, runtime: control.runtime, accountId: ACCOUNT, quota: false });
+  const { runId } = await ask.create({ prompt: "hello" });
+  await control.nextRun();
+  const stream = await ask.openEvents(runId);
+  stream.close();
+  assert.ok((await store.readAskRun(ACCOUNT, runId)).detachedAt);
+  const resumed = await ask.openEvents(runId);
+  try {
+    assert.equal((await store.readAskRun(ACCOUNT, runId)).detachedAt, null);
+  } finally {
+    await ask.cancel(runId);
+    resumed.close();
+  }
 });

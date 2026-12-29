@@ -195,6 +195,7 @@ function normalizePatterns(value, name) {
  * @param {object[]} [options.customTools] Pi `ToolDefinition`s registered for this runtime
  * @param {Function[]} [options.extensionFactories] Pi extension factories (e.g. native MCP in AGT-028)
  * @param {string} [options.cwd] session working directory; default: `process.cwd()`
+ * @param {string} [options.agentDir] isolated Pi state directory
  * @param {object} [options.modelRuntime] injected Pi ModelRuntime (tests)
  * @param {object} [options.model] injected Pi model (tests)
  * @param {() => string} [options.generateRunId] run id generator; pass one that

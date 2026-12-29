@@ -62,6 +62,11 @@ export function createAskRuntimeAdapter({
 } = {}) {
   return {
     model: runtimePort?.model ?? null,
+    /**
+     * @param {string} prompt
+     * @param {{signal?: AbortSignal, onEvent?: Function, customTools?: object[], model?: object,
+     *   images?: object[], maxOutputTokens?: number}} [options]
+     */
     async run(prompt, { signal, onEvent, customTools, model, images, maxOutputTokens } = {}) {
       if (!runtimePort || typeof runtimePort.runAgent !== "function") {
         throw Object.assign(new Error("ask runtime is not configured"), { code: "runtime_unavailable" });

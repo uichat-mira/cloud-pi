@@ -16,13 +16,17 @@ import { DELIVERY_ERROR, DeliveryError } from "./contracts.mjs";
 
 /**
  * @param {object} options
- * @param {object} options.conversationStore a `createConversationStore()` instance
+ * @param {object} [options.conversationStore] a `createConversationStore()` instance
  */
 export function createConversationDeliverySender({ conversationStore } = {}) {
   if (!conversationStore || typeof conversationStore.appendMessage !== "function") {
     throw new TypeError("createConversationDeliverySender requires a conversation store");
   }
 
+  /**
+   * @param {{receiveIdType?: string, receiveId?: string, text?: string, accountId?: string,
+   *   runId?: string, segmentIndex?: number}} [request]
+   */
   return async function send({ receiveIdType, receiveId, text, accountId, runId, segmentIndex = 0 } = {}) {
     if (receiveIdType !== "conversation") {
       throw new DeliveryError(

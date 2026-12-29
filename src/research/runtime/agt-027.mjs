@@ -117,6 +117,7 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
   }
   return {
     portVersion: RUNTIME_PORT_VERSION,
+    /** @param {Partial<import("../port.mjs").AgentRunSpec>} [spec] */
     async runAgent({ systemPrompt, prompt, customTools, limits = {}, signal, onEvent, model, images, metadata } = {}) {
       const tools = Array.isArray(customTools) ? customTools : [];
       const names = tools.map((tool) => tool.name).filter((name) => typeof name === "string");
