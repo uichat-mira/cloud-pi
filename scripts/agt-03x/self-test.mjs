@@ -2,7 +2,7 @@
 /**
  * 离线自测入口：把 A/B/C/D + preflight 的 `--offline` 行为一次性跑完并留证。
  *
- *   node scripts/agt-03x/self-test.mjs            # 默认写 docs/evidence/wecom-v1/offline-selftest.txt
+ *   node scripts/agt-03x/self-test.mjs            # 默认只打印，--out <file> 显式保存
  *   node scripts/agt-03x/self-test.mjs --full     # 追加 C3 全量测试（约 30s）
  *   node scripts/agt-03x/self-test.mjs --no-write # 只打印，不落盘
  *
@@ -29,22 +29,42 @@ const CASES = [
   { name: "A/real-no-creds", argv: ["scripts/agt-03x/a-wecom-live-reply.mjs"], expectExit: 3, expect: /"check":"(?:capability|pre-P\d+)","status":"blocker"/ },
   { name: "B/offline", argv: ["scripts/agt-03x/b-scheduled-research-delivery.mjs", "--offline"], expectExit: 3, expect: /7\/7 bundled cases matched/ },
   { name: "B/real-no-creds", argv: ["scripts/agt-03x/b-scheduled-research-delivery.mjs"], expectExit: 3, expect: /"check":"api","status":"blocker"/ },
-  { name: "C/offline", argv: ["scripts/agt-03x/c-feishu-regression.mjs"], expectExit: 3, expect: /"check":"C1","status":"pass"/ },
-  { name: "C/all-suites-pass", argv: ["scripts/agt-03x/c-feishu-regression.mjs"], expectExit: 3, expect: /"check":"C5","status":"pass"/ },
-  { name: "D/offline", argv: ["scripts/agt-03x/d-failure-modes.mjs"], expectExit: 3, expect: /"check":"D8","status":"pass"/ },
-  { name: "D/wecom-absent", argv: ["scripts/agt-03x/d-failure-modes.mjs"], expectExit: 3, expect: /"check":"D1-wecom","status":"blocker"/ },
+  {
+    name: "C/offline",
+    argv: ["scripts/agt-03x/c-feishu-regression.mjs"],
+    expectExit: 3,
+    expect: [/"check":"C1","status":"pass"/, /"check":"C5","status":"pass"/],
+  },
+  {
+    name: "D/offline",
+    argv: ["scripts/agt-03x/d-failure-modes.mjs"],
+    expectExit: 3,
+    expect: [
+      /"check":"D1-wecom","status":"pass"/,
+      /"check":"D3-wecom","status":"pass"/,
+      /"check":"D6","status":"pass"/,
+      /"check":"D8","status":"pass"/,
+      /"check":"D2-wrong-secret","status":"blocker"/,
+    ],
+  },
 ];
 
-function runCase(testCase) {  const started = Date.now();
+function runCase(testCase, home) {
+  const started = Date.now();
+  // The negative checks must never inherit channel, provider or API credentials.
+  const env = { FORCE_COLOR: "0", HOME: home, USERPROFILE: home };
+  for (const key of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "GUANLAN_DIR", "NODE_DISABLE_COMPILE_CACHE"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
   const result = spawnSync(process.execPath, testCase.argv, {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 600_000,
-    env: { ...process.env, FORCE_COLOR: "0" },
+    env,
   });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   const exitOk = result.status === testCase.expectExit;
-  const textOk = testCase.expect.test(output);
+  const textOk = [testCase.expect].flat().every((pattern) => pattern.test(output));
   const noPass = !/"event":"result"[^\n]*"status":"pass"/.test(output);
   return {
     ...testCase,
@@ -168,9 +188,14 @@ async function main() {
   }
 
   const results = [];
-  for (const testCase of cases) {
-    process.stderr.write(`running ${testCase.name} ...\n`);
-    results.push(runCase(testCase));
+  const home = mkdtempSync(join(tmpdir(), "cloud-pi-selftest-"));
+  try {
+    for (const testCase of cases) {
+      process.stderr.write('running ' + testCase.name + ' ...\n');
+      results.push(runCase(testCase, home));
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 
   const unitRows = runUnitCases();
@@ -211,8 +236,8 @@ async function main() {
 
   const subprocessFailures = results.filter((row) => !row.pass);
   const unitFailures = unitRows.filter((row) => !row.pass);
-  const out = options.out ?? join(ROOT, "docs", "evidence", "wecom-v1", "offline-selftest.txt");
-  if (!options.noWrite) {
+  const out = options.out;
+  if (out && !options.noWrite) {
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, report, "utf8");
     process.stdout.write(

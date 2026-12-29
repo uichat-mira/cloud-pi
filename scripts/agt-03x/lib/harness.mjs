@@ -178,17 +178,17 @@ function assertWhitelisted(record) {
 }
 
 /**
- * Append-only JSONL writer. `emit` validates every record against the
+ * Stdout by default. Append JSONL only to an explicitly requested path. `emit` validates every record against the
  * whitelist before it touches the disk.
  */
 export function createEvidence(path, { scenario } = {}) {
-  mkdirSync(dirname(path), { recursive: true });
+  if (path) mkdirSync(dirname(path), { recursive: true });
   return {
     path,
     emit(record) {
       const event = { scenario, at: new Date().toISOString(), ...record };
       assertWhitelisted(event);
-      appendFileSync(path, `${JSON.stringify(event)}\n`, "utf8");
+      if (path) appendFileSync(path, `${JSON.stringify(event)}\n`, "utf8");
       process.stdout.write(`${JSON.stringify(event)}\n`);
       return event;
     },

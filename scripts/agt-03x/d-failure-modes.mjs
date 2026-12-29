@@ -6,9 +6,8 @@
  *   node scripts/agt-03x/d-failure-modes.mjs --dry-run   # 打印计划
  *
  * 离线部分全部真实执行（真实 `node --test` 套件、真实 api-smoke / scheduler-poc、
- * 真实源码扫描与日志扫描）；企业微信专属负例（D1/D2/D3/D6 的企微侧）在 t6 交付
- * 前一律 `blocker`，不记为通过。D2 的「错误凭证」真实变体需要真实 app id，
- * 缺凭证时同样是 blocker。
+ * 真实源码扫描与日志扫描）。企业微信策略、重复消息与 /stop 用例离线执行。
+ * 错误凭证的真实变体仍须独立实测。
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +39,9 @@ function suiteCheck(id, label, files, { min = 1, timeoutMs = 120_000 } = {}) {
   if (!summary) return { check: check(id, "fail", `${label}: no TAP summary (exit ${result.exitCode})`), result };
   if ((summary.fail ?? 1) !== 0) {
     return { check: check(id, "fail", `${label}: fail=${summary.fail} (${failing.slice(0, 2).join(" | ")})`), result };
+  }
+  if (result.exitCode !== 0 || summary.pass !== summary.tests) {
+    return { check: check(id, "fail", label + ": incomplete TAP run"), result };
   }
   if (summary.tests < min) return { check: check(id, "fail", `${label}: tests=${summary.tests} < ${min}`), result };
   return { check: check(id, "pass", `${label}: tests=${summary.tests} fail=0 duration_ms=${summary.durationMs}`), result };
@@ -123,22 +125,22 @@ async function main() {
     return EXIT.PASS;
   }
   const timeoutMs = Number(options.timeoutMs ?? 120_000);
-  const evidence = createEvidence(options.evidence ?? join(ROOT, "poc", "evidence", "agt-03x-scenario-d.jsonl"), {
+  const evidence = createEvidence(options.evidence, {
     scenario: SCENARIO,
   });
   evidence.emit({ event: "start", mode: options.dryRun ? "dry-run" : "offline", detail: `head=${gitHead() ?? "unknown"}` });
 
   if (options.dryRun) {
     const plan = [
-      "D1 tests/agt-029-policy.test.mjs + agt-029-channel.test.mjs",
+      "D1 Feishu and WeCom policy + channel",
       "D2 node src/channels/feishu/server.mjs with empty config (expect exit 2)",
-      "D3 tests/agt-029-dedupe.test.mjs",
+      "D3 Feishu and WeCom dedupe",
       "D4 node scripts/agt-034/api-smoke.mjs + scripts/scheduler-poc-evidence.mjs",
       "D5 tests/agt-033-transport.test.mjs",
-      "D6 tests/agt-038-wecom-cancel.test.mjs (t6, absent)",
+      "D6 WeCom /stop (active, idle, queued)",
       "D8 scan poc/evidence + docs/evidence for secret patterns",
     ];
-    evidence.emit({ event: "plan", mode: "dry-run", detail: plan.join(" ; ").slice(0, 300) });
+    for (const detail of plan) evidence.emit({ event: "plan", mode: "dry-run", detail });
     return report(evidence, {
       scenario: SCENARIO,
       mode: "dry-run",
@@ -153,8 +155,11 @@ async function main() {
   evidence.emit({ event: "suite", check: d1.check.check, status: d1.check.status, durationMs: d1.result.durationMs, detail: d1.check.detail });
   checks.push(d1.check);
 
-  // D1 wecom counterpart - requires t6.
-  checks.push(check("D1-wecom", "blocker", "WeCom negative cases do not exist yet (t6)"));
+  const wecomChannel = "tests/agt-036-channel.test.mjs";
+  const policy = suiteCheck("D1-wecom", "wecom-policy", [
+    "--test-name-pattern=decideWecomRoute:|policy rejections", "tests/agt-036-events.test.mjs", wecomChannel,
+  ], { min: 5, timeoutMs });
+  checks.push(policy.check);
 
   // D2 - 无效配置 fail closed
   const d2 = configFailClosed(timeoutMs);
@@ -173,6 +178,9 @@ async function main() {
   const d3 = suiteCheck("D3", "dedupe", ["tests/agt-029-dedupe.test.mjs"], { min: 4, timeoutMs });
   evidence.emit({ event: "suite", check: d3.check.check, status: d3.check.status, durationMs: d3.result.durationMs, detail: d3.check.detail });
   checks.push(d3.check);
+  checks.push(suiteCheck("D3-wecom", "wecom-dedupe", [
+    "--test-name-pattern=re-delivered callback", wecomChannel,
+  ], { timeoutMs }).check);
 
   // D4 - 重启后调度/投递幂等，进行中 trigger 标 interrupted
   const smoke = runCommand({ label: "api-smoke", argv: ["node", "scripts/agt-034/api-smoke.mjs"], timeoutMs: 120_000 });
@@ -206,8 +214,10 @@ async function main() {
   evidence.emit({ event: "suite", check: d5.check.check, status: d5.check.status, durationMs: d5.result.durationMs, detail: d5.check.detail });
   checks.push(d5.check);
 
-  // D6 - 企业微信 /stop 取消语义：t6 未交付
-  checks.push(check("D6", "blocker", "WeCom /stop cancellation cases do not exist yet (t6)"));
+  // Active cancellation, an idle /stop and queued work must all run.
+  checks.push(suiteCheck("D6", "wecom-stop", [
+    "--test-name-pattern=/stop", wecomChannel,
+  ], { min: 3, timeoutMs }).check);
 
   // D8 - 证据与日志本身不泄露
   const scan = scanEvidenceDirs();

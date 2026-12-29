@@ -290,8 +290,7 @@ async function main() {
   if (options.offline && options.dryRun) throw new UsageError("--offline and --dry-run are mutually exclusive");
 
   const evidenceIn = options.evidenceIn ?? join(ROOT, "poc", "evidence", "agt-036-live.jsonl");
-  const evidenceOut = options.evidence ?? join(ROOT, "poc", "evidence", "agt-03x-scenario-a.jsonl");
-  const evidence = createEvidence(evidenceOut, { scenario: SCENARIO });
+  const evidence = createEvidence(options.evidence, { scenario: SCENARIO });
   const allowedTools = options.allowedTools ?? [];
   evidence.emit({
     event: "start",
