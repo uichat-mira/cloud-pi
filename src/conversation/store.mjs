@@ -429,6 +429,7 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
     runId = null,
     status = "done",
     attachmentIds,
+    deliverySegmentIndex,
   }) {
     return withLock(`${accountId}\u0000${conversationId}`, async () => {
       const conversation = await readConversation(accountId, conversationId);
@@ -436,6 +437,16 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         throw new ConversationStoreError(CONVERSATION_ERROR.NOT_FOUND, `conversation not found: ${conversationId}`);
       }
       const existing = await readMessageRecords(accountId, conversationId);
+      // Compare and append under the same conversation lock. Pre-segmentation
+      // receipts have no index and represent only the first segment.
+      if (deliverySegmentIndex !== undefined) {
+        if (role !== "assistant" || !runId || !Number.isSafeInteger(deliverySegmentIndex) || deliverySegmentIndex < 0) {
+          throw new ConversationStoreError(CONVERSATION_ERROR.INVALID_REQUEST, "invalid scheduled delivery segment");
+        }
+        const prior = existing.find((message) => message.runId === runId && message.role === "assistant"
+          && (message.deliverySegmentIndex ?? 0) === deliverySegmentIndex);
+        if (prior) return clone(prior);
+      }
       const seq = (existing.at(-1)?.seq ?? 0) + 1;
       const record = {
         messageId: generateMessageId({ now: clock() }),
@@ -447,11 +458,18 @@ export function createConversationStore({ stateDir, env = process.env, now = () 
         runId,
         status,
         seq,
+        ...(deliverySegmentIndex !== undefined ? { deliverySegmentIndex } : {}),
         ...(attachmentIds !== undefined ? { attachmentIds: validateMessageAttachmentIds(attachmentIds) } : {}),
       };
       assertMessageShape(record, { expectAccountId: accountId, expectConversationId: conversationId });
       await mkdir(messagesDir(accountId, conversationId), { recursive: true });
       await atomicWriteFile(safeJoin(messagesDir(accountId, conversationId), messageFileName(record)), `${JSON.stringify(record)}\n`);
+      if (deliverySegmentIndex !== undefined) {
+        conversation.turnCount += 1;
+        conversation.lastRunId = runId;
+        conversation.updatedAt = record.createdAt;
+        await writeConversation(conversation);
+      }
       return clone(record);
     });
   }

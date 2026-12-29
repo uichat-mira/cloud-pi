@@ -100,7 +100,7 @@ async function setup(t, { port = completedPort(), schedulerOptions = {} } = {}) 
         now,
         researchRunsDir: runsDir,
         senders: {
-          conversation: createConversationDeliverySender({ conversationStore, now }),
+          conversation: createConversationDeliverySender({ conversationStore }),
         },
       },
     });

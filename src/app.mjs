@@ -428,7 +428,7 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       );
     }
     if (!conversationDelivery) {
-      conversationDelivery = createConversationDeliverySender({ conversationStore, now });
+      conversationDelivery = createConversationDeliverySender({ conversationStore });
     }
     return conversationDelivery;
   }
@@ -544,6 +544,9 @@ export function createCloudAgentApp({ env = process.env, log = () => {}, now = (
       const generateRunId = collaborators.generateRunId ?? researchDeps.generateRunId;
       collaborators.generateRunId = generateRunId;
       delivering = await collaborators.createDeliveringScheduler({
+        // start() reconciles after both the conversation store and channels
+        // are ready. A premature attempt could persist a terminal failure.
+        reconcileOnCreate: false,
         schedulerOptions: {
           stateDir: join(appConfig.stateDir, "scheduler"),
           env,
