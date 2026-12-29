@@ -34,6 +34,7 @@ import {
 import { ATTACHMENT_LIMITS } from "../conversation/attachments.mjs";
 import { ASK_LIMITS } from "./ask-service.mjs";
 import { createWindowRateLimiter } from "./rate-limit.mjs";
+import { browserWriteAllowed } from "./browser-write.mjs";
 import { createWebStaticService } from "./web-static.mjs";
 import { WEB_CONTENT_SECURITY_POLICY } from "./web-policy.mjs";
 
@@ -487,18 +488,6 @@ function hasBrowserSession(headers) {
   return typeof readCookie(headers?.cookie, OAUTH_SESSION_COOKIE) === "string";
 }
 
-/**
- * Browser writes need an exact public Origin plus the double-submit CSRF token.
- * A legacy session without the readable cookie still gets the Origin check.
- */
-function browserWriteAllowed(headers, config) {
-  if (headers?.origin !== config.publicOrigin) return false;
-  const cookieToken = readCookie(headers?.cookie, OAUTH_CSRF_COOKIE);
-  if (!cookieToken) return true;
-  const headerToken = headers?.["x-csrf-token"];
-  return typeof headerToken === "string" && headerToken === cookieToken;
-}
-
 function clientAddress(req) {
   const forwarded = req.headers["x-forwarded-for"];
   const first = typeof forwarded === "string" ? forwarded.split(",")[0]?.trim() : "";
@@ -813,19 +802,10 @@ export function createOwnerGateway({
           return respond(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
         }
         if (OAUTH_POST_PATHS.has(oauthPath)) {
-          const origin = req.headers.origin;
-          if (origin !== undefined && origin !== config.publicOrigin) {
+          // An already cleared session can retry logout without a CSRF cookie.
+          if (req.headers.origin !== config.publicOrigin ||
+              (hasBrowserSession(req.headers) && !browserWriteAllowed(req.headers, config.publicOrigin))) {
             return respond(res, 403, { error: "origin_not_allowed" });
-          }
-          // A browser session carries the readable CSRF cookie; never accept a
-          // logout with that cookie but no matching double-submit header.
-          const csrfCookie = readCookie(req.headers.cookie, OAUTH_CSRF_COOKIE);
-          if (csrfCookie) {
-            const headerToken = req.headers["x-csrf-token"];
-            if (origin !== config.publicOrigin ||
-                typeof headerToken !== "string" || headerToken !== csrfCookie) {
-              return respond(res, 403, { error: "origin_not_allowed" });
-            }
           }
         }
         const headers = { [APPLICATION_CLIENT_IP_HEADER]: clientIp };
@@ -866,7 +846,7 @@ export function createOwnerGateway({
         const ticket = INSTANCE_TICKET.test(rawAuth);
         const browser = !ticket && !SESSION.test(rawAuth) && hasBrowserSession(req.headers);
         if (ticket || browser) {
-          if (browser && method !== "GET" && !browserWriteAllowed(req.headers, config)) {
+          if (browser && method !== "GET" && !browserWriteAllowed(req.headers, config.publicOrigin)) {
             return respond(res, 403, { error: "origin_not_allowed" });
           }
           const headers = {};

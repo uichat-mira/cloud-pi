@@ -258,8 +258,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request<ModelDiscoverResult>("POST", "/v1/models/discover", input);
     },
 
-    logout() {
-      return request<void>("POST", "/oauth/logout");
+    async logout(): Promise<{ remoteRevoked: boolean }> {
+      const response = await fetchImpl(`${baseUrl}/oauth/logout`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
+        signal: AbortSignal.timeout(12_000),
+        headers: { accept: "application/json", "x-csrf-token": getCsrfToken() },
+      });
+      if (response.status === 204) return { remoteRevoked: true };
+      if (response.status === 200 && (await response.json()).remoteRevoked === false) {
+        return { remoteRevoked: false };
+      }
+      throw new Error("Logout was not confirmed");
     },
 
     createConversation(title?: string) {

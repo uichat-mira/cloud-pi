@@ -9,6 +9,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { browserHeaders } from "./browser-session.mjs";
 import { createAskService } from "../../src/api/ask-service.mjs";
 import { createConversationService } from "../../src/api/conversation-service.mjs";
 import { createManagementApi } from "../../src/api/server.mjs";
@@ -249,7 +250,7 @@ export async function startApi(t, h, { sessions = { sid_a: ACCOUNT_A, sid_b: ACC
   addCleanupStop(t, () => api.stop().catch(() => {}));
   async function request(method, path, { sid, body, origin } = {}) {
     const headers = { accept: "application/json" };
-    if (sid) headers.cookie = `cloud_pi_session=${sid}`;
+    if (sid) Object.assign(headers, browserHeaders(sid));
     if (origin) headers.origin = origin;
     const init = { method, headers, signal: AbortSignal.timeout(5_000) };
     if (body !== undefined) {

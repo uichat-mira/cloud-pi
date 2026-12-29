@@ -276,6 +276,42 @@ a.button svg {
   border-radius: 16px;
 }
 
+.logout-dialog {
+  width: min(360px, calc(100% - 32px));
+  margin: auto;
+  padding: 24px;
+  background: var(--surface);
+  color: var(--ink);
+  border: var(--card-border);
+  border-radius: 22px;
+  box-shadow: var(--card-shadow);
+}
+
+.logout-dialog::backdrop {
+  background: rgba(29, 26, 21, .35);
+}
+
+.logout-dialog h2 {
+  font-size: 19px;
+  margin: 0;
+}
+
+.logout-dialog p {
+  color: var(--ink-2);
+  line-height: 1.55;
+  margin: 10px 0 20px;
+}
+
+.logout-dialog form {
+  display: flex;
+  gap: 10px;
+}
+
+.logout-dialog button {
+  flex: 1;
+  min-height: 44px;
+}
+
 .centered {
   min-height: 100vh;
   display: grid;

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FeishuBindingCard, QrBindingCard } from "./components/ImBindingCards";
 import { relativeTime } from "./lib/relative-time";
-import { createApiClient, HttpError } from "./api/client";
+import { HttpError } from "./api/client";
 import type {
   AskEventMeta,
   AttachmentKind,
@@ -24,7 +24,6 @@ import {
   IconChat,
   IconChevronRight,
   IconLink,
-  IconLogout,
   IconMe,
   IconMemory,
   IconRefresh,
@@ -68,11 +67,11 @@ import { ErrorNotice } from "./components/ErrorNotice";
 import { AttachmentThumb, AttachmentChips, MessageFiles, type DisplayAttachment } from "./components/MessageAttachments";
 import { ModelManager } from "./components/ModelManager";
 import { phaseLabel, turnMetaText, ToolSteps, type DisplayPhase } from "./components/TurnStatus";
-import { WebClipButton, WebClipLinkRow } from "./components/WebClip";
+import { WebClipLinkRow } from "./components/WebClip";
+import { LogoutButton, SessionGate, type WorkspaceProps } from "./components/SessionGate";
 import { errorInfo, isAbort } from "./lib/request-errors";
 import "./styles.css";
 
-type SessionState = "checking" | "ready" | "anonymous" | "offline";
 type AppView = "chat" | "memory" | "im" | "schedules" | "me";
 
 interface ActiveTurnView {
@@ -120,17 +119,15 @@ function createLocalAttachmentId(): string {
 }
 
 export default function App() {
-  const api = useMemo(() => createApiClient(), []);
+  return <SessionGate Workspace={Workspace} />;
+}
 
+function Workspace({ api, subject, onExpired, onLogout }: WorkspaceProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 860px)").matches);
   const [creating, setCreating] = useState(false);
   const messageList = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
-
-  const [session, setSession] = useState<SessionState>("checking");
-  const [subject, setSubject] = useState("");
-  const [sessionHint, setSessionHint] = useState("");
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -315,10 +312,7 @@ export default function App() {
   }
 
   async function handleAuthLoss() {
-    setModelManagerOpen(false);
-    setSession("anonymous");
-    setSessionHint("登录状态已失效，请重新使用 Mira ID 登录。");
-    stopActiveTurn();
+    if (mountedRef.current) onExpired();
   }
 
   async function loadFirstPage() {
@@ -364,46 +358,27 @@ export default function App() {
     setModelManagerOpen(true);
   }
 
-  async function bootstrap() {
-    setSession("checking");
-    setSessionHint("");
-    try {
-      const view = await api.getSession();
-      if (!mountedRef.current) return;
-      setSubject(view.subject);
-      setSession("ready");
-      void loadModels();
-      await loadFirstPage();
-    } catch (error) {
-      if (!mountedRef.current) return;
-      if (error instanceof HttpError && error.needsLogin) {
-        setSession("anonymous");
-        return;
-      }
-      setSession("offline");
-    }
-  }
-
   useEffect(() => {
-    void bootstrap();
-    // The bootstrap has no reactive inputs; API/setters are stable for this page.
+    void loadModels();
+    void loadFirstPage();
+    // Each session mounts a new workspace with its own requests and drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (session !== "ready" || view !== "im") return undefined;
+    if (view !== "im") return undefined;
     void loadImBindings();
     const timer = window.setInterval(() => {
       if (!imBusy) void loadImBindings();
     }, 5_000);
     return () => window.clearInterval(timer);
-    // Polling deliberately depends only on the view and session; loadImBindings
+    // Polling deliberately depends only on the view; loadImBindings
     // reads the current account through the API client.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, view]);
+  }, [view]);
 
   useEffect(() => {
-    if (session !== "ready" || view !== "im") return undefined;
+    if (view !== "im") return undefined;
     const active = (["qq", "wechat"] as const)
       .map((platform) => imQr[platform])
       .filter((item): item is ImQrBindView => Boolean(item) && (item?.status === "pending" || item?.status === "scanned"));
@@ -416,10 +391,10 @@ export default function App() {
     return () => window.clearInterval(timer);
     // Polling depends on the current QR tasks; the API client is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, view, imQr]);
+  }, [view, imQr]);
 
   useEffect(() => {
-    if (session !== "ready" || view !== "im") return undefined;
+    if (view !== "im") return undefined;
     if (
       !imFeishuQr ||
       (imFeishuQr.status !== "pending" && imFeishuQr.status !== "qr_ready" && imFeishuQr.status !== "polling")
@@ -432,7 +407,7 @@ export default function App() {
     return () => window.clearInterval(timer);
     // Polling depends on the current registration; the API client is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, view, imFeishuQr]);
+  }, [view, imFeishuQr]);
 
   async function loadMoreConversations() {
     if (!nextCursor || listLoading) return;
@@ -1271,7 +1246,7 @@ export default function App() {
           ? "会话及相关记忆已删除。"
           : "会话已删除；由它产生的记忆已保留，来源链接会显示为已删除。",
       );
-        if (memoryLoaded) void loadMemories({ limit: memoryLimit });
+      if (memoryLoaded) void loadMemories({ limit: memoryLimit });
     } catch (error) {
       if (error instanceof HttpError && error.needsLogin) {
         await handleAuthLoss();
@@ -1288,39 +1263,6 @@ export default function App() {
       }
       if (!isAbort(error)) setActionError(errorInfo(error));
     }
-  }
-
-  async function logout() {
-    try {
-      await api.logout();
-    } catch {
-      // A local logout still drops the UI state; the session cookie is cleared
-      // best-effort by the server. Never retain conversation data in the view.
-    }
-    stopActiveTurn();
-    releasePendingAttachments();
-    clearAttachmentHistory();
-    setSession("anonymous");
-    setSubject("");
-    setView("chat");
-    setConversations([]);
-    setNextCursor(null);
-    setSelectedId(null);
-    setConversation(null);
-    setMessages([]);
-    setActiveTurn(null);
-    setMemories([]);
-    setMemoryTotal(0);
-    setMemoryLimit(MEMORY_PAGE_SIZE);
-    setMemoryLoaded(false);
-    setMemoryError(null);
-    setMemoryNotice(null);
-    setDeletingMemoryId(null);
-    setDeleteConfirmOpen(false);
-    setTurnMetas({});
-    setLastTurnTools(null);
-    setModelManagerOpen(false);
-    setModelMenuOpen(false);
   }
 
   const cancellable =
@@ -1348,60 +1290,6 @@ export default function App() {
     draft.trim() !== "" &&
     !hasPendingUpload &&
     !hasPendingFailure;
-
-  if (session === "checking") {
-    return (
-      <div className="auth-shell">
-        <div className="auth-topbar">
-          <WebClipButton />
-        </div>
-        <main className="auth-main">
-          <div className="auth-card card">
-            <h1><BrandLogo /></h1>
-            <p>正在检查登录状态…</p>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  if (session === "anonymous") {
-    return (
-      <div className="auth-shell">
-        <div className="auth-topbar">
-          <WebClipButton />
-        </div>
-        <main className="auth-main">
-          <div className="auth-card card">
-            <h1><BrandLogo /></h1>
-            <p>{sessionHint || "需要 Mira ID 登录后才能使用云 Agent 对话。"}</p>
-            <a className="primary button" href="/oauth/start">
-              使用 Mira ID 登录
-            </a>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  if (session === "offline") {
-    return (
-      <div className="auth-shell">
-        <div className="auth-topbar">
-          <WebClipButton />
-        </div>
-        <main className="auth-main">
-          <div className="auth-card card">
-            <h1><BrandLogo /></h1>
-            <p>暂时无法连接 Cloud Pi 服务。</p>
-            <button type="button" className="secondary" onClick={() => void bootstrap()}>
-              重新连接
-            </button>
-          </div>
-        </main>
-      </div>
-    );
-  }
 
   const activeTab: "chat" | "memory" | "schedules" | "me" =
     view === "chat" ? "chat" : view === "memory" ? "memory" : view === "schedules" ? "schedules" : "me";
@@ -1736,18 +1624,7 @@ export default function App() {
               <div className="me-group">
                 <h3>通用</h3>
                 <div className="me-card">
-                  <button type="button" className="me-row danger-row" onClick={() => void logout()}>
-                    <span className="me-row-icon" aria-hidden="true">
-                      <IconLogout />
-                    </span>
-                    <span className="me-row-body">
-                      <span>退出登录</span>
-                      <span className="me-row-sub">退出当前 Mira 账号</span>
-                    </span>
-                    <span className="me-row-chevron" aria-hidden="true">
-                      <IconChevronRight />
-                    </span>
-                  </button>
+                  <LogoutButton onConfirm={onLogout} />
                 </div>
               </div>
 

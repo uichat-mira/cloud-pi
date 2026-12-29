@@ -7,7 +7,7 @@
  * the scheduler stub used by the management API.
  */
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -158,6 +158,30 @@ test("AGT-108 identity is generated once, persisted 0600 and reused on restart",
   assert.equal(second.appId, first.appId);
   assert.equal(second.appSecret, first.appSecret);
   assert.equal(warnings.length, 0);
+});
+
+test("AGT-108 concurrent first starts share one registration that survives a restart", async (t) => {
+  const stateDir = await tempDir(t);
+  const starts = await Promise.all(Array.from({ length: 8 }, () => loadOrCreateApplicationIdentity({ stateDir })));
+  assert.equal(starts.filter((identity) => identity.created).length, 1);
+  const restarted = await loadOrCreateApplicationIdentity({ stateDir });
+  assert.equal(restarted.created, false);
+  const service = createMiraApplicationService({ identity: restarted });
+  for (const { appId, appSecret } of starts) {
+    assert.equal(service.manifest.appId, appId);
+    assert.ok(service.verifyCredentials(appId, appSecret));
+  }
+  assert.deepEqual(await readdir(stateDir), [APPLICATION_IDENTITY_FILE]);
+});
+
+test("AGT-108 a damaged identity blocks startup without rotating the registration", async (t) => {
+  const stateDir = await tempDir(t);
+  const file = join(stateDir, APPLICATION_IDENTITY_FILE);
+  for (const contents of ["{", "{}"]) {
+    await writeFile(file, contents, { mode: 0o600 });
+    await assert.rejects(loadOrCreateApplicationIdentity({ stateDir }), { code: "app_identity_invalid" });
+    assert.equal(await readFile(file, "utf8"), contents);
+  }
 });
 
 test("AGT-108 an over-broad identity file is tightened without changing identity", async (t) => {

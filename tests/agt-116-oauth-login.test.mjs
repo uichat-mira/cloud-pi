@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,7 +19,9 @@ import {
   MIRA_OAUTH_ISSUER,
   MIRA_OAUTH_LOGOUT_PATH,
   MIRA_OAUTH_TOKEN_PATH,
+  OAUTH_CSRF_COOKIE,
   OAUTH_SESSION_COOKIE,
+  readCookie,
 } from "../src/mira/oauth.mjs";
 import { addCleanupStop, useTempDir } from "./helpers/temp-app.mjs";
 
@@ -59,7 +61,7 @@ function jsonResponse(data, status = 200) {
   };
 }
 
-function createAuthFetch({ token, session } = {}) {
+function createAuthFetch({ token, session, logout = 204 } = {}) {
   const calls = [];
   async function fetchImpl(url, init = {}) {
     const call = {
@@ -75,7 +77,10 @@ function createAuthFetch({ token, session } = {}) {
     if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_APPLICATION_SESSION_PATH}`) {
       return session instanceof Error ? Promise.reject(session) : jsonResponse(session);
     }
-    if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_LOGOUT_PATH}`) return { status: 204 };
+    if (url === `${AUTH_ORIGIN}${MIRA_OAUTH_LOGOUT_PATH}`) {
+      if (logout instanceof Error) throw logout;
+      return { status: logout };
+    }
     return jsonResponse({ error: "not_found" }, 404);
   }
   return { calls, fetchImpl };
@@ -157,6 +162,23 @@ function cookieFrom(response) {
   const header = response.headers.get("set-cookie") ?? "";
   const match = new RegExp(`${OAUTH_SESSION_COOKIE}=([^;]+)`).exec(header);
   return { header, sessionId: match?.[1] ?? null };
+}
+
+function browserHeaders(login) {
+  const cookie = login.headers.getSetCookie().map((line) => line.split(";", 1)[0]).join("; ");
+  const csrf = readCookie(cookie, OAUTH_CSRF_COOKIE);
+  assert.ok(csrf);
+  return { cookie, origin: PUBLIC_ORIGIN, "x-csrf-token": csrf };
+}
+
+async function loggedIn(t, { clock = createClock("2026-12-11T04:00:00Z"), ...options } = {}) {
+  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now), ...options });
+  const api = await startApi(t, { auth, clock });
+  const start = await fetch(`${api.base}/oauth/start`, { redirect: "manual" });
+  const state = startUrl(start).searchParams.get("state");
+  const login = await fetch(`${api.base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  return { ...api, auth, login, headers: browserHeaders(login) };
 }
 
 function startUrl(response) {
@@ -362,23 +384,10 @@ test("AGT-116 success sets a secure cookie, stores the token server-side and nev
 });
 
 test("AGT-116 logout revokes the Mira ID session and clears local state and cookie", async (t) => {
-  const clock = createClock("2026-12-11T04:00:00Z");
-  const auth = createAuthFetch({ token: tokenPayload(clock.now), session: sessionPayload(clock.now) });
-  const { base, oauthDir } = await startApi(t, { auth, clock });
-
-  const start = await fetch(`${base}/oauth/start`, { redirect: "manual" });
-  const state = startUrl(start).searchParams.get("state");
-  const login = await fetch(`${base}/oauth/callback?state=${state}&code=abc`, { redirect: "manual" });
-  const cookie = cookieFrom(login);
+  const { base, oauthDir, headers, auth } = await loggedIn(t);
   assert.equal((await sessionFiles(oauthDir)).length, 1);
 
-  const logout = await fetch(`${base}/oauth/logout`, {
-    method: "POST",
-    headers: {
-      cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}`,
-      origin: PUBLIC_ORIGIN,
-    },
-  });
+  const logout = await fetch(`${base}/oauth/logout`, { method: "POST", headers });
   assert.equal(logout.status, 204);
   const cleared = cookieFrom(logout);
   assert.match(cleared.header, /Max-Age=0/);
@@ -388,10 +397,112 @@ test("AGT-116 logout revokes the Mira ID session and clears local state and cook
   assert.equal(revoke.method, "POST");
   assert.equal(revoke.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
 
-  const after = await fetch(`${base}/oauth/session`, {
-    headers: { cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}` },
-  });
+  const after = await fetch(`${base}/oauth/session`, { headers });
   assert.equal(after.status, 401);
+  const repeat = await fetch(`${base}/oauth/logout`, { method: "POST", headers });
+  assert.equal(repeat.status, 204);
+  assert.equal(auth.calls.filter((call) => call.url.endsWith(MIRA_OAUTH_LOGOUT_PATH)).length, 1);
+});
+
+test("AGT-116 confirmation can shorten both cookie and stored lifetime but never extend the cap", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const session = sessionPayload(clock.now, { expiresAt: new Date(clock.now() + 90_000).toISOString() });
+  const { base, headers, login, oauthDir } = await loggedIn(t, { clock, session });
+  assert.match(cookieFrom(login).header, /Max-Age=90\b/);
+  session.expiresAt = new Date(clock.now() + 30_000).toISOString();
+  const shorter = await fetch(`${base}/oauth/session`, { headers });
+  assert.equal((await shorter.json()).expiresAt, session.expiresAt);
+  assert.match(cookieFrom(shorter).header, /Max-Age=30\b/);
+  session.expiresAt = new Date(clock.now() + 60_000).toISOString();
+  clock.advance(30_000);
+  assert.equal((await fetch(`${base}/oauth/session`, { headers })).status, 401);
+  assert.deepEqual(await sessionFiles(oauthDir), []);
+});
+
+test("AGT-116 a failed remote confirmation neither deletes the session nor renews its idle window", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  let offline = false;
+  const session = () => {
+    if (offline) throw new Error("offline");
+    return sessionPayload(clock.now);
+  };
+  const { base, headers, oauthDir } = await loggedIn(t, { clock, session });
+  clock.advance(25 * 60_000);
+  offline = true;
+  const result = await fetch(`${base}/oauth/session`, { headers });
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.has("set-cookie"), false);
+  assert.equal((await sessionFiles(oauthDir)).length, 1);
+  offline = false;
+  clock.advance(6 * 60_000);
+  assert.equal((await fetch(`${base}/oauth/session`, { headers })).status, 401);
+});
+
+test("AGT-116 a changed Mira ID identity invalidates the local session without switching accounts", async (t) => {
+  const clock = createClock("2026-12-11T04:00:00Z");
+  const session = sessionPayload(clock.now);
+  const { base, headers, oauthDir } = await loggedIn(t, { clock, session });
+  session.subject = "account-other";
+  const result = await fetch(`${base}/oauth/session`, { headers });
+  assert.equal(result.status, 401);
+  assert.match(cookieFrom(result).header, /Max-Age=0/);
+  assert.deepEqual(await sessionFiles(oauthDir), []);
+});
+
+test("AGT-116 logout wins over a pending application session confirmation", { timeout: 10_000 }, async (t) => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const clock = createClock("2026-12-11T04:00:00Z");
+  let hold = false;
+  async function session() {
+    if (hold) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return sessionPayload(clock.now);
+  }
+  const { base, headers, oauthDir } = await loggedIn(t, { clock, session });
+  hold = true;
+  const pending = fetch(`${base}/oauth/session`, { headers });
+  await entered.promise;
+  try {
+    const logout = await fetch(`${base}/oauth/logout`, { method: "POST", headers, signal: AbortSignal.timeout(5_000) });
+    assert.equal(logout.status, 204);
+  } finally {
+    resume.resolve();
+  }
+  const result = await pending;
+  assert.equal(result.status, 401);
+  assert.doesNotMatch(cookieFrom(result).header, /Max-Age=[1-9]/);
+  assert.deepEqual(await sessionFiles(oauthDir), []);
+});
+
+test("AGT-116 unconfirmed remote logout still invalidates the local session", async (t) => {
+  for (const logout of [503, new Error("offline")]) {
+    const { base, headers, oauthDir } = await loggedIn(t, { logout });
+    const result = await fetch(`${base}/oauth/logout`, { method: "POST", headers });
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { remoteRevoked: false });
+    assert.match(cookieFrom(result).header, /Max-Age=0/);
+    assert.deepEqual(await sessionFiles(oauthDir), []);
+    assert.equal((await fetch(`${base}/oauth/session`, { headers })).status, 401);
+  }
+});
+
+test("AGT-116 a local storage failure keeps logout retryable", async (t) => {
+  const { base, headers, auth, oauthDir } = await loggedIn(t);
+  // A directory at the file path fails removal even when tests run as root.
+  const file = join(oauthDir, (await sessionFiles(oauthDir))[0]);
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  const result = await fetch(`${base}/oauth/logout`, { method: "POST", headers });
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.has("set-cookie"), false);
+  assert.equal(auth.calls.some((call) => call.url.endsWith(MIRA_OAUTH_LOGOUT_PATH)), false);
+  await rmdir(file);
+  await rename(file + ".saved", file);
+  assert.equal((await fetch(`${base}/oauth/logout`, { method: "POST", headers })).status, 204);
+  assert.deepEqual(await sessionFiles(oauthDir), []);
 });
 
 test("AGT-116 gateway exposes OAuth publicly while keeping /v1 owner auth", async (t) => {
@@ -446,10 +557,7 @@ test("AGT-116 gateway exposes OAuth publicly while keeping /v1 owner auth", asyn
 
   const logout = await fetch(`${gatewayBase}/oauth/logout`, {
     method: "POST",
-    headers: {
-      cookie: `${OAUTH_SESSION_COOKIE}=${cookie.sessionId}`,
-      origin: PUBLIC_ORIGIN,
-    },
+    headers: browserHeaders(login),
   });
   assert.equal(logout.status, 204);
 
