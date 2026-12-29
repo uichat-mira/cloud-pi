@@ -589,7 +589,7 @@ export function createAskService({
     }
     if (grant) quotaGrants.set(runKey(ownerAccountId, run.runId), grant);
 
-    startExecution(ownerAccountId, run.runId, input.prompt, extras.customTools, extras.model, extras.images);
+    startExecution(ownerAccountId, run.runId, input, extras);
     const current = (await readRun(ownerAccountId, run.runId)) ?? run;
     return { ...toAskView(current), eventsUrl: eventUrl(run.runId), reused: false };
   }
@@ -625,7 +625,7 @@ export function createAskService({
     return await createNew(ownerAccountId, input, nowDate, nowMs, null, extras);
   }
 
-  function startExecution(ownerAccountId, runId, prompt, customTools, model, images) {
+  function startExecution(ownerAccountId, runId, input, extras) {
     const key = runKey(ownerAccountId, runId);
     const controller = new AbortController();
     activeRuns.set(key, controller);
@@ -634,13 +634,13 @@ export function createAskService({
         activeRuns.delete(key);
         return;
       }
-      void execute(ownerAccountId, runId, prompt, controller, customTools, model, images).catch((error) => {
+      void execute(ownerAccountId, runId, input, controller, extras).catch((error) => {
         logger.warn?.(`ask: execution failed (${error?.name ?? "Error"})`);
       });
     });
   }
 
-  async function execute(ownerAccountId, runId, prompt, controller, customTools, model, images) {
+  async function execute(ownerAccountId, runId, { prompt, maxOutputTokens }, controller, { customTools, model, images }) {
     const key = runKey(ownerAccountId, runId);
     if (terminalOps.has(key)) {
       activeRuns.delete(key);
@@ -650,6 +650,7 @@ export function createAskService({
     try {
       record = await runtime.run(prompt, {
         signal: controller.signal,
+        maxOutputTokens,
         customTools,
         ...(model ? { model } : {}),
         ...(Array.isArray(images) && images.length > 0 ? { images } : {}),

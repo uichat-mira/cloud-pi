@@ -51,6 +51,7 @@ export function mapAgentRuntimeRecord(record) {
   const toolCalls = Array.isArray(raw.toolCalls) ? raw.toolCalls : [];
   return {
     status: STATUS_MAP[raw.status] ?? "failed",
+    ...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
     text: typeof raw.text === "string" ? raw.text : "",
     // AGT-027's run record always carries numeric token stats (0 when absent),
     // so usage is provider-reported by contract.
@@ -86,7 +87,7 @@ export function mapAgentRuntimeRecord(record) {
  * Build an AGT-027 config from a registry-selected model descriptor. The
  * descriptor is server-owned; it is never logged or placed in a run record.
  */
-function selectedModelConfig(model, limits, env = process.env) {
+function selectedModelConfig(model, env = process.env) {
   if (!model || typeof model !== "object") return undefined;
   const config = {
     baseUrl: model.baseUrl,
@@ -103,9 +104,6 @@ function selectedModelConfig(model, limits, env = process.env) {
   };
   const runTimeoutMs = typeof env?.CLOUD_PI_RUN_TIMEOUT_MS === "string" ? env.CLOUD_PI_RUN_TIMEOUT_MS.trim() : "";
   if (runTimeoutMs) config.runTimeoutMs = runTimeoutMs;
-  if (Number.isFinite(limits.maxToolCalls)) {
-    config.maxToolCalls = Math.max(1, Math.trunc(limits.maxToolCalls));
-  }
   return config;
 }
 
@@ -125,13 +123,16 @@ export function createAgt027RuntimePort({ module, env = process.env } = {}) {
       // Research must not load a repository AGENTS.md into the model context.
       const cwd = mkdtempSync(join(tmpdir(), "cloud-pi-research-cwd-"));
       try {
-        const config = selectedModelConfig(model, limits, env) ??
-          (() => {
-            const baseConfig = typeof module.loadConfig === "function" ? module.loadConfig(env) : undefined;
-            return baseConfig && Number.isFinite(limits.maxToolCalls)
-              ? { ...baseConfig, maxToolCalls: Math.max(1, Math.trunc(limits.maxToolCalls)) }
-              : baseConfig;
-          })();
+        const base = selectedModelConfig(model, env) ?? module.loadConfig?.(env);
+        // The registry may share a descriptor across runs. Apply limits to
+        // this session only, before Pi registers the provider and model.
+        const config = base && { ...base };
+        if (config && Number.isFinite(limits.maxToolCalls)) {
+          config.maxToolCalls = Math.max(1, Math.trunc(limits.maxToolCalls));
+        }
+        if (config && Number.isSafeInteger(limits.maxOutputTokens) && limits.maxOutputTokens > 0) {
+          config.maxOutputTokens = Math.min(config.maxOutputTokens ?? Infinity, limits.maxOutputTokens);
+        }
         // Never hand images to a config that does not declare image input: Pi
         // would downgrade them to a placeholder instead of failing the run.
         if (Array.isArray(images) && images.length > 0 && config?.supportsVision !== true) {

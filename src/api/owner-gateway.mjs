@@ -879,7 +879,8 @@ export function createOwnerGateway({
             }
           }
           const isAttachmentUpload = /^\/v1\/conversations\/[^/]+\/attachments$/.test(path);
-          const maxBody = isAskPath(path)
+          const isConversationMessage = method === "POST" && /^\/v1\/conversations\/[^/]+\/messages$/.test(path);
+          const maxBody = isAskPath(path) || isConversationMessage
             ? ASK_MAX_BODY
             : isAttachmentUpload
               ? ATTACHMENT_MAX_BODY
