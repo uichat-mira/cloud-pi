@@ -362,3 +362,38 @@ test("AGT-102: the 2MB cap keeps the newest events and expires the pruned prefix
   assert.equal(fromOldest.at(-1).seq, 22);
   assert.deepEqual((await store.readEvents(ACCOUNT, RUN, 23)), []);
 });
+
+for (const [status, frame] of [
+  ["done", { type: "done", data: { finishReason: "length", usage: { outputTokens: 3 } } }],
+  ["error", { type: "error", data: { code: "UPSTREAM_FAILED" } }],
+  ["cancelled", { type: "error", data: { code: "CANCELLED" } }],
+]) {
+  test("recovery respects an already durable terminal frame: " + status, async (t) => {
+    const { stateDir, store } = await tempState(t);
+    await store.createAskRun({ accountId: ACCOUNT, runId: RUN });
+    await appendDeltas(store, 2);
+    const saved = await store.appendEvent(ACCOUNT, RUN, frame, { answer: "完整结果" });
+    assert.equal(saved.data.answer, undefined);
+    await store.flush();
+    const cold = createAskStore({ stateDir });
+    const [result] = await cold.recoverInterruptedRuns();
+    assert.equal(result.status, status);
+    assert.equal(result.answer, "完整结果");
+    if (status === "done") {
+      assert.equal(result.finishReason, "length");
+      assert.equal(result.usage.outputTokens, 3);
+    }
+    assert.deepEqual((await cold.readEvents(ACCOUNT, RUN)).map((e) => e.type), ["delta", "delta", frame.type]);
+    assert.deepEqual(await cold.recoverInterruptedRuns(), []);
+  });
+}
+
+test("legacy terminal recovery uses retained deltas when there is no answer checkpoint", async (t) => {
+  const { stateDir, store } = await tempState(t);
+  await store.createAskRun({ accountId: ACCOUNT, runId: RUN });
+  await appendDeltas(store, 2);
+  await store.appendEvent(ACCOUNT, RUN, { type: "done", data: { finishReason: "stop" } });
+  await store.flush();
+  const [result] = await createAskStore({ stateDir }).recoverInterruptedRuns();
+  assert.equal(result.answer, "t1t2");
+});

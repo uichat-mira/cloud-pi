@@ -295,14 +295,14 @@ export function createAskService({
     }
   }
 
-  function append(ownerAccountId, runId, input) {
+  function append(ownerAccountId, runId, input, terminal) {
     const key = runKey(ownerAccountId, runId);
     const previous = appendChains.get(key) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
       const stored = await store.appendEvent(ownerAccountId, runId, {
         type: input.type,
         data: { ...(input.data ?? {}) },
-      });
+      }, terminal);
       const seq = stored?.seq ?? stored;
       if (!Number.isSafeInteger(seq) || seq < 1) {
         throw new Error("ask store appendEvent must return a numeric seq");
@@ -448,7 +448,6 @@ export function createAskService({
       // Close any in-flight tool steps before the terminal frame so the client
       // sees every `started` paired with a `finished` (cancelled on abort).
       await closeOpenToolEvents(ownerAccountId, runId, { cancelled: status === "cancelled" });
-      if (event) await append(ownerAccountId, runId, event);
       const patch = {
         status,
         finishReason: finishReason ?? (status === "done" ? "stop" : status),
@@ -457,6 +456,7 @@ export function createAskService({
         ...(usage !== undefined ? { usage } : {}),
         ...(cancelledBy ? { cancelledBy } : {}),
       };
+      if (event) await append(ownerAccountId, runId, event, patch);
       await store.finalizeAskRun(ownerAccountId, runId, patch);
       await settleQuota(ownerAccountId, key, patch.usage);
       const final = await store.readAskRun(ownerAccountId, runId);
@@ -706,11 +706,13 @@ export function createAskService({
     if (terminalOps.has(key)) return;
     const result = isObject(record) ? record : { status: "failed" };
 
+    const usage = projectUsage(result.usage);
     if (controller.signal.aborted || result.status === "cancelled") {
       await terminate(ownerAccountId, runId, {
         status: "cancelled",
         finishReason: "cancelled",
         answer: typeof result.text === "string" ? result.text : "",
+        ...(usage ? { usage } : {}),
         cancelledBy: "client",
         event: { type: "error", data: { code: "CANCELLED", message: "run was cancelled", retryable: false } },
       });
@@ -718,18 +720,18 @@ export function createAskService({
     }
 
     if (result.status === "succeeded" && !isToolBudgetExhausted(result)) {
-      const usage = projectUsage(result.usage) ?? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" };
+      const finalUsage = usage ?? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" };
       const finishReason = result.stopReason === "length" ? "length" : "stop";
       await terminate(ownerAccountId, runId, {
         status: "done",
         finishReason,
         answer: typeof result.text === "string" ? result.text : "",
-        usage,
+        usage: finalUsage,
         event: {
           type: "done",
           data: {
             finishReason,
-            usage,
+            usage: finalUsage,
             ...(Number.isFinite(result.durationMs) ? { durationMs: result.durationMs } : {}),
           },
         },
@@ -741,6 +743,7 @@ export function createAskService({
       await terminate(ownerAccountId, runId, {
         status: "error",
         finishReason: "error",
+        ...(usage ? { usage } : {}),
         answer: typeof result.text === "string" ? result.text : "",
         event: {
           type: "error",
@@ -761,6 +764,7 @@ export function createAskService({
     await terminate(ownerAccountId, runId, {
       status: "error",
       finishReason: "error",
+      ...(usage ? { usage } : {}),
       answer: typeof result.text === "string" ? result.text : "",
       event: {
         type: "error",
