@@ -93,17 +93,17 @@ GET /v1/runs/r-20261103T182348-e476ad → 200
 
 管理 API 仍是 loopback-only（`127.0.0.1` / `::1`），`/v1/health`、`/v1/status` 只暴露既有非敏感字段。
 
-## 9. 已知边界（不夸大）
+## 9. 运行边界
 
-1. **群 `@` 与企业微信主动推送**：真实观测表明群消息没有结构化 mention，只有正文前缀 `@<bot 显示名>`；且 `req_id` 限时，长任务必须「ack + 最终推送」两段式。这是 AGT-036 的修正范围，已派为独立工作项（t27）：ack 由通道层立即发（不等 runtime），最终结果用 `aibot_send_msg` 主动推送，目标只能来自已有入站会话。本卡入口无需改动即可承载该形态。
-2. **调度投递到企业微信目标**：当前投递协调器只支持飞书目标（AGT-036 W1 已让 WeCom 目标被明确拒绝而不是误投）。WeCom 目标的投递接线是后续卡（t25）。
-3. **真实机器人凭据**：已由维护者提供并用于第 6 节的真实单聊验证；群 `@` 仍需测试群与 `WECOM_BOT_NAME`（已配置 `Mira`）。
-4. **Windows 信号投递**：见第 5 节。真实运行时的 drain 用 `scripts/agt-037/live-drain.mjs`（同一 `app.stop()`，真 WeCom 连接 + 真 API）验证：`drained:true, channels:{wecom:true}, exitCode:0`。
+1. 企微群内提及依赖显示名和正文，飞书使用结构化提及。企微仍执行本地准入配置。应答确认、最终回复和定时投递分别核对，见[企微接入](agt-036-wecom-channel.md)。
+2. [统一进程](../../src/app.mjs)分别装配飞书、企微个人和群、烤派会话发送器。要按具体目标查看投递状态，不能用研究完成或另一目标成功代替。
+3. 第 6 节记录的是当时的真实单聊验证。现网群聊、绑定关系与机器人配置需要在相应环境核对。
+4. Windows 信号处理见第 5 节。历史上用 `scripts/agt-037/live-drain.mjs` 验证过带企微连接的退出流程，结果为 `drained:true, channels:{wecom:true}, exitCode:0`。
 
 ## 10. 验证
 
 ```bash
-npm test                  # 642 tests / 642 pass（含新增 16 条 AGT-037 用例）
+npm test                  # 全仓测试，核对当次 TAP 统计和退出码
 npm run test:app          # 仅 AGT-037 用例
 node scripts/agt-037/entry-smoke.mjs   # 真实进程装配 + 真实 HTTP + 优雅停止
 ```

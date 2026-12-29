@@ -74,9 +74,11 @@ The legacy `sidecar_*` codes are unchanged for the `octop` path.
   upstream response cannot redirect the client to an arbitrary origin (SSRF).
 - QR sessions are account-scoped. `bindings.mjs` still owns binding and
   `0600` credential writes; the native transport never writes files.
-- Inbound text resolves its account only from the persisted binding index; an
-  IM sender cannot supply an account id. Unbound users receive binding
-  guidance and never reach the model.
+- Private chat uses the account from the persisted binding. The
+  [native receiver](../../src/im/native/channel.mjs) checks that a QQ C2C or
+  WeChat sender matches the bound external user. A missing or mismatched
+  identity is dropped before any conversation access, model call or reply.
+  See the [sender tests](../../tests/agt-140-native-sender-authz.test.mjs).
 - QQ handles C2C text and group messages that explicitly @ the bot. Group
   replies use a stateless, tool-free runner: they never read or write the bound
   account conversation, memory, tools or credentials, and `@` gate failures,
