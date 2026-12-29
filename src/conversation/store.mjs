@@ -12,6 +12,7 @@
  * whole directory: metadata, message bodies and any message cursor disappear in
  * one recursive delete.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -224,34 +225,7 @@ function messageFileName(record) {
 export function createConversationStore({ stateDir, env = process.env, now = () => new Date() } = {}) {
   const rootDir = resolveConversationRoot({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
-  const mutexes = new Map();
-
-  function nowMs() {
-    return clock().getTime();
-  }
-
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
-  function withLock(key, task) {
-    return lockFor(key).run(task);
-  }
+  const { run: withLock } = createKeyedQueue();
 
   function conversationDir(accountId, conversationId) {
     assertAccountId(accountId);

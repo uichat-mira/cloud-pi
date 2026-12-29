@@ -14,6 +14,7 @@
  * this store enforces the storage-side invariants (size, credential-like
  * content, per-account cap) even if a future caller bypasses the tool.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { randomBytes } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -221,30 +222,7 @@ export function createMemoryStore({
 } = {}) {
   const rootDir = resolveMemoryRoot({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
-  const mutexes = new Map();
-
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
-  function withAccountLock(accountId, task) {
-    return lockFor(accountId).run(task);
-  }
+  const { run: withAccountLock } = createKeyedQueue();
 
   function accountDir(accountId) {
     assertAccountId(accountId);

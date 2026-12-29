@@ -24,6 +24,7 @@
  * another account's run therefore resolves to a different path, which is a
  * plain `not_found` (the HTTP layer maps that to 404, never 403).
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -417,7 +418,7 @@ export function createAskStore({
   const rootDir = resolveAskRoot({ stateDir, env });
   const clock = typeof now === "function" ? now : () => new Date(now);
   const states = new Map();
-  const mutexes = new Map();
+  const { run: withKey } = createKeyedQueue();
 
   function nowMs() {
     return clock().getTime();
@@ -445,27 +446,8 @@ export function createAskStore({
     return `${accountId}\u0000${runId}`;
   }
 
-  function lockFor(key) {
-    let mutex = mutexes.get(key);
-    if (!mutex) {
-      let tail = Promise.resolve();
-      mutex = {
-        run(task) {
-          const result = tail.then(task, task);
-          tail = result.then(
-            () => {},
-            () => {},
-          );
-          return result;
-        },
-      };
-      mutexes.set(key, mutex);
-    }
-    return mutex;
-  }
-
   async function withRunLock(accountId, runId, task) {
-    return lockFor(stateKey(accountId, runId)).run(task);
+    return withKey(stateKey(accountId, runId), task);
   }
 
   async function writeRunSnapshot(state) {
@@ -735,7 +717,7 @@ export function createAskStore({
     assertRunId(runId);
     const key = stateKey(accountId, runId);
 
-    return lockFor(key).run(async () => {
+    return withKey(key, async () => {
       const dir = runDir(accountId, runId);
       let exists = false;
       try {

@@ -23,6 +23,7 @@
  * because inbound routing needs to match it; only a masked form is ever
  * returned to the Web client.
  */
+import { createKeyedQueue } from "../keyed-queue.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -303,22 +304,12 @@ export function createImBindingService({
   const transportMode = normalizeImTransport(transport ?? env?.[IM_TRANSPORT_ENV] ?? DEFAULT_IM_TRANSPORT);
   const qrTransport = transportMode === "native" ? nativeTransport : octopClient;
   const lifecycle = transportMode === "octop" ? octopLifecycle : null;
-  const locks = new Map();
+  const { run: withLock } = createKeyedQueue();
   const configuredAppId = isValidFeishuAppId(envAppId) ? envAppId : null;
 
   function nowMs() {
     const value = clock();
     return value instanceof Date ? value.getTime() : Number(value);
-  }
-
-  function withLock(key, fn) {
-    const previous = locks.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(fn);
-    locks.set(key, next);
-    void next.finally(() => {
-      if (locks.get(key) === next) locks.delete(key);
-    }).catch(() => {});
-    return next;
   }
 
   function bindingPath(accountId, platform) {
